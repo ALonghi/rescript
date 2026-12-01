@@ -185,6 +185,7 @@ async function manifestTests() {
     ["boundary negative", (m) => (m.project.sceneBoundaries[0].time = -1)],
     ["speaker name not string", (m) => (m.project.speakers[0].name = null)],
     ["duplicate speaker", (m) => (m.project.speakers[1].id = 0)],
+    // eslint-disable-next-line no-script-url -- a hostile thumbnail the validator must reject
     ["thumbnail script", (m) => (m.project.thumbnail = "javascript:alert(1)")],
     ["thumbnail svg", (m) => (m.project.thumbnail = "data:image/svg+xml;base64,AAAA")],
     ["media size float", (m) => (m.media.size = 1.5)],

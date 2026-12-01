@@ -257,11 +257,12 @@ function deliverMenuCommand(contents: WebContents, command: MenuCommand): void {
     // Chromium only opens a file chooser under user activation, which an IPC
     // message doesn't carry — the click() is silently dropped. executeJavaScript
     // can grant one, so the picker is driven that way instead.
-    const picker =
-      command.type === "open-file" ? "rescriptOpenFilePicker" : "rescriptOpenBundlePicker";
-    void contents
-      .executeJavaScript(`window.${picker}?.()`, true)
-      .catch((err: unknown) => console.error("Failed to open the file picker.", err));
+    // Literal scripts only (see eslint.config.mjs): one call per picker.
+    const opened =
+      command.type === "open-file"
+        ? contents.executeJavaScript("window.rescriptOpenFilePicker?.()", true)
+        : contents.executeJavaScript("window.rescriptOpenBundlePicker?.()", true);
+    void opened.catch((err: unknown) => console.error("Failed to open the file picker.", err));
     return;
   }
   contents.send("menu:command", command);
