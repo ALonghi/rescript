@@ -18,6 +18,7 @@ import {
 } from "./exportArgs";
 import { setVideoFrameRate } from "./media";
 import { buildCaptionAss, captionFontFiles, type CaptionBurnIn } from "./captionAss";
+import { CJK_FONT } from "./captionFonts";
 import { CAPTION_FONT_URL_BASE } from "./captionStyle";
 
 export type {
@@ -445,7 +446,20 @@ function loadCaptionFont(file: string): Promise<Uint8Array> {
  * which the 20 MB CJK font only is when the captions have CJK in them.
  */
 async function writeCaptionFiles(ffmpeg: FFmpeg, captions: CaptionBurnIn): Promise<string[]> {
-  const files = captionFontFiles(captions);
+  // The CJK fallback is fetched at build time; a dev build without it draws
+  // CJK as boxes (the caption panel warns) instead of failing the export.
+  // Only captions with CJK in them download it at all.
+  const wantsCjk = captionFontFiles(captions).includes(CJK_FONT.file);
+  const cjk =
+    wantsCjk &&
+    (await loadCaptionFont(CJK_FONT.file).then(
+      () => true,
+      (err) => {
+        console.warn("CJK caption font unavailable; CJK text will render as boxes.", err);
+        return false;
+      }
+    ));
+  const files = captionFontFiles(captions, { cjk });
   const fonts = await Promise.all(files.map(loadCaptionFont));
   try {
     await ffmpeg.createDir(CAPTION_FONTS_DIR);
@@ -456,7 +470,10 @@ async function writeCaptionFiles(ffmpeg: FFmpeg, captions: CaptionBurnIn): Promi
     // writeFile transfers the buffer to the worker; send a copy so the cache keeps its own.
     await ffmpeg.writeFile(`${CAPTION_FONTS_DIR}/${files[i]}`, fonts[i].slice());
   }
-  await ffmpeg.writeFile(CAPTION_ASS_PATH, new TextEncoder().encode(buildCaptionAss(captions)));
+  await ffmpeg.writeFile(
+    CAPTION_ASS_PATH,
+    new TextEncoder().encode(buildCaptionAss(captions, { cjk }))
+  );
   return [CAPTION_ASS_PATH, ...files.map((f) => `${CAPTION_FONTS_DIR}/${f}`)];
 }
 

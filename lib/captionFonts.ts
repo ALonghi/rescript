@@ -80,14 +80,23 @@ export function fontHasGlyph(key: CoverageKey, codePoint: number): boolean {
   return false;
 }
 
+/**
+ * Which optional fallback fonts are actually there. The CJK font is fetched,
+ * not committed: a dev checkout that couldn't download it renders CJK as
+ * boxes (and says so) rather than failing the export.
+ */
+export interface FallbackFonts {
+  cjk?: boolean;
+}
+
 /** Characters that never need a glyph of their own (spaces, joiners, marks). */
 const INHERITS = /[\s​-‏⁠︀-️\p{M}]/u;
 
-function fontFor(primary: CaptionFontId, ch: string): Exclude<RunFont, "primary"> | "primary" {
+function fontFor(primary: CaptionFontId, ch: string, cjk: boolean): RunFont {
   const cp = ch.codePointAt(0)!;
   if (fontHasGlyph(primary, cp)) return "primary";
   if (primary !== "inter" && fontHasGlyph("inter", cp)) return "inter";
-  if (fontHasGlyph("cjk", cp)) return "cjk";
+  if (cjk && fontHasGlyph("cjk", cp)) return "cjk";
   return "missing";
 }
 
@@ -95,11 +104,15 @@ function fontFor(primary: CaptionFontId, ch: string): Exclude<RunFont, "primary"
  * Split `text` into runs drawn by one font each. Spaces, joiners and
  * combining marks stay with the character before them.
  */
-export function captionRuns(text: string, primary: CaptionFontId): TextRun[] {
+export function captionRuns(
+  text: string,
+  primary: CaptionFontId,
+  { cjk = true }: FallbackFonts = {}
+): TextRun[] {
   const runs: TextRun[] = [];
   for (const ch of text) {
     const last = runs[runs.length - 1];
-    const font = last && INHERITS.test(ch) ? last.font : fontFor(primary, ch);
+    const font = last && INHERITS.test(ch) ? last.font : fontFor(primary, ch, cjk);
     if (last && last.font === font) last.text += ch;
     else runs.push({ text: ch, font });
   }
@@ -107,9 +120,13 @@ export function captionRuns(text: string, primary: CaptionFontId): TextRun[] {
 }
 
 /** Characters in `text` none of the caption fonts can draw (shown as boxes). */
-export function missingGlyphs(text: string, primary: CaptionFontId): string[] {
+export function missingGlyphs(
+  text: string,
+  primary: CaptionFontId,
+  fallbacks: FallbackFonts = {}
+): string[] {
   const missing = new Set<string>();
-  for (const run of captionRuns(text, primary)) {
+  for (const run of captionRuns(text, primary, fallbacks)) {
     if (run.font !== "missing") continue;
     for (const ch of run.text) if (!INHERITS.test(ch)) missing.add(ch);
   }

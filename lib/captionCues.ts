@@ -33,6 +33,13 @@ export interface CueLayout {
    * line budget they were laid out for.
    */
   absorbOrphans?: boolean;
+  /**
+   * Count a cue's lines the way burned-in captions draw them: whole words,
+   * greedily filled ({@link splitCueLines}). Off, lines are counted as
+   * subtitle files wrap them ({@link wrapCueLines}), which may break inside an
+   * over-long word.
+   */
+  wholeWords?: boolean;
 }
 
 /** SRT / VTT defaults: two 42-character lines, at most 5 s. */
@@ -73,6 +80,10 @@ export function buildCues<W extends CueWord>(
   const maxChars = layout.maxChars ?? lineChars * maxLines;
   const cues: Cue<W>[] = [];
   let batch: W[] = [];
+  const lineCount = (ws: W[]) =>
+    layout.wholeWords
+      ? greedyLines(ws, lineChars).length
+      : wrapCueLines(joinCueWords(ws), lineChars).length;
 
   const flush = () => {
     if (batch.length === 0) return;
@@ -97,7 +108,7 @@ export function buildCues<W extends CueWord>(
       cue.end - cue.start < 1.25 &&
       displayWidth(cue.text) <= 24 &&
       cue.end - prev.start <= maxDuration &&
-      wrapCueLines(joinCueWords([...prev.words, ...cue.words]), lineChars).length <= maxLines
+      lineCount([...prev.words, ...cue.words]) <= maxLines
     ) {
       prev.end = cue.end;
       prev.words = [...prev.words, ...cue.words];
@@ -109,7 +120,8 @@ export function buildCues<W extends CueWord>(
 
   const wouldOverflow = (next: W): boolean => {
     if (!shortCues || batch.length === 0) return false;
-    const text = joinCueWords([...batch, next]);
+    const candidate = [...batch, next];
+    const text = joinCueWords(candidate);
     const duration = next.end - batch[0].start;
     if (duration > maxDuration) return true;
     // Let a short lowercase sentence-final token finish the current cue
@@ -122,7 +134,7 @@ export function buildCues<W extends CueWord>(
     ) {
       return false;
     }
-    return wrapCueLines(text, lineChars).length > maxLines || displayWidth(text) > maxChars;
+    return lineCount(candidate) > maxLines || displayWidth(text) > maxChars;
   };
 
   for (const w of words) {
@@ -146,17 +158,31 @@ export function buildCues<W extends CueWord>(
 const NO_SPACE_SCRIPT =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Bopomofo}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}\u3000-\u303f\uff00-\uffef]/u;
 
-/** What goes between two words: nothing where either side's script has no spaces. */
-export function wordSeparator(before: string, after: string): string {
-  const last = [...before].pop() ?? "";
-  const first = [...after][0] ?? "";
-  return NO_SPACE_SCRIPT.test(last) || NO_SPACE_SCRIPT.test(first) ? "" : " ";
+/** The last character of `text` (a whole surrogate pair), without copying the string. */
+function lastChar(text: string): string {
+  const cp = text.codePointAt(text.length - 2);
+  return cp !== undefined && cp > 0xffff ? text.slice(-2) : text.slice(-1);
 }
 
-/** Join words with {@link wordSeparator}: "the quick fox", "今日は晴れ", "我用 iPhone" stays "我用iPhone". */
+/** The first character of `text` (a whole surrogate pair). */
+function firstChar(text: string): string {
+  const cp = text.codePointAt(0);
+  return cp === undefined ? "" : String.fromCodePoint(cp);
+}
+
+/** What goes between two words: nothing where either side's script has no spaces. */
+export function wordSeparator(before: string, after: string): string {
+  return NO_SPACE_SCRIPT.test(lastChar(before)) || NO_SPACE_SCRIPT.test(firstChar(after))
+    ? ""
+    : " ";
+}
+
+/** Join words with {@link wordSeparator}: "the quick fox", "今日は晴れ", "我用iPhone". Linear. */
 export function joinCueWords(words: readonly { text: string }[]): string {
   let out = "";
-  for (const w of words) out += out ? wordSeparator(out, w.text) + w.text : w.text;
+  for (let i = 0; i < words.length; i++) {
+    out += i === 0 ? words[i].text : wordSeparator(words[i - 1].text, words[i].text) + words[i].text;
+  }
   return out;
 }
 

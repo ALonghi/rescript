@@ -4,7 +4,7 @@ import { memo, type CSSProperties } from "react";
 import { CaptionsOff } from "lucide-react";
 import type { CaptionEvent, CaptionTrack } from "@/lib/captionAss";
 import { CAPTION_FONTS, captionMetrics, type CaptionStyle } from "@/lib/captionStyle";
-import { CaptionPicture } from "../CaptionOverlay";
+import CaptionPicture from "./CaptionPicture";
 
 /** The frame the swatches pretend to show (16:9, any size works). */
 const FRAME = { width: 1920, height: 1080 };

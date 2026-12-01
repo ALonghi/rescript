@@ -5,9 +5,10 @@
  * Node (tests/native-ffmpeg-test.ts). The IPC surface lives in ./media.ts.
  */
 import { spawn } from "node:child_process";
-import { copyFile, mkdir, rm, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { buildCaptionAss, captionFontFiles, type CaptionBurnIn } from "../lib/captionAss";
+import { CJK_FONT } from "../lib/captionFonts";
 import { createProgressParser, type CaptionFiles, type ExportPlan } from "../lib/exportArgs";
 
 /**
@@ -167,10 +168,16 @@ async function layOutCaptionJob(
 ): Promise<CaptionJob> {
   const fonts = join(dir, "fonts");
   await mkdir(fonts, { recursive: true });
-  for (const file of captionFontFiles(burnIn)) {
+  // The CJK fallback is fetched at build time; without it (a dev checkout that
+  // couldn't download it) CJK draws as boxes rather than failing the export.
+  const cjk = await access(join(fontsDir, CJK_FONT.file)).then(
+    () => true,
+    () => false
+  );
+  for (const file of captionFontFiles(burnIn, { cjk })) {
     await copyFile(join(fontsDir, file), join(fonts, file));
   }
-  await writeFile(join(dir, "captions.ass"), buildCaptionAss(burnIn), "utf8");
+  await writeFile(join(dir, "captions.ass"), buildCaptionAss(burnIn, { cjk }), "utf8");
   const config = join(dir, "fonts.conf");
   await writeFile(
     config,

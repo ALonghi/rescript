@@ -27,6 +27,11 @@ export interface CaptionsSlice {
   updateCaptionStyle: (patch: Partial<CaptionStyle>) => void;
 }
 
+/** The slice's state for a fresh project (spread by `loadVideo` / `reset`). */
+export const CAPTIONS_INITIAL: Pick<CaptionsSlice, "captions"> = {
+  captions: DEFAULT_CAPTION_SETTINGS,
+};
+
 /**
  * `onChange` runs after every change (the store passes its autosave
  * scheduler), so caption choices are saved like any other project edit.
@@ -35,7 +40,7 @@ export function createCaptionsSlice(
   onChange: () => void
 ): StateCreator<EditorState, [], [], CaptionsSlice> {
   return (set, get) => ({
-    captions: DEFAULT_CAPTION_SETTINGS,
+    ...CAPTIONS_INITIAL,
     setCaptionsEnabled: (enabled) => {
       if (get().captions.enabled === enabled) return;
       set((s) => ({ captions: { ...s.captions, enabled } }));

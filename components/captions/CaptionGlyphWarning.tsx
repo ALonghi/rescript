@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import { TriangleAlert } from "lucide-react";
 import { unsupportedCaptionChars } from "@/lib/captionTrack";
 import { useEditorStore } from "@/lib/store";
+import { useCaptionFontAvailability } from "@/hooks/useCaptionFontAvailability";
 import { useI18n } from "../I18nProvider";
 
 /** How many of the offending characters to name. */
@@ -18,7 +19,17 @@ export default function CaptionGlyphWarning({ className = "" }: { className?: st
   const { t } = useI18n();
   const words = useEditorStore((s) => s.words);
   const style = useEditorStore((s) => s.captions.style);
-  const missing = useMemo(() => unsupportedCaptionChars(words, style), [words, style]);
+  // Only ask whether the CJK font is there when the text needs it.
+  const needsCjk = useMemo(
+    () => unsupportedCaptionChars(words, style, { cjk: false }).length > 0,
+    [words, style]
+  );
+  const fonts = useCaptionFontAvailability(needsCjk);
+  const cjk = fonts.cjk ?? true;
+  const missing = useMemo(
+    () => unsupportedCaptionChars(words, style, { cjk }),
+    [words, style, cjk]
+  );
   if (missing.length === 0) return null;
   // Each character isolated, so right-to-left letters keep the listed order.
   const chars = missing.slice(0, SHOWN).map((c) => `\u2068${c}\u2069`).join(" ") +

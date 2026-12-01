@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Download the CJK fallback font burned-in captions use for Chinese, Japanese
- * and Korean text (lib/captionStyle.ts, CAPTION_FALLBACK_FONTS).
+ * and Korean text (`CJK_FONT` in lib/captionFonts.ts).
  *
  * The four Latin caption fonts are small and live in git
  * (assets/caption-fonts/). Noto Sans CJK Bold is 20 MB — three times the
@@ -16,8 +16,8 @@
  *   bun scripts/fetch-caption-fonts.mjs --optional  # dev: warn and go on offline
  *
  * Re-running is cheap: a file whose hash already matches is left alone. The
- * app works without it; CJK characters then can't be drawn in exports (the
- * caption panel says so).
+ * app works without it: exports draw CJK characters as boxes, and the caption
+ * panel and Export dialog warn about them.
  */
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";

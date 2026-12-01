@@ -22,6 +22,7 @@ import {
   cjkFamily,
   runFontMetrics,
   type CjkRegion,
+  type FallbackFonts,
   type RunFont,
 } from "./captionFonts";
 import {
@@ -174,12 +175,20 @@ function fixed(n: number): string {
   return String(Math.round(n * 100) / 100);
 }
 
-/** The font files `burnIn` draws with: the style's, plus any fallback its text needs. */
-export function captionFontFiles({ style, track }: CaptionBurnIn): string[] {
+/**
+ * The font files `burnIn` draws with: the style's, plus any fallback its text
+ * needs (and `fallbacks` says is there).
+ */
+export function captionFontFiles(
+  { style, track }: CaptionBurnIn,
+  fallbacks: FallbackFonts = {}
+): string[] {
   const used = new Set<RunFont>(["primary"]);
   for (const cue of track.cues) {
     for (const line of cue.lines) {
-      for (const word of line) for (const run of captionRuns(word.text, style.font)) used.add(run.font);
+      for (const word of line) {
+        for (const run of captionRuns(word.text, style.font, fallbacks)) used.add(run.font);
+      }
     }
   }
   const files = [CAPTION_FONTS[style.font].file];
@@ -193,12 +202,18 @@ export function captionFontFiles({ style, track }: CaptionBurnIn): string[] {
  * wrapped in `\fn` / `\fs` / `\b` overrides (sized so its em matches the
  * style font's) and the style font restored after it.
  */
-function wordAss(text: string, style: CaptionStyle, emPx: number, cjk: CjkRegion): string {
+function wordAss(
+  text: string,
+  style: CaptionStyle,
+  emPx: number,
+  cjk: CjkRegion,
+  fallbacks: FallbackFonts
+): string {
   const primary = CAPTION_FONTS[style.font];
   const fontTag = (family: string, size: number, weight: number) =>
     `{\\fn${family}\\fs${fixed(size)}\\b${weight}}`;
   let out = "";
-  for (const run of captionRuns(text, style.font)) {
+  for (const run of captionRuns(text, style.font, fallbacks)) {
     const escaped = escapeAssText(run.text);
     if (run.font === "primary" || run.font === "missing") {
       out += escaped;
@@ -215,8 +230,15 @@ function wordAss(text: string, style: CaptionStyle, emPx: number, cjk: CjkRegion
   return out;
 }
 
-/** The ASS script for `burnIn`: one style, one dialogue line per {@link captionEvents} entry. */
-export function buildCaptionAss({ style, track }: CaptionBurnIn): string {
+/**
+ * The ASS script for `burnIn`: one style, one dialogue line per
+ * {@link captionEvents} entry. `fallbacks`: which optional fonts the engine
+ * has (characters only a missing one could draw come out as boxes).
+ */
+export function buildCaptionAss(
+  { style, track }: CaptionBurnIn,
+  fallbacks: FallbackFonts = {}
+): string {
   const font = CAPTION_FONTS[style.font];
   const m = captionMetrics(style, track.frame);
   const cjk = track.cjk ?? "sc";
@@ -265,7 +287,9 @@ export function buildCaptionAss({ style, track }: CaptionBurnIn): string {
     const cue = track.cues[event.cue];
     if (cached !== event.cue) {
       cached = event.cue;
-      words = cue.lines.map((line) => line.map((w) => wordAss(w.text, style, m.emPx, cjk)));
+      words = cue.lines.map((line) =>
+        line.map((w) => wordAss(w.text, style, m.emPx, cjk, fallbacks))
+      );
     }
     let index = 0;
     const text = cue.lines

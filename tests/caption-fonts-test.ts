@@ -9,7 +9,15 @@
  * the parts that need the file skip without it.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,6 +42,8 @@ import { CAPTION_FONTS, CAPTION_PRESETS, captionMetrics } from "../lib/captionSt
 import {
   buildCaptionTrack,
   captionCueLayout,
+  captionWords,
+  splitLongWords,
   unsupportedCaptionChars,
 } from "../lib/captionTrack";
 import { buildVideoExport } from "../lib/exportArgs";
@@ -199,6 +209,58 @@ function assTests() {
   console.log("ass fallback runs: ok");
 }
 
+function reviewRegressionTests() {
+  // Joining is linear: a long single-speaker document export used to take
+  // seconds (the separator re-scanned everything joined so far).
+  const many = Array.from({ length: 50_000 }, (_, i) => ({ text: ["hello", "今日", "😀ok"][i % 3] }));
+  const t0 = performance.now();
+  joinCueWords(many);
+  const ms = performance.now() - t0;
+  assert(ms < 400, `joining 50 000 words took ${ms.toFixed(0)} ms`);
+  eq(wordSeparator("ok😀", "x"), " ", "a trailing surrogate pair is read whole");
+
+  // Cues never need more lines than the style allows, however the words
+  // break: five 8-character Japanese tokens used to make a 3-line cue in a
+  // 2-line style (cue building counted lines differently from drawing them).
+  const jp = Array.from({ length: 5 }, (_, i) => w("字幕焼付表示機能", i * 0.5, i * 0.5 + 0.4));
+  for (const style of [classic, CAPTION_PRESETS.karaoke]) {
+    const track = buildCaptionTrack(jp, [], style, LANDSCAPE);
+    const { lineChars } = captionCueLayout(style, LANDSCAPE, { wide: true });
+    for (const cue of track.cues) {
+      assert(cue.lines.length <= style.lines, `${cue.lines.length} lines in a ${style.lines}-line style`);
+      for (const l of cue.lines) assert(displayWidth(joinCueWords(l)) <= lineChars, "line fits");
+    }
+  }
+
+  // A whole imported cue arriving as one unspaced "word" is split to fit,
+  // its time shared out by width.
+  const long = "我们今天讨论字幕的导出功能以及它为什么对视频创作者如此重要真的很有用而且很方便";
+  const pieces = splitLongWords(captionWords([w(long, 10, 16)], []), 20);
+  assert(pieces.length > 1, "split");
+  eq(pieces.map((p) => p.text).join(""), long, "nothing lost");
+  for (const p of pieces) assert(displayWidth(p.text) <= 20, "each piece fits");
+  eq(pieces[0].sourceStart, 10, "first piece starts with the word");
+  eq(Math.round(pieces[pieces.length - 1].sourceEnd * 1e6) / 1e6, 16, "last ends with it");
+  for (let i = 1; i < pieces.length; i++) {
+    assert(pieces[i].sourceStart > pieces[i - 1].sourceStart, "times ascend");
+  }
+  const imported = buildCaptionTrack([w(long, 10, 16)], [], classic, LANDSCAPE);
+  const cols = captionCueLayout(classic, LANDSCAPE, { wide: true }).lineChars;
+  for (const cue of imported.cues) {
+    for (const l of cue.lines) assert(displayWidth(joinCueWords(l)) <= cols, "imported cue fits");
+  }
+
+  // Without the CJK font (not fetched), CJK draws as boxes instead of failing.
+  const burn = {
+    style: classic,
+    track: { frame: LANDSCAPE, cues: [{ start: 0, end: 1, lines: [[{ text: "漢字", start: 0 }]] }], cjk: "sc" as const },
+  };
+  eq(captionFontFiles(burn, { cjk: false }), ["Inter-Bold.ttf"], "no CJK file asked for");
+  assert(!buildCaptionAss(burn, { cjk: false }).includes("Noto Sans CJK"), "no switch to a missing font");
+  eq(missingGlyphs("漢", "inter", { cjk: false }), ["漢"], "and the editor warns about it");
+  console.log("review regressions: ok");
+}
+
 function coverageFreshnessTest() {
   if (!haveCjkFont) {
     console.log("SKIP coverage freshness: CJK font not fetched (bun run fetch:fonts)");
@@ -304,6 +366,17 @@ async function renderTests() {
     writeFileSync(wasmOut, core.FS.readFile("/out.mp4"));
     const wasmAspect = inkAspect(grab(bin, wasmOut));
     assert(wasmAspect < 0.25, `wasm draws 一 as strokes, not boxes (aspect ${wasmAspect})`);
+
+    // A fonts dir without the CJK font: the native export still succeeds.
+    const latinOnly = join(dir, "latin-fonts");
+    mkdirSync(latinOnly);
+    copyFileSync(join(fontsDir, CAPTION_FONTS.inter.file), join(latinOnly, CAPTION_FONTS.inter.file));
+    const bare = await prepareCaptionJob(join(dir, "job-bare"), burnIn, latinOnly);
+    const barePlan = buildVideoExport(keeps, { withAudio: false }, {}, bare.files);
+    const bareGraph = join(dir, "graph-bare.txt");
+    writeFileSync(bareGraph, barePlan.filter);
+    const bareOut = await runFFmpeg(bin, nativeExportArgs(src, bareGraph, barePlan, join(dir, "bare.mp4")), bare);
+    assert(bareOut.ok, "export without the CJK font still renders");
     console.log("CJK renders: drawn by both engines");
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -313,6 +386,7 @@ async function renderTests() {
 textLayoutTests();
 fallbackTests();
 assTests();
+reviewRegressionTests();
 coverageFreshnessTest();
 await renderTests();
 console.log("ALL CAPTION FONT TESTS PASSED");

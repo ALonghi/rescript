@@ -10,8 +10,21 @@
  * the export (captions are drawn onto source frames before the cuts) and the
  * preview (which plays the source and skips the cuts) run on.
  */
-import { buildCues, hasWideChars, splitCueLines, type CueLayout } from "./captionCues";
-import { captionRuns, detectCjkRegion, missingGlyphs, type RunFont } from "./captionFonts";
+import {
+  buildCues,
+  displayWidth,
+  graphemes,
+  hasWideChars,
+  splitCueLines,
+  type CueLayout,
+} from "./captionCues";
+import {
+  captionRuns,
+  detectCjkRegion,
+  missingGlyphs,
+  type FallbackFonts,
+  type RunFont,
+} from "./captionFonts";
 import {
   MAX_CAPTION_LINES,
   type CaptionBurnIn,
@@ -40,7 +53,10 @@ export interface CaptionWord {
   start: number;
   end: number;
   speaker: number;
-  /** The transcript word, with its original-media times. */
+  /** Original-media seconds: the transcript word's, or a share of it for a split word. */
+  sourceStart: number;
+  sourceEnd: number;
+  /** The transcript word this came from. */
   source: Word;
 }
 
@@ -118,8 +134,49 @@ export function captionWords(
       start: clock.toEdited(w.start),
       end: clock.toEdited(w.end),
       speaker: w.speaker,
+      sourceStart: w.start,
+      sourceEnd: w.end,
       source: w,
     });
+  }
+  return out;
+}
+
+/**
+ * Break words wider than a line into line-sized pieces, between graphemes,
+ * timed by sharing the word's span out by width. Mostly unspaced CJK — an
+ * imported subtitle file's whole cue arrives as one "word" — which would
+ * otherwise run past the frame edge, or past the line budget.
+ */
+export function splitLongWords(words: CaptionWord[], maxColumns: number): CaptionWord[] {
+  const out: CaptionWord[] = [];
+  for (const w of words) {
+    const total = displayWidth(w.text);
+    if (total <= maxColumns) {
+      out.push(w);
+      continue;
+    }
+    let piece = "";
+    let before = 0;
+    const emit = () => {
+      const width = displayWidth(piece);
+      const at = (cols: number, a: number, b: number) => a + ((b - a) * cols) / total;
+      out.push({
+        ...w,
+        text: piece,
+        start: at(before, w.start, w.end),
+        end: at(before + width, w.start, w.end),
+        sourceStart: at(before, w.sourceStart, w.sourceEnd),
+        sourceEnd: at(before + width, w.sourceStart, w.sourceEnd),
+      });
+      before += width;
+      piece = "";
+    };
+    for (const g of graphemes(w.text)) {
+      if (piece && displayWidth(piece + g) > maxColumns) emit();
+      piece += g;
+    }
+    if (piece) emit();
   }
   return out;
 }
@@ -136,6 +193,8 @@ export function captionCueLayout(
     maxLines: style.lines,
     maxDuration: MAX_CUE_DURATION[style.lines],
     gap: HOLD_GAP,
+    // Count lines as they're drawn, so a cue never needs more than allowed.
+    wholeWords: true,
   };
 }
 
@@ -150,23 +209,23 @@ export function buildCaptionTrack(
   style: CaptionStyle,
   frame: FrameSize
 ): CaptionTrack {
-  const shown = captionWords(words, cuts, style);
-  const allText = shown.map((w) => w.text).join("");
+  const kept = captionWords(words, cuts, style);
+  const allText = kept.map((w) => w.text).join("");
   const layout = captionCueLayout(style, frame, { wide: hasWideChars(allText) });
-  const cues = buildCues(shown, layout);
+  const cues = buildCues(splitLongWords(kept, layout.lineChars), layout);
 
   const out: CaptionTrackCue[] = [];
   cues.forEach((cue, i) => {
-    const first = cue.words[0].source;
-    const last = cue.words[cue.words.length - 1].source;
+    const first = cue.words[0];
+    const last = cue.words[cue.words.length - 1];
     const next = cues[i + 1];
-    const nextStart = next ? next.words[0].source.start : Infinity;
+    const nextStart = next ? next.words[0].sourceStart : Infinity;
     // Through a short pause the caption stays up until the next one replaces
     // it, rather than blinking off; after a long one it lingers briefly.
     const held = next && next.start - cue.end <= HOLD_GAP;
-    const start = Math.max(first.start, out.length > 0 ? out[out.length - 1].end : 0);
-    let end = held ? nextStart : Math.min(last.end + LINGER, nextStart);
-    end = Math.max(end, last.end, start + 0.02);
+    const start = Math.max(first.sourceStart, out.length > 0 ? out[out.length - 1].end : 0);
+    let end = held ? nextStart : Math.min(last.sourceEnd + LINGER, nextStart);
+    end = Math.max(end, last.sourceEnd, start + 0.02);
     if (end > nextStart) end = Math.max(start + 0.001, nextStart);
     if (end <= start) return;
 
@@ -183,7 +242,7 @@ export function buildCaptionTrack(
       lines: lines.map((line) =>
         line.map((w) => ({
           text: w.text,
-          start: Math.min(end, Math.max(start, w.source.start)),
+          start: Math.min(end, Math.max(start, w.sourceStart)),
         }))
       ),
     });
@@ -233,9 +292,13 @@ export function exportCaptions(
  * Characters in the captionable words that none of the caption fonts can
  * draw (they'd burn in as boxes), in order of first appearance.
  */
-export function unsupportedCaptionChars(words: Word[], style: CaptionStyle): string[] {
+export function unsupportedCaptionChars(
+  words: Word[],
+  style: CaptionStyle,
+  fallbacks: FallbackFonts = {}
+): string[] {
   const text = captionWords(words, [], style)
     .map((w) => w.text)
     .join(" ");
-  return missingGlyphs(text, style.font);
+  return missingGlyphs(text, style.font, fallbacks);
 }

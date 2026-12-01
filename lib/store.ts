@@ -27,8 +27,8 @@ import {
   trimEdgeResult,
 } from "./edits";
 import { isModelId, loadModelPreference, saveModelPreference } from "./models";
-import { DEFAULT_CAPTION_SETTINGS, normalizeCaptionSettings } from "./captionStyle";
-import { createCaptionsSlice, type CaptionsSlice } from "./store/captionsSlice";
+import { normalizeCaptionSettings } from "./captionStyle";
+import { CAPTIONS_INITIAL, createCaptionsSlice, type CaptionsSlice } from "./store/captionsSlice";
 import {
   disposeExportResult,
   releaseMediaResources,
@@ -502,7 +502,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       waveform: null,
       hasAudio: false,
       duration: 0,
-      captions: DEFAULT_CAPTION_SETTINGS,
+      ...CAPTIONS_INITIAL,
     });
   },
 
@@ -1143,7 +1143,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       playing: false,
       exportResult: null,
       exportOpen: false,
-      captions: DEFAULT_CAPTION_SETTINGS,
+      ...CAPTIONS_INITIAL,
     });
   },
 }));
