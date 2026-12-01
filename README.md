@@ -75,13 +75,54 @@ make setup     # install dependencies (also copies ffmpeg/onnxruntime WASM into 
 make dev       # web app with hot reload at http://localhost:3000
 make desktop   # desktop app with hot reload
 make check     # file length, lint, typecheck and tests
+make security  # secret scan of every tracked file, supply-chain pins, dependency audit
 make ci        # every check from a clean install, incl. native ffmpeg tests and builds
 ```
 
-`bun install` also points git at the hooks in `.githooks/`: every commit runs
-`bun run check` (file length, lint, typecheck, tests) and every push runs
-`bun run check:build` (web and Electron builds). These replace a CI workflow,
-so nothing checks pull requests on GitHub; skip a hook once with `--no-verify`.
+### Git hooks
+
+`bun install` also points git at the hooks in `.githooks/`. They replace a CI
+workflow, so nothing checks pull requests on GitHub: the hooks are the gate.
+
+| Hook | Runs | Takes* |
+| --- | --- | --- |
+| pre-commit | `bun run check:staged`: the staged files for secrets, key and `.env` files, and large or binary files; the supply-chain pins | < 0.5s |
+| | `bun run check`: file length, lint (with the security rules), typecheck, tests | ~12s |
+| pre-push | secrets, key files and large/binary files in every commit being pushed | < 0.5s |
+| | `bun run check:audit`: `bun audit`, failing on high or critical advisories | < 0.5s (offline: gives up in ~3s, or 15s if the network drops packets) |
+| | `bun run check:build`: web and Electron builds | ~10s |
+
+\* Warm caches on a recent Linux laptop; a cold first run of lint takes ~30s.
+
+Each piece also runs on its own: `check:staged`, `check:secrets` (every
+tracked file), `check:supply-chain`, `check:audit`, or all of the security
+checks with `check:security`.
+
+- **Secrets** are found by [secretlint](https://github.com/secretlint/secretlint)
+  with its recommended rules plus Sentry tokens and DSNs, PEM keys and literal
+  values for the release credentials (`.secretlintrc.json`). It runs locally;
+  nothing is uploaded. A false positive can be silenced on its line with a
+  `secretlint-disable-line` comment, and test data that has to look like a
+  secret goes in `tests/fixtures/`, which is exempt from the secret, size and
+  binary checks. Files over 2 MiB, and binaries other than images, fonts and
+  the AAF/Blender scaffolds, are refused (`scripts/check-files.mjs`).
+- **Supply chain** (`scripts/check-supply-chain.mjs`): the native ffmpeg stays
+  pinned to a release and SHA-256 digests, dependencies come only from the npm
+  registry with integrity hashes, GitHub Actions are pinned to commit SHAs, and
+  nothing pipes a download into a shell.
+- **Dependency audit** (`scripts/audit-deps.mjs`) needs the network. Offline it
+  warns and lets the push through; run `bun run check:audit` later. Advisories
+  that can't be fixed yet and don't apply are listed, with the reason, in
+  `scripts/audit-allowlist.json`.
+- **Lint** includes `eslint-plugin-security`, `eslint-plugin-no-unsanitized`
+  and Electron rules for `electron/` (insecure `webPreferences`, window-open
+  handlers, `shell.openExternal`, and so on); see `eslint.config.mjs`.
+  Suppress a false positive with
+  `// eslint-disable-next-line <rule> -- <why it's safe>`.
+
+To skip a hook once, pass `--no-verify` (`git commit --no-verify`,
+`git push --no-verify`). The pre-push scan still checks commits made that way
+before they leave your machine, unless the push skips it too.
 
 ### Run the latest desktop app locally
 

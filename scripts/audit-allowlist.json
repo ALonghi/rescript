@@ -1,0 +1,75 @@
+{
+  "$comment": "High/critical advisories scripts/audit-deps.mjs lets through. Only for ones a dependency's range blocks us from fixing AND that don't apply to how we use the package. Say why, and remove the entry once a fix lands (the audit notes stale entries). Reviewed 2026-12-01.",
+  "advisories": [
+    {
+      "id": "GHSA-xcpc-8h2w-3j85",
+      "package": "adm-zip",
+      "reason": "Only via @huggingface/transformers > onnxruntime-node (pins ^0.5.16), whose postinstall is the only user and Bun blocks it (not in trustedDependencies). The app never opens ZIPs with it; the renderer uses onnxruntime-web."
+    },
+    {
+      "id": "GHSA-7q85-xj36-vmfc",
+      "package": "adm-zip",
+      "reason": "As GHSA-xcpc-8h2w-3j85: onnxruntime-node install script only, which Bun doesn't run."
+    },
+    {
+      "id": "GHSA-rcw4-f5rp-g42v",
+      "package": "adm-zip",
+      "reason": "As GHSA-xcpc-8h2w-3j85: onnxruntime-node install script only, which Bun doesn't run."
+    },
+    {
+      "id": "GHSA-j5f4-cc29-5x44",
+      "package": "adm-zip",
+      "reason": "As GHSA-xcpc-8h2w-3j85: onnxruntime-node install script only, which Bun doesn't run."
+    },
+    {
+      "id": "GHSA-8238-w5pm-2374",
+      "package": "adm-zip",
+      "reason": "As GHSA-xcpc-8h2w-3j85: onnxruntime-node install script only, which Bun doesn't run."
+    },
+    {
+      "id": "GHSA-f88m-g3jw-g9cj",
+      "package": "sharp",
+      "reason": "sharp@0.34 only via @huggingface/transformers (pins ^0.34.5), for its Node image loader. The app runs transformers' browser build and never decodes images with it. (Next uses sharp 0.35.)"
+    },
+    {
+      "id": "GHSA-rgj7-g3m4-5g8c",
+      "package": "sharp",
+      "reason": "As GHSA-f88m-g3jw-g9cj: transformers' unused Node image path."
+    },
+    {
+      "id": "GHSA-wq5f-xc86-pv6w",
+      "package": "sharp",
+      "reason": "As GHSA-f88m-g3jw-g9cj: transformers' unused Node image path."
+    },
+    {
+      "id": "GHSA-vrm6-8vpv-qv8q",
+      "package": "undici",
+      "reason": "undici@5 only via the dev-only `ai` SDK (@ai-sdk/provider-utils pins ^5.29.0), used by scripts/generate-release-notes.ts for one HTTPS call to the AI gateway. WebSocket client; not used."
+    },
+    {
+      "id": "GHSA-v9p9-hfj2-hcw8",
+      "package": "undici",
+      "reason": "As GHSA-vrm6-8vpv-qv8q: release-notes script only; WebSocket client, not used."
+    },
+    {
+      "id": "GHSA-vxpw-j846-p89q",
+      "package": "undici",
+      "reason": "As GHSA-vrm6-8vpv-qv8q: release-notes script only; WebSocket client, not used."
+    },
+    {
+      "id": "GHSA-2m5v-pch6-74hx",
+      "package": "undici",
+      "reason": "As GHSA-vrm6-8vpv-qv8q: release-notes script only. The bypass needs custom tls options on an Agent, which the ai SDK doesn't pass."
+    },
+    {
+      "id": "GHSA-qrxm-fqhp-jwvm",
+      "package": "undici",
+      "reason": "As GHSA-vrm6-8vpv-qv8q: release-notes script only; a TLS-renegotiation DoS against that one request at worst."
+    },
+    {
+      "id": "GHSA-x8mw-p69m-v3mx",
+      "package": "@fastify/busboy",
+      "reason": "Only via undici@5 from the dev-only `ai` SDK (see the undici entries); multipart parsing of responses, which the release-notes call doesn't do."
+    }
+  ]
+}

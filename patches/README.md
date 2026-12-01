@@ -115,3 +115,22 @@ same project exported in the browser.
 
 **Upstreaming.** Worth a PR — this is a bug in any consumer, not something
 specific to Rescript.
+
+## `@ffmpeg/ffmpeg` — construct the class worker from the URL we pass
+
+**Bundler incompatibility.** `FFmpeg.load({ classWorkerURL })` starts its worker
+with `new Worker(new URL(classWorkerURL, import.meta.url), …)`. Bundlers treat
+`new URL(<string>, import.meta.url)` as a reference to a file to bundle, and
+from Next 16.4 Turbopack fails the build when the first argument isn't a
+literal: `Module not found: Can't resolve (<dynamic> | 'undefined')`. That kept
+us on Next 16.2, which has several critical advisories (none reachable in the
+static exports we ship, but `next dev` runs the vulnerable server).
+
+**The patch.** `new Worker(classWorkerURL, …)`. `lib/ffmpeg.ts` always passes an
+absolute URL (`/vendor/ffmpeg-class/worker.js` resolved against the page), so
+resolving it against the module URL changed nothing; a relative one would now
+resolve against the page instead. Only `dist/esm` is patched: that's the build
+Next bundles.
+
+**Upstreaming.** Worth a PR: a URL the caller supplies doesn't need resolving
+against the library's own module, and resolving it there trips bundlers.

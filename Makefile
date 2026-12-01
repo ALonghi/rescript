@@ -30,7 +30,7 @@ else ifeq ($(OS),Linux)
   APP_PATH := dist/Rescript-linux.AppImage
 endif
 
-.PHONY: help node-check setup update dev desktop app install latest check ci clean
+.PHONY: help node-check setup update dev desktop app install latest check security ci clean
 
 help: ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | \
@@ -87,9 +87,15 @@ latest: update app install ## Pull, rebuild and install the latest desktop app
 check: ## File length, lint, typecheck and tests (the pre-commit hook)
 	bun run check
 
+security: ## Scan every tracked file for secrets, check pins, audit dependencies
+	bun run check:security
+
 # There is no CI workflow for these: the git hooks in .githooks/ run them
 # locally (installed by `bun install`), so they don't cost Actions minutes.
 ci: setup ## Every check from a clean install, incl. native ffmpeg tests and builds
+	bun run check:secrets
+	bun run check:supply-chain
+	bun scripts/audit-deps.mjs --require-network
 	bun run check
 	bun run fetch:ffmpeg --host
 	bun run test:ffmpeg

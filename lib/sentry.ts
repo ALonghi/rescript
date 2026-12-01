@@ -16,16 +16,14 @@ const MEDIA_EXT =
  * Keep the directory shape, replace only the account-name segment: knowing a
  * failure happened under Movies vs Downloads is useful, knowing *whose* isn't.
  */
-const USER_DIR_RE = new RegExp(
-  String.raw`((?:\/Users|\/home|[A-Za-z]:\\Users)[\/\\])[^\/\\\s'"]+`,
-  "g"
-);
+const USER_DIR_RE = /((?:\/Users|\/home|[A-Za-z]:\\Users)[/\\])[^/\\\s'"]+/g;
 
 /**
  * Filenames containing spaces realistically show up quoted. Path separators are
  * excluded from the inner class so a quoted *path* falls through to USER_DIR_RE
  * and FILENAME_RE instead of being swallowed whole.
  */
+// eslint-disable-next-line security/detect-non-literal-regexp -- built from the MEDIA_EXT constant
 const QUOTED_FILE_RE = new RegExp(
   String.raw`(['"])([^'"\/\\]*\.(?:${MEDIA_EXT}))\1`,
   "gi"
@@ -38,8 +36,12 @@ const QUOTED_FILE_RE = new RegExp(
  * "<filename>" — which would collapse every import failure into one
  * indistinguishable Sentry group.
  */
+// The lookbehind pins each match to the start of a token. Without it, a long
+// token with no media extension was rescanned from every position inside it:
+// quadratic, ~1s per 20k chars, on every breadcrumb string.
+// eslint-disable-next-line security/detect-non-literal-regexp -- built from the MEDIA_EXT constant
 const FILENAME_RE = new RegExp(
-  String.raw`[^\s\/\\'"<>|]*\.(?:${MEDIA_EXT})\b`,
+  String.raw`(?<![^\s\/\\'"<>|])[^\s\/\\'"<>|]*\.(?:${MEDIA_EXT})\b`,
   "gi"
 );
 

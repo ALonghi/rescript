@@ -30,10 +30,13 @@ import {
   setDesktopLocale,
 } from "./locale";
 import { createFlushRequests, createQuitFlush } from "./quitFlush";
+import { confineToApp, installIpcSenderCheck } from "./security";
 
 const isDev = !app.isPackaged;
 const DEV_SERVER_URL = process.env.ELECTRON_START_URL ?? "http://localhost:3000";
 const isMac = process.platform === "darwin";
+/** The pages allowed to navigate the window and to talk to the main process. */
+const APP_ORIGINS = { devServerUrl: isDev ? DEV_SERVER_URL : null };
 
 type WindowMode = "compact" | "expanded";
 
@@ -512,7 +515,10 @@ function createWindow(cascadeFrom?: BrowserWindow): BrowserWindow {
       preload: join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      // The preload only uses the sandbox-safe `electron` modules
+      // (contextBridge, ipcRenderer, webUtils), so the renderer can run in
+      // Chromium's OS sandbox like any browser tab.
+      sandbox: true,
     },
   });
   windowModes.set(win, "compact");
@@ -573,24 +579,9 @@ function createWindow(cascadeFrom?: BrowserWindow): BrowserWindow {
   win.on("enter-full-screen", emitFullScreen);
   win.on("leave-full-screen", emitFullScreen);
 
-  // Open external http(s) links in the OS browser; keep app:// / localhost in-app.
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith("http:") || url.startsWith("https:")) {
-      void shell.openExternal(url);
-      return { action: "deny" };
-    }
-    return { action: "allow" };
-  });
-  win.webContents.on("will-navigate", (event, url) => {
-    const isApp = url.startsWith("app://");
-    const isDevServer = isDev && url.startsWith(DEV_SERVER_URL);
-    if (!isApp && !isDevServer) {
-      event.preventDefault();
-      if (url.startsWith("http:") || url.startsWith("https:")) {
-        void shell.openExternal(url);
-      }
-    }
-  });
+  // No window.open, no navigating off the app; web links go to the OS browser.
+  // eslint-disable-next-line no-restricted-syntax -- confineToApp only passes http(s) URLs
+  confineToApp(win.webContents, APP_ORIGINS, (url) => void shell.openExternal(url));
 
   if (isDev) {
     void win.loadURL(DEV_SERVER_URL);
@@ -611,6 +602,12 @@ if (!gotLock) {
     const win = preferredWindow();
     if (win) focusWindow(win);
     else if (app.isReady()) createWindow();
+  });
+
+  // Before any handler is registered (here or in ./media.ts): IPC from a frame
+  // that isn't one of our pages is dropped.
+  installIpcSenderCheck(ipcMain, APP_ORIGINS, (channel, url) => {
+    console.warn(`Ignored IPC "${channel}" from an untrusted frame (${url ?? "gone"}).`);
   });
 
   ipcMain.on("window:set-mode", (event, mode: unknown) => {

@@ -1,10 +1,16 @@
 #!/bin/sh
-# Check file lengths, lint, typecheck and run the tests before every commit.
-# These used to run in GitHub Actions; they run here instead so CI minutes
-# aren't spent on them.
-# Installed by `bun install` (scripts/install-hooks.mjs). Skip once with
-# `git commit --no-verify`.
+# Before every commit (installed by `bun install`, scripts/install-hooks.mjs;
+# skip once with `git commit --no-verify`):
 #
-# Checks the working tree, not just the staged files: tsc needs the whole
-# project, so unstaged edits count too.
+# 1. check:staged — the staged files only, in well under a second: secrets
+#    (secretlint, offline), key/.env files, large or binary files
+#    (scripts/check-files.mjs), and the supply-chain pins
+#    (scripts/check-supply-chain.mjs). First, so a leaked key stops the
+#    commit before the slower checks run.
+# 2. check — file lengths, lint (incl. the security rules in
+#    eslint.config.mjs), typecheck and tests. These used to run in GitHub
+#    Actions. They check the working tree, not just the staged files: tsc
+#    needs the whole project, so unstaged edits count too.
+set -e
+bun run --silent check:staged
 exec bun run check

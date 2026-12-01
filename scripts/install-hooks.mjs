@@ -1,6 +1,7 @@
 /**
- * Points git at the versioned hooks in .githooks/ (lint, typecheck and tests
- * on commit; builds on push). Runs on `bun install` (postinstall). A no-op
+ * Points git at the versioned hooks in .githooks/ (secret scan, lint,
+ * typecheck and tests on commit; secret scan of the pushed commits, dependency
+ * audit and builds on push). Runs on `bun install` (postinstall). A no-op
  * outside a git checkout, e.g. when installing from a tarball.
  */
 import { execFileSync } from "node:child_process";
