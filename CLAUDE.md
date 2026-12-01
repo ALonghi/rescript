@@ -47,10 +47,10 @@ name that says what it does.
 
 ### Grandfathered files (the ratchet)
 
-Six files were already over the limit when the rule landed:
-`workers/transcription.worker.ts`, `lib/store.ts`,
-`components/ProjectLibrary.tsx`, `components/Timeline.tsx`,
-`components/ExportDialog.tsx` and `lib/align.ts`.
+Six files were over the limit when the rule landed. `lib/align.ts` and
+`workers/transcription.worker.ts` have since been split. Four remain:
+`lib/store.ts`, `components/ProjectLibrary.tsx`, `components/Timeline.tsx`
+and `components/ExportDialog.tsx`.
 `scripts/file-length-baseline.json` lists them with the most lines each one
 may have. That file is the source of truth, not this list.
 
@@ -64,7 +64,7 @@ may have. That file is the source of truth, not this list.
 - **Never add a file to the baseline** or raise a count. A new file over the
   limit has to be split.
 
-`docs/file-length-split-plan.md` proposes how to break up each of the six.
+`docs/file-length-split-plan.md` proposes how to break up each of them.
 The full splits are dedicated refactors. A feature branch that needs room in
 one of these files extracts just enough to stay within its count, in the shape
 the plan proposes (e.g. new store state goes in as a slice), so it moves the

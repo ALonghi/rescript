@@ -6,6 +6,10 @@ They're grandfathered in `scripts/file-length-baseline.json`: they may shrink
 but never grow. This document proposes how to break each one up, so the work
 can be picked up one file at a time.
 
+**Status:** `lib/align.ts` and `workers/transcription.worker.ts` are split
+(their sections below say what landed and what's left). The store and the
+three components are still to do.
+
 ## Principles
 
 The goal isn't six smaller files. It's modules that each do one job behind a
@@ -48,8 +52,8 @@ applied throughout:
 
 | When | File | Why then |
 | --- | --- | --- |
-| Now | `lib/align.ts` | No in-flight branch touches it. Pure code with tests already in place: the safest warm-up. |
-| Now | `workers/transcription.worker.ts` | No in-flight branch touches it. The biggest file, and the one where a split adds the most test coverage. |
+| Done | `lib/align.ts` | No in-flight branch touches it. Pure code with tests already in place. |
+| Done (step 1 of 2) | `workers/transcription.worker.ts` | No in-flight branch touches it. Step 2, the pipeline with ports, is follow-up work. |
 | After the three feature branches merge | `lib/store.ts` | All three branches add store state (see below). |
 | After `t3/captions-burn-in` merges | `components/ExportDialog.tsx` | Captions adds options to the video tab. |
 | After `t3/remove-retakes` merges | `components/Timeline.tsx` | Retake review touches the timeline and transcript UI. |
@@ -72,7 +76,12 @@ actually landed before starting.
 
 ---
 
-## `lib/align.ts` (827 lines)
+## `lib/align.ts` (827 lines): done
+
+Split as proposed, plus `edges.ts` for the VAD edges and the binary-search
+lookups that the lag, anchor and word stages share, and `options.ts` for
+`AlignOptions`. `index.ts` also re-exports the `SpeechEnvelope` type, because
+`lib/forcedAlign.ts` takes one. What follows is the original proposal.
 
 **What's tangled:** four stages of speech alignment in one file. Its
 production interface is already small: the worker uses `alignWordsToSpeech`,
@@ -95,7 +104,26 @@ through `@/lib/align`, and the stage cases import the stage module they test
 (`../lib/align/lag`). Each stage is then tested through its own interface,
 not by reaching past the index.
 
-## `workers/transcription.worker.ts` (1453 lines)
+## `workers/transcription.worker.ts` (1453 lines): step 1 done
+
+**Step 1 (done) was a verbatim move.** The entry file (about 80 lines) routes
+the request and maps errors. `workers/transcription/` holds `setup.ts`
+(runtime env, imported first), `progress.ts`, `asrModels.ts`, `speech.ts`,
+`alignment.ts`, `diarization.ts`, `whisper.ts` and `parakeet.ts`.
+`wordsFromChunks` and `wordsFromParakeet` moved to `lib/asrWords.ts`, and
+`assignSpeakers` to `lib/diarize.ts`. All three are now tested in
+`tests/asr-words-test.ts`. The only code change was a `currentAsrDevice()`
+getter in place of a mutable module-level `let` read from two modules.
+
+**Step 2 (to do)** is the pipeline with ports described below. It deduplicates
+`runWhisper` and `runParakeet` and makes the orchestration testable. It
+restructures control flow rather than moving it, so it needs a manual run in
+the browser (Whisper and Parakeet, on WebGPU and on WASM) before it merges.
+The step 1 modules map onto it directly: `asrModels`, `speech`, `alignment`
+and `diarization` become the `ModelPorts` adapter, `progress` becomes the
+`ProgressSink`, and `whisper` / `parakeet` become the two engines.
+`segmentsOrFull` is still in `speech.ts`. What follows is the original
+proposal.
 
 **What's tangled:**
 - Message routing and the live-progress throttle.

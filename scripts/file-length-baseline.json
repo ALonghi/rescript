@@ -4,7 +4,6 @@
     "components/ExportDialog.tsx": 932,
     "components/ProjectLibrary.tsx": 1152,
     "components/Timeline.tsx": 1071,
-    "lib/store.ts": 1201,
-    "workers/transcription.worker.ts": 1453
+    "lib/store.ts": 1201
   }
 }
