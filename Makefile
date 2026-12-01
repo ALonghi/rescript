@@ -84,7 +84,7 @@ endif
 
 latest: update app install ## Pull, rebuild and install the latest desktop app
 
-check: ## Lint, typecheck and run the tests (the pre-commit hook)
+check: ## File length, lint, typecheck and tests (the pre-commit hook)
 	bun run check
 
 # There is no CI workflow for these: the git hooks in .githooks/ run them
