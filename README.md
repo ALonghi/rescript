@@ -4,8 +4,6 @@
 </p>
 
 # rescript.
-[![Join the Discord](https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/qJAhYFydat)
-[![Follow @wassgha on X](https://img.shields.io/badge/Follow%20@wassgha-000000?logo=x&logoColor=white)](https://x.com/wassgha)
 
 **✨ Try it in the browser [app.getrescript.com](https://app.getrescript.com/)** or download the [Desktop App](#download)
 
@@ -155,8 +153,4 @@ those versions only.
 [![License: PolyForm Noncommercial](https://img.shields.io/badge/license-PolyForm%20Noncommercial-111?style=flat-square)](LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-Web%20·%20macOS%20·%20Linux-111?style=flat-square)](#download)
 [![Electron](https://img.shields.io/badge/Electron-42-111?style=flat-square&logo=electron&logoColor=9FEAF9)](https://www.electronjs.org/)
-[![Stars](https://img.shields.io/github/stars/wassgha/rescript?style=flat-square&color=111)](https://github.com/wassgha/rescript/stargazers)
 [![Latest release](https://img.shields.io/github/v/release/ALonghi/rescript?label=latest%20release&sort=semver&style=flat-square&color=111)](https://github.com/ALonghi/rescript/releases/latest)
-
-Built by [@wassgha](https://x.com/wassgha) — follow along on X for updates, or
-come say hi in the [Discord](https://discord.com/invite/qJAhYFydat).
