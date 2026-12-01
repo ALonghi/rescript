@@ -17,43 +17,48 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # Bun installs and runs scripts and tests; Next.js runs on Node.
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
-          cache: npm
+          node-version-file: .nvmrc
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
 
       - name: Install dependencies
-        run: npm ci
+        run: bun install --frozen-lockfile
 
       - name: Lint
-        run: npm run lint
+        run: bun run lint
 
       - name: Typecheck (web)
         run: |
           # next-env.d.ts is gitignored; generate it (and route types) before tsc.
-          npx next typegen
-          npx tsc --noEmit
+          bunx next typegen
+          bunx tsc --noEmit
 
       - name: Typecheck (electron)
-        run: npm run typecheck:electron
+        run: bun run typecheck:electron
 
       - name: UI localization tests
-        run: npm run test:i18n
+        run: bun run test:i18n
 
       - name: Timeline export tests
-        run: npm run test:timeline
+        run: bun run test:timeline
 
       # The native-engine tests render through the same static ffmpeg the
       # desktop app bundles (they skip, rather than fail, without it).
       - name: Fetch native ffmpeg
-        run: npm run fetch:ffmpeg -- --host
+        run: bun run fetch:ffmpeg --host
 
       - name: ffmpeg tests
-        run: npm run test:ffmpeg
+        run: bun run test:ffmpeg
 
       - name: Build Next.js
-        run: npm run build
+        run: bun run build
 
       - name: Build Electron main/preload
-        run: npm run build:electron
+        run: bun run build:electron

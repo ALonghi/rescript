@@ -18,12 +18,12 @@ in `package.json`, makes a `Release vX.Y.Z` commit, creates a matching `vX.Y.Z`
 tag, and pushes both — which triggers the release workflow:
 
 ```bash
-npm run cut:patch   # 0.1.0 -> 0.1.1
-npm run cut:minor   # 0.1.0 -> 0.2.0
-npm run cut:major   # 0.1.0 -> 1.0.0
+bun run cut:patch   # 0.1.0 -> 0.1.1
+bun run cut:minor   # 0.1.0 -> 0.2.0
+bun run cut:major   # 0.1.0 -> 1.0.0
 ```
 
-> These wrap `npm version <type> && git push --follow-tags`. `npm version`
+> These wrap `bun pm version <type> && git push --follow-tags`. `bun pm version`
 > refuses to run with uncommitted changes, so commit your work first.
 
 Then watch the build at <https://github.com/ALonghi/rescript/actions>.
@@ -35,7 +35,7 @@ the release to **published**. Auto-update only picks up published releases.
 To preview notes for unreleased commits on your machine:
 
 ```bash
-npm run notes:preview   # needs AI_GATEWAY_API_KEY in .env
+bun run notes:preview   # needs AI_GATEWAY_API_KEY in .env
 ```
 
 ## Required GitHub secrets
@@ -84,7 +84,7 @@ ffmpeg run from the main process (`electron/media.ts`), not ffmpeg.wasm — the
 wasm heap caps out at 2 GiB and holds the whole render in memory, which is what
 made long and high-resolution desktop exports fail.
 
-`npm run dist` / `npm run release` run `npm run fetch:ffmpeg` first, which
+`bun run dist` / `bun run release` run `bun run fetch:ffmpeg` first, which
 downloads the pinned [ffmpeg-static](https://github.com/eugeneware/ffmpeg-static)
 release for every arch the current OS builds (mac: x64 + arm64; win: x64, also
 used for arm64 under emulation; linux: x64), checks it against the SHA-256
@@ -121,13 +121,13 @@ turns hardware off. Windows and Linux render in software for now.
 ## Testing the build locally (unsigned)
 
 ```bash
-npm run dist          # static-export Next, bundle electron main, build installers into dist/
+bun run dist          # static-export Next, bundle electron main, build installers into dist/
 ```
 
 The Electron main/preload process is bundled with esbuild (`scripts/build-electron.mjs`)
 so the installer does **not** ship the Next.js / transformers / ffmpeg `node_modules`
 tree — those assets already live inside the static `out/` export. Auto-update is
-disabled in `npm run electron:dev` and only runs in packaged builds
+disabled in `bun run electron:dev` and only runs in packaged builds
 (`app.isPackaged`).
 
 ## Notes

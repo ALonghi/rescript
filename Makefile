@@ -6,6 +6,9 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
+# Bun installs dependencies and runs scripts and tests; Next.js and
+# electron-builder still run on Node (see .nvmrc).
+
 # A Homebrew libvips makes sharp (pulled in by Next.js and transformers.js) try
 # to build itself from source, which fails. Use its bundled libvips instead.
 export SHARP_IGNORE_GLOBAL_LIBVIPS := 1
@@ -27,13 +30,14 @@ else ifeq ($(OS),Linux)
   APP_PATH := dist/Rescript-linux.AppImage
 endif
 
-.PHONY: help node-check setup update dev desktop app install latest check clean
+.PHONY: help node-check setup update dev desktop app install latest check ci clean
 
 help: ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | \
 		awk 'BEGIN {FS = ":.*## "}; {printf "  \033[36mmake %-8s\033[0m %s\n", $$1, $$2}'
 
 node-check:
+	@command -v bun >/dev/null || { echo "Bun isn't installed: https://bun.sh (or 'brew install oven-sh/bun/bun')."; exit 1; }
 	@if [ -z "$(NODE_HAVE)" ]; then \
 		echo "Node.js isn't installed. Install Node $(NODE_WANTED) (e.g. 'nvm install')."; exit 1; \
 	elif [ "$(NODE_HAVE)" != "$(NODE_WANTED)" ]; then \
@@ -41,17 +45,17 @@ node-check:
 	fi
 
 setup: node-check ## Install dependencies (clean, from the lockfile)
-	npm ci
+	bun install --frozen-lockfile
 
 update: ## Pull the current branch and reinstall dependencies
 	git pull --ff-only
 	$(MAKE) setup
 
 dev: ## Run the web app with hot reload at http://localhost:3000
-	npm run dev
+	bun run dev
 
 desktop: ## Run the desktop app with hot reload
-	npm run electron:dev
+	bun run electron:dev
 
 app: node-check ## Build the desktop app for this machine into dist/
 ifndef APP_PATH
@@ -60,10 +64,10 @@ endif
 ifeq ($(OS)-$(ARCH),Darwin-x86_64)
 	$(error Intel Macs aren't supported for now)
 endif
-	npm run export:desktop
-	npm run build:electron
-	npm run fetch:ffmpeg -- --host
-	npx electron-builder $(APP_BUILD_FLAGS) --publish never --config.npmRebuild=false
+	bun run export:desktop
+	bun run build:electron
+	bun run fetch:ffmpeg --host
+	bunx electron-builder $(APP_BUILD_FLAGS) --publish never --config.npmRebuild=false
 	@echo "Built $(APP_PATH)"
 
 install: ## Install the built app (macOS: into /Applications)
@@ -81,14 +85,27 @@ endif
 latest: update app install ## Pull, rebuild and install the latest desktop app
 
 check: ## Lint, typecheck and run the tests
-	npm run lint
-	npx next typegen
-	npx tsc --noEmit
-	npm run typecheck:electron
-	npm run test:i18n
-	npm run test:projects
-	npm run test:timeline
-	npm run test:ffmpeg
+	bun run lint
+	bunx next typegen
+	bunx tsc --noEmit
+	bun run typecheck:electron
+	bun run test:i18n
+	bun run test:projects
+	bun run test:timeline
+	bun run test:ffmpeg
+
+# Keep in step with .github/workflows/ci.yml.
+ci: setup ## Run the same steps as CI (.github/workflows/ci.yml)
+	bun run lint
+	bunx next typegen
+	bunx tsc --noEmit
+	bun run typecheck:electron
+	bun run test:i18n
+	bun run test:timeline
+	bun run fetch:ffmpeg --host
+	bun run test:ffmpeg
+	bun run build
+	bun run build:electron
 
 clean: ## Remove build output (keeps node_modules)
 	rm -rf .next out electron-dist dist

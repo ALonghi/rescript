@@ -68,7 +68,8 @@ builds auto-update from GitHub Releases. Prefer the browser? Use the
 
 ## Development
 
-You need Node.js 22 (`nvm use` picks it up from `.nvmrc`) and `make`. Run
+You need [Bun](https://bun.sh), Node.js 26 (`nvm use` picks it up from
+`.nvmrc`; Next.js and electron-builder run on it) and `make`. Run
 `make` on its own to list every target.
 
 ```bash
@@ -76,6 +77,7 @@ make setup     # install dependencies (also copies ffmpeg/onnxruntime WASM into 
 make dev       # web app with hot reload at http://localhost:3000
 make desktop   # desktop app with hot reload
 make check     # lint, typecheck and tests
+make ci        # the same steps CI runs, from a clean install
 ```
 
 ### Run the latest desktop app locally
