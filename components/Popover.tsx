@@ -52,6 +52,12 @@ type PopoverProps = {
   /** Main-axis gap in px. Default 8. */
   offsetMain?: number;
   padding?: number;
+  /**
+   * Let a `-start` / `-end` placement swap alignment when it would overflow.
+   * Default true; turn off when the panel must stay pinned to one edge of its
+   * trigger (the viewport shift still keeps it on screen).
+   */
+  flipAlignment?: boolean;
   /** Portal content to document.body. Default true. */
   portal?: boolean;
   /**
@@ -91,6 +97,7 @@ export default function Popover({
   placement = "bottom-end",
   offsetMain = 8,
   padding = 8,
+  flipAlignment = true,
   portal = true,
   backdrop = false,
   backdropZClassName = "z-20",
@@ -102,6 +109,7 @@ export default function Popover({
     placement,
     offsetMain,
     padding,
+    flipAlignment,
   });
 
   useEffect(() => {

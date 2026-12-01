@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
-import { useEditorStore } from "@/lib/store";
+import { hydratePlaybackRatePreference, useEditorStore } from "@/lib/store";
 import { getCutRanges, isWordCutOut } from "@/lib/edits";
 import { getFFmpeg, releaseFFmpeg } from "@/lib/ffmpeg";
 import { activeMediaEngine, extractAudio } from "@/lib/mediaEngine";
@@ -202,6 +202,10 @@ export default function Editor() {
   useEffect(() => {
     startMenuFileRef.current = startMenuFile;
   }, [startMenuFile]);
+
+  useEffect(() => {
+    hydratePlaybackRatePreference();
+  }, []);
   useEffect(() => {
     if (!engineReady || !deferredFile.current) return;
     const file = deferredFile.current;
@@ -316,7 +320,8 @@ export default function Editor() {
     return () => window.clearTimeout(timer);
   }, [status]);
 
-  // Global shortcuts: space = play/pause, ⌘Z / ⇧⌘Z = undo / redo, S = split,
+  // Global shortcuts: space = play/pause, < / > = slower / faster,
+  // ⌘Z / ⇧⌘Z = undo / redo, S = split,
   // Delete/Backspace = delete selected clip or restore selected cut / cut words.
   // Capture phase so Space is ours before a focused <button> synthesizes a click
   // (which would double-toggle playback and look like the hotkey "didn't work").
@@ -325,12 +330,30 @@ export default function Editor() {
       if (isTypingTarget(e.target)) return;
       // Keys pressed in an open menu belong to it: Space picks the focused
       // item, and S / Delete mustn't edit the transcript behind it.
-      if (e.target instanceof Element && e.target.closest('[role="menu"]')) return;
+      const popup =
+        e.target instanceof Element
+          ? e.target.closest('[role="menu"], [role="dialog"]')
+          : null;
+      if (popup?.getAttribute("role") === "menu") return;
+      // A popup panel (e.g. the speed control) keeps transport keys — Space,
+      // < / > — but must not edit the transcript behind it either.
+      const inPopup = popup != null;
       const s = useEditorStore.getState();
       if (e.code === "Space" && s.videoEl && !s.exportOpen) {
         e.preventDefault();
         e.stopPropagation();
         s.togglePlayback();
+      } else if (
+        (e.key === "<" || e.key === ">") &&
+        // Some layouts (e.g. Windows AltGr = Ctrl+Alt) need modifiers to type
+        // < or >; only a bare Ctrl / ⌘ chord belongs to something else.
+        !e.metaKey &&
+        !(e.ctrlKey && !e.altKey) &&
+        s.videoEl &&
+        !s.exportOpen
+      ) {
+        e.preventDefault();
+        s.stepPlaybackRate(e.key === ">" ? 1 : -1);
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
         if (e.shiftKey) s.redo();
@@ -340,6 +363,7 @@ export default function Editor() {
         !e.metaKey &&
         !e.ctrlKey &&
         !e.altKey &&
+        !inPopup &&
         s.status === "ready" &&
         !s.exportOpen
       ) {
@@ -350,6 +374,7 @@ export default function Editor() {
         !e.metaKey &&
         !e.ctrlKey &&
         !e.altKey &&
+        !inPopup &&
         s.status === "ready" &&
         !s.exportOpen
       ) {

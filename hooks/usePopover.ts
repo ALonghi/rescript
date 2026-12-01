@@ -33,11 +33,14 @@ export function usePopover({
   /** Main-axis gap in px. 8 matches former `top-[calc(100%+0.5rem)]`. */
   offsetMain = 8,
   padding = 8,
+  flipAlignment = true,
 }: {
   open: boolean;
   placement?: Placement;
   offsetMain?: number;
   padding?: number;
+  /** Allow flipping `-start` ↔ `-end` when the preferred alignment overflows. */
+  flipAlignment?: boolean;
 }): PopoverPosition {
   const { refs, floatingStyles } = useFloating({
     open,
@@ -50,7 +53,7 @@ export function usePopover({
     whileElementsMounted: autoUpdate,
     middleware: [
       offset(offsetMain),
-      flip({ padding }),
+      flip({ padding, flipAlignment }),
       shift({ padding }),
     ],
   });
