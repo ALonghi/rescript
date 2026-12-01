@@ -68,14 +68,32 @@ builds auto-update from GitHub Releases. Prefer the browser? Use the
 
 ## Development
 
+You need Node.js 22 (`nvm use` picks it up from `.nvmrc`) and `make`. Run
+`make` on its own to list every target.
+
 ```bash
-npm install     # also copies ffmpeg/onnxruntime WASM into public/vendor
-npm run dev     # Next.js web app (http://localhost:3000)
-npm run electron:dev   # Electron shell + Next.js dev server
-npm run build   # production web build
-npm run dist    # unsigned desktop installers into dist/
-npm run lint    # eslint
+make setup     # install dependencies (also copies ffmpeg/onnxruntime WASM into public/vendor)
+make dev       # web app with hot reload at http://localhost:3000
+make desktop   # desktop app with hot reload
+make check     # lint, typecheck and tests
 ```
+
+### Run the latest desktop app locally
+
+```bash
+make latest    # pull main, rebuild, and install the app
+```
+
+That builds the app for your machine only (`make app`, into `dist/`) and
+installs it (`make install`): on macOS into `/Applications`, on Linux as an
+AppImage you run from `dist/`. Builds from source get an ad-hoc signature
+instead of an Apple one, which is enough to run them on the Mac you built them
+on. They don't auto-update, so run `make latest` again to get newer changes.
+Desktop builds run on macOS (Apple Silicon) and Linux.
+
+Everything runs on your machine rather than in Docker: the desktop app is a GUI
+that a container can't show on macOS, and the web app relies on your
+browser's WebGPU either way.
 
 For desktop packaging, signing, and cutting releases, see
 [RELEASING.md](./RELEASING.md).
