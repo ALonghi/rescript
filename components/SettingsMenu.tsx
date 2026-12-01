@@ -2,15 +2,7 @@
 
 import { useId, useState } from "react";
 import { Bug, ExternalLink, HomeIcon, Moon, Settings, Sun } from "lucide-react";
-import {
-  DiscordIcon,
-  DISCORD_INVITE_URL,
-  GitHubIcon,
-  GITHUB_REPO_URL,
-  WEBSITE_URL,
-  XIcon,
-  X_PROFILE_URL,
-} from "./SocialLinks";
+import { GitHubIcon, GITHUB_REPO_URL, WEBSITE_URL } from "./SocialLinks";
 import { useAppearance } from "@/hooks/useAppearance";
 import { useTelemetryPref } from "@/hooks/useTelemetryPref";
 import Popover, { PopoverContent, PopoverTrigger } from "./Popover";
@@ -23,7 +15,6 @@ import {
 } from "@/lib/i18n";
 
 const MENU_LINKS = [
-  { labelKey: "settings.support", href: DISCORD_INVITE_URL, Icon: DiscordIcon },
   {
     labelKey: "settings.reportIssue",
     href: `${GITHUB_REPO_URL}/issues`,
@@ -31,11 +22,10 @@ const MENU_LINKS = [
   },
   { labelKey: "settings.homepage", href: WEBSITE_URL, Icon: HomeIcon },
   { labelKey: "settings.github", href: GITHUB_REPO_URL, Icon: GitHubIcon },
-  { labelKey: "settings.followX", href: X_PROFILE_URL, Icon: XIcon },
 ] as const;
 
 /**
- * Top-bar settings popover. Houses appearance, transcript source, and social
+ * Top-bar settings popover. Houses appearance, language, and project
  * links for now — structure is section-based so more prefs can land here later.
  */
 export default function SettingsMenu() {

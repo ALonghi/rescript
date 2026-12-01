@@ -1,0 +1,9 @@
+#!/bin/sh
+# Lint, typecheck and run the tests before every commit. These used to run in
+# GitHub Actions; they run here instead so CI minutes aren't spent on them.
+# Installed by `bun install` (scripts/install-hooks.mjs). Skip once with
+# `git commit --no-verify`.
+#
+# Checks the working tree, not just the staged files: tsc needs the whole
+# project, so unstaged edits count too.
+exec bun run check

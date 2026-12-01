@@ -1,0 +1,5 @@
+#!/bin/sh
+# Build the web app and the Electron main/preload bundles before every push, so
+# a change that typechecks but doesn't build never reaches the remote. Skip
+# once with `git push --no-verify`.
+exec bun run check:build

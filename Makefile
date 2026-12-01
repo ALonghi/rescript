@@ -41,7 +41,7 @@ node-check:
 	@if [ -z "$(NODE_HAVE)" ]; then \
 		echo "Node.js isn't installed. Install Node $(NODE_WANTED) (e.g. 'nvm install')."; exit 1; \
 	elif [ "$(NODE_HAVE)" != "$(NODE_WANTED)" ]; then \
-		echo "warning: Node $(NODE_HAVE) is active; CI and releases use Node $(NODE_WANTED) ('nvm use')."; \
+		echo "warning: Node $(NODE_HAVE) is active; releases use Node $(NODE_WANTED) ('nvm use')."; \
 	fi
 
 setup: node-check ## Install dependencies (clean, from the lockfile)
@@ -84,28 +84,16 @@ endif
 
 latest: update app install ## Pull, rebuild and install the latest desktop app
 
-check: ## Lint, typecheck and run the tests
-	bun run lint
-	bunx next typegen
-	bunx tsc --noEmit
-	bun run typecheck:electron
-	bun run test:i18n
-	bun run test:projects
-	bun run test:timeline
-	bun run test:ffmpeg
+check: ## Lint, typecheck and run the tests (the pre-commit hook)
+	bun run check
 
-# Keep in step with .github/workflows/ci.yml.
-ci: setup ## Run the same steps as CI (.github/workflows/ci.yml)
-	bun run lint
-	bunx next typegen
-	bunx tsc --noEmit
-	bun run typecheck:electron
-	bun run test:i18n
-	bun run test:timeline
+# There is no CI workflow for these: the git hooks in .githooks/ run them
+# locally (installed by `bun install`), so they don't cost Actions minutes.
+ci: setup ## Every check from a clean install, incl. native ffmpeg tests and builds
+	bun run check
 	bun run fetch:ffmpeg --host
 	bun run test:ffmpeg
-	bun run build
-	bun run build:electron
+	bun run check:build
 
 clean: ## Remove build output (keeps node_modules)
 	rm -rf .next out electron-dist dist
