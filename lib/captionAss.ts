@@ -16,8 +16,9 @@
  */
 import { wordSeparator } from "./captionCues";
 import {
-  CJK_FONT,
   CJK_REGIONS,
+  FALLBACK_FONTS,
+  fallbackFont,
   captionRuns,
   cjkFamily,
   runFontMetrics,
@@ -192,42 +193,50 @@ export function captionFontFiles(
     }
   }
   const files = [CAPTION_FONTS[style.font].file];
-  if (used.has("inter")) files.push(CAPTION_FONTS.inter.file);
-  if (used.has("cjk")) files.push(CJK_FONT.file);
+  for (const font of FALLBACK_FONTS) if (used.has(font.key)) files.push(font.file);
   return [...new Set(files)];
 }
 
+/** A stretch of a line in one font: part of word `word`, or the space before it (-1). */
+interface LineSegment {
+  text: string;
+  font: RunFont;
+  word: number;
+}
+
 /**
- * A word as ASS text: escaped, with each run another font has to draw
- * wrapped in `\fn` / `\fs` / `\b` overrides (sized so its em matches the
- * style font's) and the style font restored after it.
+ * A line's text cut where either the font or the word changes. Fonts are
+ * chosen over the whole line, so the space between two words in a fallback
+ * script stays in that font: each font switch starts a separate glyph run in
+ * libass, and every run gets its own padded background — runs split at every
+ * space would overlap and darken a translucent box or shadow.
  */
-function wordAss(
-  text: string,
-  style: CaptionStyle,
-  emPx: number,
-  cjk: CjkRegion,
+function lineSegments(
+  line: readonly CaptionTrackWord[],
+  firstWord: number,
+  primary: CaptionStyle["font"],
   fallbacks: FallbackFonts
-): string {
-  const primary = CAPTION_FONTS[style.font];
-  const fontTag = (family: string, size: number, weight: number) =>
-    `{\\fn${family}\\fs${fixed(size)}\\b${weight}}`;
-  let out = "";
-  for (const run of captionRuns(text, style.font, fallbacks)) {
-    const escaped = escapeAssText(run.text);
-    if (run.font === "primary" || run.font === "missing") {
-      out += escaped;
-      continue;
+): LineSegment[] {
+  // Each character's word (-1 for separators), then the line's font runs.
+  const owner: number[] = [];
+  let text = "";
+  line.forEach((w, i) => {
+    const sep = i > 0 ? wordSeparator(line[i - 1].text, w.text) : "";
+    for (let k = 0; k < sep.length; k++) owner.push(-1);
+    for (let k = 0; k < w.text.length; k++) owner.push(firstWord + i);
+    text += sep + w.text;
+  });
+  const segments: LineSegment[] = [];
+  let at = 0;
+  for (const run of captionRuns(text, primary, fallbacks)) {
+    for (let k = 0; k < run.text.length; k++, at++) {
+      const last = segments[segments.length - 1];
+      const word = owner[at];
+      if (last && last.font === run.font && last.word === word) last.text += text[at];
+      else segments.push({ text: text[at], font: run.font, word });
     }
-    const metrics = runFontMetrics(style.font, run.font);
-    const family = run.font === "cjk" ? cjkFamily(cjk) : CAPTION_FONTS.inter.assFamily;
-    const weight = run.font === "cjk" ? CJK_FONT.weight : CAPTION_FONTS.inter.weight;
-    out +=
-      fontTag(family, emPx / emPerAssUnit(metrics), weight) +
-      escaped +
-      fontTag(primary.assFamily, emPx / primary.emPerAssUnit, primary.weight);
   }
-  return out;
+  return segments;
 }
 
 /**
@@ -247,14 +256,18 @@ export function buildCaptionAss(
   const primary = assColor(style.color);
   const litTag = `{\\1c${assTagColor(style.highlightColor)}}`;
   const unlitTag = `{\\1c${assTagColor(style.color)}}`;
-  // BorderStyle 3 draws an opaque box per line in the *outline* colour, padded
-  // by the outline width; BorderStyle 1 is a normal outline + drop shadow.
-  const borderStyle = style.box ? 3 : 1;
-  const outlineColor = style.box
-    ? assColor(style.boxColor, style.boxOpacity)
-    : assColor(style.outlineColor);
+  // BorderStyle 4 (libass ≥ 0.17, which every bundled engine has) draws one
+  // box behind the whole caption in the back colour, padded by the outline
+  // width; the glyph outline itself is made invisible. (BorderStyle 3 boxes
+  // each glyph run separately, so a translucent box darkens wherever runs
+  // meet, e.g. at a switch to a fallback font.) BorderStyle 1 is a normal
+  // outline + drop shadow.
+  const borderStyle = style.box ? 4 : 1;
+  const outlineColor = style.box ? assColor("#000000", 0) : assColor(style.outlineColor);
   const outline = style.box ? m.boxPaddingPx : m.outlinePx;
-  const shadowColor = assColor("#000000", 0.5);
+  const backColor = style.box
+    ? assColor(style.boxColor, style.boxOpacity)
+    : assColor("#000000", 0.5);
   const marginV = style.position === "middle" ? 0 : m.marginYPx;
 
   const header = [
@@ -270,15 +283,29 @@ export function buildCaptionAss(
     "",
     "[V4+ Styles]",
     "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-    `Style: Caption,${font.assFamily},${fixed(m.assFontSize)},${primary},${primary},${outlineColor},${shadowColor},${font.weight},0,0,0,100,100,0,0,${borderStyle},${fixed(outline)},${fixed(m.shadowPx)},${ALIGNMENT[style.position]},${Math.round(m.marginXPx)},${Math.round(m.marginXPx)},${Math.round(marginV)},1`,
+    `Style: Caption,${font.assFamily},${fixed(m.assFontSize)},${primary},${primary},${outlineColor},${backColor},${font.weight},0,0,0,100,100,0,0,${borderStyle},${fixed(outline)},${fixed(m.shadowPx)},${ALIGNMENT[style.position]},${Math.round(m.marginXPx)},${Math.round(m.marginXPx)},${Math.round(marginV)},1`,
     "",
     "[Events]",
     "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
   ];
 
-  // Each cue's words as ASS, built once and reused by its per-word events.
+  // A font switch: the fallback's family, sized so its em matches the style
+  // font's, at its weight. Each line starts in the style font.
+  const fontTag = (run: RunFont) => {
+    if (run === "primary" || run === "missing") {
+      return `{\\fn${font.assFamily}\\fs${fixed(m.assFontSize)}\\b${font.weight}}`;
+    }
+    const fb = fallbackFont(run);
+    const family = run === "cjk" ? cjkFamily(cjk) : fb.assFamily;
+    const size = m.emPx / emPerAssUnit(runFontMetrics(style.font, run));
+    return `{\\fn${family}\\fs${fixed(size)}\\b${fb.weight}}`;
+  };
+  const sameFont = (a: RunFont, b: RunFont) =>
+    a === b || ((a === "primary" || a === "missing") && (b === "primary" || b === "missing"));
+
+  // Each cue's segments, built once and reused by its per-word events.
   let cached = -1;
-  let words: string[][] = [];
+  let lines: LineSegment[][] = [];
   const dialogue: string[] = [];
   for (const event of captionEvents(track, style)) {
     const start = assTime(event.start);
@@ -287,21 +314,35 @@ export function buildCaptionAss(
     const cue = track.cues[event.cue];
     if (cached !== event.cue) {
       cached = event.cue;
-      words = cue.lines.map((line) =>
-        line.map((w) => wordAss(w.text, style, m.emPx, cjk, fallbacks))
-      );
+      let first = 0;
+      lines = cue.lines.map((line) => {
+        const segments = lineSegments(line, first, style.font, fallbacks);
+        first += line.length;
+        return segments;
+      });
     }
-    let index = 0;
-    const text = cue.lines
-      .map((line, li) =>
-        line
-          .map((word, wi) => {
-            const sep = wi > 0 ? wordSeparator(line[wi - 1].text, word.text) : "";
-            const on = captionWordLit(style, event, index++);
-            return sep + (on ? `${litTag}${words[li][wi]}${unlitTag}` : words[li][wi]);
-          })
-          .join("")
-      )
+    const text = lines
+      .map((segments) => {
+        let out = "";
+        let current: RunFont = "primary";
+        let lit = false;
+        for (const seg of segments) {
+          if (!sameFont(seg.font, current)) {
+            out += fontTag(seg.font);
+            current = seg.font;
+          }
+          // A space keeps whatever colour it follows (it has no ink of its own).
+          const on: boolean = seg.word >= 0 ? captionWordLit(style, event, seg.word) : lit;
+          if (on !== lit) {
+            out += on ? litTag : unlitTag;
+            lit = on;
+          }
+          out += escapeAssText(seg.text);
+        }
+        if (lit) out += unlitTag;
+        if (!sameFont(current, "primary")) out += fontTag("primary");
+        return out;
+      })
       .join("\\N");
     dialogue.push(`Dialogue: 0,${start},${end},Caption,,0,0,0,,${text}`);
   }

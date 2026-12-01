@@ -52,6 +52,18 @@ export default function CaptionsMenu() {
       ?.focus({ preventScroll: true });
   }, [open, panelId]);
 
+  // The panel has no click-catching backdrop (the preview behind it stays
+  // live), and in the desktop app a press on the title bar's drag strip never
+  // reaches the page — so that press couldn't close it. While it's open, the
+  // strip stops being a drag handle (globals.css); one click closes the panel
+  // and the window drags again.
+  useEffect(() => {
+    if (!open) return;
+    const root = document.documentElement;
+    root.setAttribute("data-drag-paused", "");
+    return () => root.removeAttribute("data-drag-paused");
+  }, [open]);
+
   // PopoverTrigger owns the button's ref; reach it by id for focus return.
   const close = useCallback(() => {
     setOpen(false);

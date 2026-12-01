@@ -1,5 +1,6 @@
 "use client";
 
+import { useCaptionFontFaces } from "@/hooks/useCaptionFontFaces";
 import { useId, useMemo } from "react";
 import { useEditorStore } from "@/lib/store";
 import {
@@ -33,6 +34,7 @@ const HIGHLIGHT_KEYS = {
  * preview shows the result. Changes apply (and save) as they're made.
  */
 export default function CaptionCustomize() {
+  useCaptionFontFaces();
   const { t, locale } = useI18n();
   const style = useEditorStore((s) => s.captions.style);
   const update = useEditorStore((s) => s.updateCaptionStyle);

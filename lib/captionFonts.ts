@@ -3,25 +3,101 @@
  *
  * The four styled caption fonts are Latin (some also Cyrillic / Greek), so
  * captions fall back like a browser does: each character goes to the first
- * font in the chain primary → Inter → Noto Sans CJK that has a glyph for it,
- * by the fonts' own cmaps (lib/captionFontCoverage.ts). The export writes the
- * switches into the ASS script as `\fn` overrides — ffmpeg.wasm's libass has
- * no fontconfig to fall back with — and the preview lists the same families
- * in the same order in CSS, so both pick the same font for every character.
+ * font in {@link FALLBACK_FONTS} — Inter, Noto Sans CJK, then a Noto Sans
+ * per script — that has a glyph for it, by the fonts' own cmaps
+ * (lib/captionFontCoverage.ts). The export writes the switches into the ASS
+ * script as `\fn` overrides (ffmpeg.wasm's libass has no fontconfig to fall
+ * back with), and the preview lists the same families in the same order in
+ * CSS, so both pick the same font for every character. Shaping and direction
+ * (Arabic joining, Indic conjuncts, right-to-left) are HarfBuzz and FriBidi's,
+ * in libass and in the browser alike.
  *
  * Import-free (besides other dependency-free modules) for the Electron bundle.
  */
-import { CAPTION_FONT_COVERAGE } from "./captionFontCoverage";
+import {
+  CAPTION_FONT_COVERAGE,
+  CAPTION_FONT_METRICS,
+  CAPTION_FONT_UNICODE_RANGE,
+} from "./captionFontCoverage";
 import { CAPTION_FONTS, type CaptionFontId, type FontMetrics } from "./captionStyle";
 
-/** The fallback CJK font (fetched by scripts/fetch-caption-fonts.mjs). */
-export const CJK_FONT = {
-  file: "NotoSansCJK-Bold.ttc",
-  cssFamily: "Rescript Caption CJK",
-  weight: 700,
-  /** Face 0 of the collection; every region's face has the same metrics. */
-  metrics: { upem: 1000, winAscent: 1160, winDescent: 288, hheaAscent: 1160, hheaDescent: 288 },
-} as const satisfies { file: string; cssFamily: string; weight: number; metrics: FontMetrics };
+/** A font captions fall back to. */
+export interface FallbackFont {
+  key: FallbackKey;
+  file: string;
+  /** What the ASS script names (the CJK font's region face is picked per track). */
+  assFamily: string;
+  /** What the preview registers the same file as. */
+  cssFamily: string;
+  weight: number;
+  /** Fetched at build time (scripts/fetch-caption-fonts.mjs), so maybe absent in dev. */
+  downloaded: boolean;
+}
+
+/** Fallbacks after Inter: downloaded, and lazily loaded by the browser. */
+export type DownloadedKey = keyof typeof CAPTION_FONT_UNICODE_RANGE;
+export type FallbackKey = "inter" | DownloadedKey;
+
+/** Noto Sans families by script: coverage key → the name in its family / file. */
+const SCRIPTS: Record<Exclude<DownloadedKey, "cjk">, string> = {
+  arabic: "Arabic",
+  armenian: "Armenian",
+  bengali: "Bengali",
+  devanagari: "Devanagari",
+  ethiopic: "Ethiopic",
+  georgian: "Georgian",
+  gujarati: "Gujarati",
+  gurmukhi: "Gurmukhi",
+  hebrew: "Hebrew",
+  kannada: "Kannada",
+  khmer: "Khmer",
+  lao: "Lao",
+  malayalam: "Malayalam",
+  myanmar: "Myanmar",
+  sinhala: "Sinhala",
+  tamil: "Tamil",
+  telugu: "Telugu",
+  thai: "Thai",
+};
+
+/** The fallback chain, in order, after the style's own font. */
+export const FALLBACK_FONTS: readonly FallbackFont[] = [
+  {
+    key: "inter",
+    file: CAPTION_FONTS.inter.file,
+    assFamily: CAPTION_FONTS.inter.assFamily,
+    cssFamily: CAPTION_FONTS.inter.cssFamily,
+    weight: CAPTION_FONTS.inter.weight,
+    downloaded: false,
+  },
+  {
+    key: "cjk",
+    file: "NotoSansCJK-Bold.ttc",
+    assFamily: "Noto Sans CJK SC",
+    cssFamily: "Rescript Caption CJK",
+    weight: 700,
+    downloaded: true,
+  },
+  ...(Object.entries(SCRIPTS) as [Exclude<DownloadedKey, "cjk">, string][]).map(([key, name]) => ({
+    key,
+    file: `NotoSans${name}-Bold.ttf`,
+    assFamily: `Noto Sans ${name}`,
+    cssFamily: `Rescript Caption Noto ${name}`,
+    weight: 700,
+    downloaded: true,
+  })),
+];
+
+const BY_KEY = new Map(FALLBACK_FONTS.map((f) => [f.key, f]));
+
+export function fallbackFont(key: FallbackKey): FallbackFont {
+  return BY_KEY.get(key)!;
+}
+
+/** CSS unicode-range of a downloaded fallback: what the styled fonts lack. */
+export function fallbackUnicodeRange(key: DownloadedKey): string {
+  return CAPTION_FONT_UNICODE_RANGE[key];
+}
 
 /**
  * Han characters are drawn differently by region; the collection has a face
@@ -41,7 +117,7 @@ export function cjkFamily(region: CjkRegion): string {
 }
 
 /** Who draws a run: the style's font, a fallback, or nobody (`missing`). */
-export type RunFont = "primary" | "inter" | "cjk" | "missing";
+export type RunFont = "primary" | FallbackKey | "missing";
 
 export interface TextRun {
   text: string;
@@ -81,22 +157,28 @@ export function fontHasGlyph(key: CoverageKey, codePoint: number): boolean {
 }
 
 /**
- * Which optional fallback fonts are actually there. The CJK font is fetched,
- * not committed: a dev checkout that couldn't download it renders CJK as
+ * Which downloaded fallbacks are missing. They're fetched at build time, not
+ * committed: a dev checkout that couldn't download one renders its script as
  * boxes (and says so) rather than failing the export.
  */
 export interface FallbackFonts {
-  cjk?: boolean;
+  unavailable?: ReadonlySet<FallbackKey>;
 }
 
 /** Characters that never need a glyph of their own (spaces, joiners, marks). */
 const INHERITS = /[\s\u200b-\u200f\u2060\ufe00-\ufe0f\p{M}]/u;
 
-function fontFor(primary: CaptionFontId, ch: string, cjk: boolean): RunFont {
+function fontFor(
+  primary: CaptionFontId,
+  ch: string,
+  unavailable: ReadonlySet<FallbackKey> | undefined
+): RunFont {
   const cp = ch.codePointAt(0)!;
   if (fontHasGlyph(primary, cp)) return "primary";
-  if (primary !== "inter" && fontHasGlyph("inter", cp)) return "inter";
-  if (cjk && fontHasGlyph("cjk", cp)) return "cjk";
+  for (const { key } of FALLBACK_FONTS) {
+    if (key === primary || unavailable?.has(key)) continue;
+    if (fontHasGlyph(key, cp)) return key;
+  }
   return "missing";
 }
 
@@ -107,12 +189,12 @@ function fontFor(primary: CaptionFontId, ch: string, cjk: boolean): RunFont {
 export function captionRuns(
   text: string,
   primary: CaptionFontId,
-  { cjk = true }: FallbackFonts = {}
+  { unavailable }: FallbackFonts = {}
 ): TextRun[] {
   const runs: TextRun[] = [];
   for (const ch of text) {
     const last = runs[runs.length - 1];
-    const font = last && INHERITS.test(ch) ? last.font : fontFor(primary, ch, cjk);
+    const font = last && INHERITS.test(ch) ? last.font : fontFor(primary, ch, unavailable);
     if (last && last.font === font) last.text += ch;
     else runs.push({ text: ch, font });
   }
@@ -144,10 +226,15 @@ export function detectCjkRegion(text: string): CjkRegion {
   return "sc";
 }
 
+/** The fallbacks `text` needs, in chain order. */
+export function fallbacksUsed(text: string, primary: CaptionFontId): FallbackKey[] {
+  const used = new Set<RunFont>(captionRuns(text, primary).map((r) => r.font));
+  return FALLBACK_FONTS.map((f) => f.key).filter((k) => used.has(k));
+}
+
 export function runFontMetrics(primary: CaptionFontId, font: RunFont): FontMetrics {
-  if (font === "inter") return CAPTION_FONTS.inter.metrics;
-  if (font === "cjk") return CJK_FONT.metrics;
-  return CAPTION_FONTS[primary].metrics;
+  if (font === "primary" || font === "missing") return CAPTION_FONTS[primary].metrics;
+  return CAPTION_FONT_METRICS[font];
 }
 
 /** How a caption line sits vertically, in em of the caption's font size. */
@@ -189,6 +276,6 @@ export function lineLayout(texts: readonly string[], primary: CaptionFontId): Li
 
 /** CSS `font-family` for a caption: the primary font, then the same fallbacks. */
 export function captionFontStack(primary: CaptionFontId): string {
-  const families = [CAPTION_FONTS[primary].cssFamily, CAPTION_FONTS.inter.cssFamily, CJK_FONT.cssFamily];
+  const families = [CAPTION_FONTS[primary].cssFamily, ...FALLBACK_FONTS.map((f) => f.cssFamily)];
   return [...new Set(families)].map((f) => `"${f}"`).join(", ");
 }

@@ -21,8 +21,10 @@ import {
 import {
   captionRuns,
   detectCjkRegion,
+  fallbacksUsed,
   missingGlyphs,
   type FallbackFonts,
+  type FallbackKey,
   type RunFont,
 } from "./captionFonts";
 import {
@@ -301,4 +303,12 @@ export function unsupportedCaptionChars(
     .map((w) => w.text)
     .join(" ");
   return missingGlyphs(text, style.font, fallbacks);
+}
+
+/** The fallback fonts the captionable words need, in fallback order. */
+export function captionFallbacksUsed(words: Word[], style: CaptionStyle): FallbackKey[] {
+  const text = captionWords(words, [], style)
+    .map((w) => w.text)
+    .join(" ");
+  return fallbacksUsed(text, style.font);
 }

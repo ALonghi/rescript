@@ -2,9 +2,9 @@
 
 import { useMemo } from "react";
 import { TriangleAlert } from "lucide-react";
-import { unsupportedCaptionChars } from "@/lib/captionTrack";
+import { captionFallbacksUsed, unsupportedCaptionChars } from "@/lib/captionTrack";
 import { useEditorStore } from "@/lib/store";
-import { useCaptionFontAvailability } from "@/hooks/useCaptionFontAvailability";
+import { useUnavailableCaptionFonts } from "@/hooks/useUnavailableCaptionFonts";
 import { useI18n } from "../I18nProvider";
 
 /** How many of the offending characters to name. */
@@ -12,23 +12,20 @@ const SHOWN = 8;
 
 /**
  * Says when the transcript has characters no caption font can draw — a
- * script beyond Latin, Greek, Cyrillic and CJK, say — so the boxes they'd
- * burn in as aren't a surprise. Renders nothing otherwise.
+ * script none of the fallbacks covers (Tibetan, Mongolian, emoji, …), or one
+ * whose fallback this build couldn't download — so the boxes they'd burn in
+ * as aren't a surprise. Renders nothing otherwise.
  */
 export default function CaptionGlyphWarning({ className = "" }: { className?: string }) {
   const { t } = useI18n();
   const words = useEditorStore((s) => s.words);
   const style = useEditorStore((s) => s.captions.style);
-  // Only ask whether the CJK font is there when the text needs it.
-  const needsCjk = useMemo(
-    () => unsupportedCaptionChars(words, style, { cjk: false }).length > 0,
-    [words, style]
-  );
-  const fonts = useCaptionFontAvailability(needsCjk);
-  const cjk = fonts.cjk ?? true;
+  // Ask only about the fallback fonts this text needs.
+  const needed = useMemo(() => captionFallbacksUsed(words, style), [words, style]);
+  const unavailable = useUnavailableCaptionFonts(needed);
   const missing = useMemo(
-    () => unsupportedCaptionChars(words, style, { cjk }),
-    [words, style, cjk]
+    () => unsupportedCaptionChars(words, style, { unavailable }),
+    [words, style, unavailable]
   );
   if (missing.length === 0) return null;
   // Each character isolated, so right-to-left letters keep the listed order.

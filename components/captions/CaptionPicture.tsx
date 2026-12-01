@@ -1,6 +1,7 @@
 "use client";
 
 import type { CSSProperties } from "react";
+import { useCaptionFontFaces } from "@/hooks/useCaptionFontFaces";
 import {
   captionWordLit,
   type CaptionEvent,
@@ -24,6 +25,7 @@ export default function CaptionPicture({
   style: CaptionStyle;
   event: CaptionEvent;
 }) {
+  useCaptionFontFaces();
   const { frame } = track;
   const font = CAPTION_FONTS[style.font];
   const m = captionMetrics(style, frame);
@@ -66,49 +68,57 @@ export default function CaptionPicture({
   }
 
   const line: CSSProperties = { display: "block" };
+  // BorderStyle 4: one box behind the whole caption, as wide as its widest
+  // line, padded by the outline width. The negative margin keeps the text
+  // where libass puts it; the box grows out around it.
+  const box: CSSProperties = { display: "flex", flexDirection: "column", alignItems: "center" };
   if (style.box) {
-    // BorderStyle 3: one box per line, padded by the outline width.
-    line.background = hexWithAlpha(style.boxColor, style.boxOpacity);
-    line.padding = px(m.boxPaddingPx);
-    line.boxSizing = "content-box";
-    line.marginTop = `-${px(m.boxPaddingPx)}`;
-    line.marginBottom = `-${px(m.boxPaddingPx)}`;
+    box.background = hexWithAlpha(style.boxColor, style.boxOpacity);
+    box.padding = px(m.boxPaddingPx);
+    box.margin = `-${px(m.boxPaddingPx)}`;
   }
 
   const cue = track.cues[event.cue];
   let index = 0;
   return (
     <div style={block} lang={track.cjk ? CJK_LANG[track.cjk] : undefined}>
-      {cue.lines.map((words, li) => {
-        // Each line as tall as libass makes it (the fonts it uses decide),
-        // with the baseline where libass puts it.
-        const layout = lineLayout(
-          words.map((w) => w.text),
-          style.font
-        );
-        return (
-          <span key={li} style={{ ...line, height: `${layout.ascent + layout.descent}em` }}>
-            <span style={{ ...text, top: `${layout.ascent - layout.cssBaseline}em` }}>
-              {words.map((word, wi) => {
-                const lit = captionWordLit(style, event, index++);
-                return (
-                  <span key={wi}>
-                    {wi > 0 ? wordSeparator(words[wi - 1].text, word.text) : ""}
-                    <span style={lit ? { color: style.highlightColor } : undefined}>
-                      {word.text}
+      <div style={box}>
+        {cue.lines.map((words, li) => {
+          // Each line as tall as libass makes it (the fonts it uses decide),
+          // with the baseline where libass puts it.
+          const layout = lineLayout(
+            words.map((w) => w.text),
+            style.font
+          );
+          return (
+            <span key={li} style={{ ...line, height: `${layout.ascent + layout.descent}em` }}>
+              <span style={{ ...text, top: `${layout.ascent - layout.cssBaseline}em` }}>
+                {words.map((word, wi) => {
+                  const lit = captionWordLit(style, event, index++);
+                  return (
+                    <span key={wi}>
+                      {wi > 0 ? wordSeparator(words[wi - 1].text, word.text) : ""}
+                      <span style={lit ? { color: style.highlightColor } : undefined}>
+                        {word.text}
+                      </span>
                     </span>
-                  </span>
-                );
-              })}
+                  );
+                })}
+              </span>
             </span>
-          </span>
-        );
-      })}
+          );
+        })}
+      </div>
     </div>
   );
 }
 
-/** BCP 47 tags for the CJK faces, so a browser drawing the fallback picks matching forms. */
+/**
+ * BCP 47 tags for the CJK faces. A browser can only use a collection's first
+ * face (Japanese), but Noto Sans CJK carries every region's forms as `locl`
+ * substitutions, which the lang tag switches on — so the preview draws the
+ * same Simplified / Korean forms as the region face the export names.
+ */
 const CJK_LANG: Record<CjkRegion, string> = { jp: "ja", kr: "ko", sc: "zh-Hans", tc: "zh-Hant" };
 
 function hexWithAlpha(hex: string, opacity: number): string {

@@ -18,7 +18,7 @@ import {
 } from "./exportArgs";
 import { setVideoFrameRate } from "./media";
 import { buildCaptionAss, captionFontFiles, type CaptionBurnIn } from "./captionAss";
-import { CJK_FONT } from "./captionFonts";
+import { FALLBACK_FONTS, type FallbackKey } from "./captionFonts";
 import { CAPTION_FONT_URL_BASE } from "./captionStyle";
 
 export type {
@@ -446,20 +446,18 @@ function loadCaptionFont(file: string): Promise<Uint8Array> {
  * which the 20 MB CJK font only is when the captions have CJK in them.
  */
 async function writeCaptionFiles(ffmpeg: FFmpeg, captions: CaptionBurnIn): Promise<string[]> {
-  // The CJK fallback is fetched at build time; a dev build without it draws
-  // CJK as boxes (the caption panel warns) instead of failing the export.
-  // Only captions with CJK in them download it at all.
-  const wantsCjk = captionFontFiles(captions).includes(CJK_FONT.file);
-  const cjk =
-    wantsCjk &&
-    (await loadCaptionFont(CJK_FONT.file).then(
-      () => true,
-      (err) => {
-        console.warn("CJK caption font unavailable; CJK text will render as boxes.", err);
-        return false;
-      }
-    ));
-  const files = captionFontFiles(captions, { cjk });
+  // The Noto fallbacks are fetched at build time; a dev build missing one
+  // draws its script as boxes (the caption panel warns) instead of failing
+  // the export. Only captions that need a fallback download it at all.
+  const unavailable = new Set<FallbackKey>();
+  for (const font of FALLBACK_FONTS) {
+    if (!font.downloaded || !captionFontFiles(captions).includes(font.file)) continue;
+    await loadCaptionFont(font.file).catch((err) => {
+      console.warn(`Caption font ${font.file} unavailable; its script will render as boxes.`, err);
+      unavailable.add(font.key);
+    });
+  }
+  const files = captionFontFiles(captions, { unavailable });
   const fonts = await Promise.all(files.map(loadCaptionFont));
   try {
     await ffmpeg.createDir(CAPTION_FONTS_DIR);
@@ -472,7 +470,7 @@ async function writeCaptionFiles(ffmpeg: FFmpeg, captions: CaptionBurnIn): Promi
   }
   await ffmpeg.writeFile(
     CAPTION_ASS_PATH,
-    new TextEncoder().encode(buildCaptionAss(captions, { cjk }))
+    new TextEncoder().encode(buildCaptionAss(captions, { unavailable }))
   );
   return [CAPTION_ASS_PATH, ...files.map((f) => `${CAPTION_FONTS_DIR}/${f}`)];
 }

@@ -33,6 +33,8 @@ import {
 import {
   captionRuns,
   detectCjkRegion,
+  FALLBACK_FONTS,
+  fallbacksUsed,
   fontHasGlyph,
   lineLayout,
   missingGlyphs,
@@ -70,6 +72,7 @@ function eq(actual: unknown, expected: unknown, message: string) {
 const root = join(import.meta.dirname, "..");
 const fontsDir = join(root, "assets", "caption-fonts");
 const haveCjkFont = existsSync(join(fontsDir, "NotoSansCJK-Bold.ttc"));
+const haveFallbacks = haveCjkFont && existsSync(join(fontsDir, "NotoSansArabic-Bold.ttf"));
 const classic = CAPTION_PRESETS.classic;
 const LANDSCAPE = { width: 1920, height: 1080 };
 
@@ -120,7 +123,12 @@ function fallbackTests() {
   assert(fontHasGlyph("inter", "Ж".codePointAt(0)!), "Inter has Cyrillic");
   assert(!fontHasGlyph("dm-serif", "Ж".codePointAt(0)!), "DM Serif lacks Cyrillic");
   assert(fontHasGlyph("cjk", "漢".codePointAt(0)!), "Noto CJK has Han");
-  assert(!fontHasGlyph("cjk", "ا".codePointAt(0)!), "nobody has Arabic");
+  assert(!fontHasGlyph("cjk", "ا".codePointAt(0)!), "Noto CJK lacks Arabic");
+  assert(fontHasGlyph("arabic", "ا".codePointAt(0)!), "Noto Sans Arabic has it");
+  assert(
+    !FALLBACK_FONTS.some((f) => fontHasGlyph(f.key, "ཀ".codePointAt(0)!)),
+    "nobody has Tibetan"
+  );
 
   eq(
     captionRuns("Hi Жук 漢字!", "dm-serif"),
@@ -133,8 +141,14 @@ function fallbackTests() {
     "each character goes to the first font that has it; spaces stay with the run"
   );
   eq(captionRuns("café", "inter"), [{ text: "café", font: "primary" }], "covered text is one run");
-  eq(missingGlyphs("hello مرحبا 漢", "inter"), ["م", "ر", "ح", "ب", "ا"], "missing glyphs");
-  eq(missingGlyphs("hello 漢", "inter"), [], "nothing missing");
+  eq(missingGlyphs("hello བོད 漢", "inter"), ["བ", "ད"], "missing glyphs (the vowel sign rides along)");
+  eq(missingGlyphs("hello 漢 مرحبا שלום नमस्ते สวัสดี", "inter"), [], "nothing missing");
+  eq(
+    captionRuns("Hi مرحبا नमस्ते", "inter").map((r) => r.font),
+    ["primary", "arabic", "devanagari"],
+    "each script to its Noto Sans (spaces stay with the run before)"
+  );
+  eq(fallbacksUsed("Hi 漢 مرحبا", "inter"), ["cjk", "arabic"], "fallbacks in chain order");
 
   eq(detectCjkRegion("今日はいい天気"), "jp", "kana → Japanese");
   eq(detectCjkRegion("안녕하세요 漢字"), "kr", "Hangul → Korean");
@@ -167,7 +181,8 @@ function fallbackTests() {
   );
 
   // The editor warns about what can't be drawn.
-  eq(unsupportedCaptionChars([w("hello", 0), w("שלום", 1)], classic), ["ש", "ל", "ו", "ם"], "Hebrew flagged");
+  eq(unsupportedCaptionChars([w("hello", 0), w("ᎣᏏᏲ", 1)], classic), ["Ꭳ", "Ꮟ", "Ᏺ"], "Cherokee flagged");
+  eq(unsupportedCaptionChars([w("hello", 0), w("שלום", 1)], classic), [], "Hebrew isn't");
   eq(unsupportedCaptionChars([w("hello", 0), w("你好", 1)], classic), [], "CJK isn't");
   console.log("font fallback: ok");
 }
@@ -188,6 +203,18 @@ function assTests() {
   assert(line.includes(`{\\fnInter\\fs${interSize}\\b700}`), "and back to the style font");
   assert(!/今日 は|は iPhone/.test(line.replace(/\{[^}]*\}/g, "")), "no spaces between Japanese tokens");
   eq(buildCaptionTrack([w("hello", 0)], [], classic, LANDSCAPE).cjk, undefined, "no CJK, no region");
+
+  // A line in a fallback script switches font once, not around every word:
+  // each switch starts a glyph run with its own padded box / shadow in libass,
+  // and runs split at every space overlap and darken.
+  const hindi = ["नमस्ते", "दोस्तों", "आज", "हम"].map((t, i) => w(t, i * 0.4));
+  const hindiAss = buildCaptionAss({
+    style: { ...CAPTION_PRESETS.boxed, highlight: "word" },
+    track: buildCaptionTrack(hindi, [], CAPTION_PRESETS.boxed, LANDSCAPE),
+  });
+  for (const d of hindiAss.split("\n").filter((l) => l.startsWith("Dialogue:"))) {
+    eq((d.match(/\\fnNoto Sans Devanagari/g) ?? []).length, 1, `one switch per line: ${d}`);
+  }
 
   // CJK lines fit in columns.
   const zh = [..."我们今天讨论字幕的导出功能以及它为什么对视频创作者如此重要"].map((c, i) => w(c, i * 0.1));
@@ -255,15 +282,16 @@ function reviewRegressionTests() {
     style: classic,
     track: { frame: LANDSCAPE, cues: [{ start: 0, end: 1, lines: [[{ text: "漢字", start: 0 }]] }], cjk: "sc" as const },
   };
-  eq(captionFontFiles(burn, { cjk: false }), ["Inter-Bold.ttf"], "no CJK file asked for");
-  assert(!buildCaptionAss(burn, { cjk: false }).includes("Noto Sans CJK"), "no switch to a missing font");
-  eq(missingGlyphs("漢", "inter", { cjk: false }), ["漢"], "and the editor warns about it");
+  const noCjk = { unavailable: new Set(["cjk"] as const) };
+  eq(captionFontFiles(burn, noCjk), ["Inter-Bold.ttf"], "no CJK file asked for");
+  assert(!buildCaptionAss(burn, noCjk).includes("Noto Sans CJK"), "no switch to a missing font");
+  eq(missingGlyphs("漢", "inter", noCjk), ["漢"], "and the editor warns about it");
   console.log("review regressions: ok");
 }
 
 function coverageFreshnessTest() {
-  if (!haveCjkFont) {
-    console.log("SKIP coverage freshness: CJK font not fetched (bun run fetch:fonts)");
+  if (!haveFallbacks) {
+    console.log("SKIP coverage freshness: Noto fonts not fetched (bun run fetch:fonts)");
     return;
   }
   eq(
@@ -298,7 +326,9 @@ const burnIn = {
   style,
   track: {
     frame: { width: W, height: H },
-    cues: [{ start: 0, end: 2, lines: [[{ text: "一一一", start: 0 }]] }],
+    // Flat strokes when drawn: Han 一 and Arabic tatweels (ـ, shaped right to
+    // left). A missing font shows tall boxes instead.
+    cues: [{ start: 0, end: 2, lines: [[{ text: "一一一", start: 0 }, { text: "ـــــــ", start: 1 }]] }],
     cjk: "sc" as const,
   },
 };
@@ -312,8 +342,8 @@ function grab(bin: string, file: string): Uint8Array {
 
 async function renderTests() {
   const bin = resolveBinary({ packaged: false, resourcesPath: "", repoRoot: root });
-  if (!haveCjkFont || !bin || !existsSync(bin)) {
-    console.log("SKIP CJK renders: needs the CJK font and native ffmpeg (fetch:fonts, fetch:ffmpeg --host)");
+  if (!haveFallbacks || !bin || !existsSync(bin)) {
+    console.log("SKIP fallback renders: needs the Noto fonts and native ffmpeg (fetch:fonts, fetch:ffmpeg --host)");
     return;
   }
   const dir = mkdtempSync(join(tmpdir(), "rescript-cjk-"));
@@ -336,7 +366,7 @@ async function renderTests() {
     const outcome = await runFFmpeg(bin, nativeExportArgs(src, graph, plan, out), job);
     assert(outcome.ok, `native CJK export: ${outcome.ok ? "" : outcome.stderrTail}`);
     const nativeAspect = inkAspect(grab(bin, out));
-    assert(nativeAspect < 0.25, `native draws 一 as strokes, not boxes (aspect ${nativeAspect})`);
+    assert(nativeAspect < 0.25, `native draws 一 and ـ as strokes, not boxes (aspect ${nativeAspect})`);
 
     // ffmpeg.wasm, with the files where lib/ffmpeg.ts writes them.
     const g = globalThis as Record<string, unknown>;
@@ -365,7 +395,7 @@ async function renderTests() {
     const wasmOut = join(dir, "wasm.mp4");
     writeFileSync(wasmOut, core.FS.readFile("/out.mp4"));
     const wasmAspect = inkAspect(grab(bin, wasmOut));
-    assert(wasmAspect < 0.25, `wasm draws 一 as strokes, not boxes (aspect ${wasmAspect})`);
+    assert(wasmAspect < 0.25, `wasm draws 一 and ـ as strokes, not boxes (aspect ${wasmAspect})`);
 
     // A fonts dir without the CJK font: the native export still succeeds.
     const latinOnly = join(dir, "latin-fonts");
@@ -377,7 +407,7 @@ async function renderTests() {
     writeFileSync(bareGraph, barePlan.filter);
     const bareOut = await runFFmpeg(bin, nativeExportArgs(src, bareGraph, barePlan, join(dir, "bare.mp4")), bare);
     assert(bareOut.ok, "export without the CJK font still renders");
-    console.log("CJK renders: drawn by both engines");
+    console.log("CJK + Arabic renders: drawn by both engines");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -8,7 +8,7 @@ import { spawn } from "node:child_process";
 import { access, copyFile, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { buildCaptionAss, captionFontFiles, type CaptionBurnIn } from "../lib/captionAss";
-import { CJK_FONT } from "../lib/captionFonts";
+import { FALLBACK_FONTS, type FallbackKey } from "../lib/captionFonts";
 import { createProgressParser, type CaptionFiles, type ExportPlan } from "../lib/exportArgs";
 
 /**
@@ -169,17 +169,23 @@ async function layOutCaptionJob(
   const fonts = join(dir, "fonts");
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- inside the job dir the main process just made (tempPath), never a renderer path
   await mkdir(fonts, { recursive: true });
-  // The CJK fallback is fetched at build time; without it (a dev checkout that
-  // couldn't download it) CJK draws as boxes rather than failing the export.
-  const cjk = await access(join(fontsDir, CJK_FONT.file)).then(
-    () => true,
-    () => false
-  );
-  for (const file of captionFontFiles(burnIn, { cjk })) {
+  // The Noto fallbacks are fetched at build time; without one (a dev checkout
+  // that couldn't download it) its script draws as boxes rather than failing
+  // the export.
+  const unavailable = new Set<FallbackKey>();
+  for (const font of FALLBACK_FONTS) {
+    if (!font.downloaded) continue;
+    const there = await access(join(fontsDir, font.file)).then(
+      () => true,
+      () => false
+    );
+    if (!there) unavailable.add(font.key);
+  }
+  for (const file of captionFontFiles(burnIn, { unavailable })) {
     await copyFile(join(fontsDir, file), join(fonts, file));
   }
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- inside the job dir the main process just made (tempPath), never a renderer path
-  await writeFile(join(dir, "captions.ass"), buildCaptionAss(burnIn, { cjk }), "utf8");
+  await writeFile(join(dir, "captions.ass"), buildCaptionAss(burnIn, { unavailable }), "utf8");
   const config = join(dir, "fonts.conf");
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- inside the job dir the main process just made (tempPath), never a renderer path
   await writeFile(

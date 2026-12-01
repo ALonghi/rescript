@@ -130,22 +130,27 @@ function assScriptTests() {
   assert(styleLine, "has the Caption style");
   const f = styleLine.slice("Style: ".length).split(",");
   eq(f[1], CAPTION_FONTS.inter.assFamily, "font family");
-  eq(f[5], assColor("#000000", 0.75), "box colour carried as OutlineColour");
+  eq(f[5], assColor("#000000", 0), "glyph outline invisible in box mode");
+  eq(f[6], assColor("#000000", 0.75), "box colour carried as BackColour");
   eq(f[7], "700", "weight");
-  eq(f[15], "3", "BorderStyle 3 for a box");
+  eq(f[15], "4", "BorderStyle 4: one box behind the whole caption");
   eq(f[18], "2", "bottom centre");
   const dialogue = ass.split("\n").filter((l) => l.startsWith("Dialogue:"));
   eq(dialogue.length, 4, "one dialogue per event");
   eq(
     dialogue[0],
-    "Dialogue: 0,0:00:01.00,0:00:01.40,Caption,,0,0,0,,{\\1c&H0000FF&}Hello{\\1c&HFFFFFF&} \\{big\\}\\Nworld\\\u2060N",
-    "highlighted first word, escaped text, \\N between lines"
+    "Dialogue: 0,0:00:01.00,0:00:01.40,Caption,,0,0,0,,{\\1c&H0000FF&}Hello {\\1c&HFFFFFF&}\\{big\\}\\Nworld\\\u2060N",
+    "highlighted first word (its space rides along), escaped text, \\N between lines"
   );
   assert(dialogue[2].includes("{\\1c&H0000FF&}world"), "third word lit in the third event");
 
   const fill = buildCaptionAss({ style: { ...style, highlight: "fill" }, track });
   const third = fill.split("\n").filter((l) => l.startsWith("Dialogue:"))[2];
-  eq((third.match(/\\1c&H0000FF&/g) ?? []).length, 3, "fill lights every word so far");
+  assert(
+    third.includes("{\\1c&H0000FF&}Hello \\{big\\}{\\1c&HFFFFFF&}\\N"),
+    `fill lights every word so far, as one run per line: ${third}`
+  );
+  assert(third.includes("\\N{\\1c&H0000FF&}world"), "including the current one");
 
   const outline = buildCaptionAss({ style: { ...classic, position: "middle" }, track });
   const o = outline.split("\n").find((l) => l.startsWith("Style:"))!.split(",");

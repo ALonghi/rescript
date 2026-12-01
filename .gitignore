@@ -52,5 +52,6 @@ next-env.d.ts
 # native ffmpeg for the desktop app (scripts/fetch-ffmpeg.mjs)
 /build/ffmpeg/
 
-# CJK caption font, fetched at a pinned commit (scripts/fetch-caption-fonts.mjs)
+# Noto fallback caption fonts, fetched at pinned commits (scripts/fetch-caption-fonts.mjs)
+/assets/caption-fonts/NotoSans*-Bold.ttf
 /assets/caption-fonts/NotoSansCJK-Bold.ttc
