@@ -6,6 +6,8 @@
  *  - The native ffmpeg shipped in the desktop app stays pinned: a fixed release
  *    tag, a SHA-256 for every asset of every target, and every download in
  *    scripts/fetch-ffmpeg.mjs goes through the checksum check.
+ *  - So does the CJK caption font (scripts/fetch-caption-fonts.mjs): a URL at
+ *    a fixed commit, and a SHA-256 checked before the file is kept.
  *  - Dependencies come from the npm registry with an integrity hash: no git,
  *    tarball-URL or file: specs in package.json, nothing but registry entries
  *    with sha512 in bun.lock.
@@ -16,6 +18,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { ASSETS, RELEASE_TAG, TARGETS } from "./fetch-ffmpeg.mjs";
+import { FONTS as CAPTION_FONTS, NOTO_CJK_COMMIT } from "./fetch-caption-fonts.mjs";
 
 const problems = [];
 const fail = (message) => problems.push(message);
@@ -48,6 +51,25 @@ const read = (path) => readFileSync(path, "utf8");
   }
   if (!/actual !== expected/.test(source)) {
     fail("fetch-ffmpeg.mjs: fetchVerified() no longer compares the SHA-256");
+  }
+}
+
+// --- Caption fonts ---------------------------------------------------------
+{
+  if (!/^[0-9a-f]{40}$/.test(NOTO_CJK_COMMIT)) {
+    fail(`fetch-caption-fonts.mjs: NOTO_CJK_COMMIT "${NOTO_CJK_COMMIT}" isn't a commit SHA`);
+  }
+  for (const font of CAPTION_FONTS) {
+    if (!/^[0-9a-f]{64}$/.test(font.sha256 ?? "")) {
+      fail(`fetch-caption-fonts.mjs: ${font.file} isn't pinned to a SHA-256`);
+    }
+    if (!font.url.startsWith("https://") || !font.url.includes(`/${NOTO_CJK_COMMIT}/`)) {
+      fail(`fetch-caption-fonts.mjs: ${font.file} isn't fetched at the pinned commit`);
+    }
+  }
+  const source = read("scripts/fetch-caption-fonts.mjs");
+  if ((source.match(/\bfetch\(/g)?.length ?? 0) !== 1 || !/actual !== expected/.test(source)) {
+    fail("fetch-caption-fonts.mjs: the one download must be checked against its SHA-256");
   }
 }
 
@@ -132,4 +154,6 @@ if (problems.length > 0) {
   console.error("\nSkip the hook once with --no-verify.\n");
   process.exit(1);
 }
-console.log("[check-supply-chain] ffmpeg pins, registry-only dependencies and pinned Actions: ok.");
+console.log(
+  "[check-supply-chain] ffmpeg and caption-font pins, registry-only dependencies and pinned Actions: ok."
+);

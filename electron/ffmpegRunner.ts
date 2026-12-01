@@ -167,6 +167,7 @@ async function layOutCaptionJob(
   dispose: () => Promise<void>
 ): Promise<CaptionJob> {
   const fonts = join(dir, "fonts");
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- inside the job dir the main process just made (tempPath), never a renderer path
   await mkdir(fonts, { recursive: true });
   // The CJK fallback is fetched at build time; without it (a dev checkout that
   // couldn't download it) CJK draws as boxes rather than failing the export.
@@ -177,8 +178,10 @@ async function layOutCaptionJob(
   for (const file of captionFontFiles(burnIn, { cjk })) {
     await copyFile(join(fontsDir, file), join(fonts, file));
   }
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- inside the job dir the main process just made (tempPath), never a renderer path
   await writeFile(join(dir, "captions.ass"), buildCaptionAss(burnIn, { cjk }), "utf8");
   const config = join(dir, "fonts.conf");
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- inside the job dir the main process just made (tempPath), never a renderer path
   await writeFile(
     config,
     [

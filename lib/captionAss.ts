@@ -165,7 +165,7 @@ export function assTime(seconds: number): string {
 export function escapeAssText(text: string): string {
   return text
     .replace(/[\r\n\t]+/g, " ")
-    .replace(/\\/g, "\\⁠")
+    .replace(/\\/g, "\\\u2060")
     .replace(/[{}]/g, (c) => `\\${c}`);
 }
 

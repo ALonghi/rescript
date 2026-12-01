@@ -188,6 +188,7 @@ export function joinCueWords(words: readonly { text: string }[]): string {
 
 /** East Asian Wide / Fullwidth characters (and emoji), which take two columns. */
 const WIDE =
+  // eslint-disable-next-line security/detect-unsafe-regex -- one character class, no repetition: matches a single code point
   /[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua000-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1f64f}\u{1f900}-\u{1f9ff}\u{20000}-\u{3fffd}]/u;
 const graphemeSegmenter =
   typeof Intl !== "undefined" && "Segmenter" in Intl

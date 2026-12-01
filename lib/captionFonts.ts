@@ -90,7 +90,7 @@ export interface FallbackFonts {
 }
 
 /** Characters that never need a glyph of their own (spaces, joiners, marks). */
-const INHERITS = /[\s​-‏⁠︀-️\p{M}]/u;
+const INHERITS = /[\s\u200b-\u200f\u2060\ufe00-\ufe0f\p{M}]/u;
 
 function fontFor(primary: CaptionFontId, ch: string, cjk: boolean): RunFont {
   const cp = ch.codePointAt(0)!;
