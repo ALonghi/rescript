@@ -13,8 +13,9 @@ import { reportError } from "@/lib/sentry";
 import { startSessionReporting } from "@/lib/telemetry";
 import { useMediaEngineSupport } from "@/hooks/useMediaEngineSupport";
 import { useDesktopMenu } from "@/hooks/useDesktopMenu";
+import { useProjectSession } from "@/hooks/useProjectSession";
 import { useIsDesktopLayout } from "@/hooks/useIsDesktopLayout";
-import { useTranscriber } from "@/hooks/useTranscriber";
+import { cancelTranscription, useTranscriber } from "@/hooks/useTranscriber";
 import { detectMediaKind, MEDIA_ACCEPT } from "@/lib/media";
 import TopBar from "./TopBar";
 import DesktopAppBanner from "./DesktopAppBanner";
@@ -32,7 +33,8 @@ import ModelSelector, {
   ModelOptionSeparator,
 } from "./ModelSelector";
 import ImportTranscriptOption from "./ImportTranscriptOption";
-import { MODEL_ORDER } from "@/lib/models";
+import { isModelId, loadModelPreference, MODEL_ORDER } from "@/lib/models";
+import { prepareToLeaveProject } from "@/lib/projectNavigation";
 import { isTypingTarget } from "@/lib/keyboard";
 import { en } from "@/lib/i18n/messages/en";
 import { useI18n } from "./I18nProvider";
@@ -134,6 +136,9 @@ export default function Editor() {
   const { t } = useI18n();
   const status = useEditorStore((s) => s.status);
   const videoFile = useEditorStore((s) => s.videoFile);
+  // Identifies the loaded media: a new one each time a file or project is
+  // opened, including a direct switch from one project to another.
+  const mediaUrl = useEditorStore((s) => s.mediaUrl);
   const skipTranscription = useEditorStore((s) => s.skipTranscription);
   const loadVideo = useEditorStore((s) => s.loadVideo);
   const { transcribe } = useTranscriber();
@@ -153,21 +158,38 @@ export default function Editor() {
   const engineReady = useMediaEngineSupport() === "ready";
   const openFilePicker = useCallback(() => menuInputRef.current?.click(), []);
   useDesktopMenu(openFilePicker, engineReady);
+  useProjectSession(engineReady);
 
   const startMenuFile = useCallback(
-    (file: File) => {
-      const { source, pendingTranscript } = useEditorStore.getState();
-      if (source === "import") {
-        if (!pendingTranscript) {
-          alert(t("editor.chooseTranscript"));
+    async (file: File) => {
+      const s = useEditorStore.getState();
+      if (s.status === "idle") {
+        // The upload screen's source menu may be waiting on a transcript file.
+        if (s.source === "import") {
+          if (!s.pendingTranscript) {
+            alert(t("editor.chooseTranscript"));
+            return;
+          }
+          loadVideo(file, {
+            words: s.pendingTranscript.words,
+            speakers: s.pendingTranscript.speakers,
+          });
           return;
         }
-        loadVideo(file, {
-          words: pendingTranscript.words,
-          speakers: pendingTranscript.speakers,
-        });
+        loadVideo(file);
         return;
       }
+      // Opened over a project: a switch like picking another project. Leave
+      // it the same way — asking first if that cancels work in progress, and
+      // saving its last edits — then leave nothing of it behind that
+      // loadVideo keeps: playback, the export dialog, an imported transcript
+      // as source.
+      if (!(await prepareToLeaveProject(t))) return;
+      const current = useEditorStore.getState();
+      current.videoEl?.pause();
+      current.setPlaying(false);
+      current.setExportOpen(false);
+      if (!isModelId(current.source)) current.setSource(loadModelPreference());
       loadVideo(file);
     },
     [loadVideo, t]
@@ -184,7 +206,7 @@ export default function Editor() {
     if (!engineReady || !deferredFile.current) return;
     const file = deferredFile.current;
     deferredFile.current = null;
-    startMenuFileRef.current(file);
+    void startMenuFileRef.current(file);
   }, [engineReady]);
 
   const handleMenuFile = useCallback(
@@ -198,7 +220,7 @@ export default function Editor() {
         deferredFile.current = file;
         return;
       }
-      startMenuFile(file);
+      void startMenuFile(file);
     },
     [engineReady, startMenuFile, t]
   );
@@ -209,11 +231,26 @@ export default function Editor() {
 
   // Processing pipeline: load ffmpeg -> extract audio -> (maybe) transcribe.
   // Restored projects already have words; they only need PCM for the waveform.
+  //
+  // Runs again for every new file, whether the editor came back through the
+  // home screen or switched straight from one project to another. A run whose
+  // file has since been replaced stops writing to the store, so it can't land
+  // the old project's waveform or status on the new one.
   const startedFor = useRef<File | null>(null);
   useEffect(() => {
-    if (!videoFile || startedFor.current === videoFile) return;
+    if (startedFor.current === videoFile) return;
+    if (startedFor.current) {
+      // Whatever still runs belongs to the file we're leaving: its speech
+      // model, and the wasm engine, whose single instance an extraction (or
+      // export) still in flight would otherwise share with the next file's.
+      // Native jobs are cancelled by the store as it swaps the file.
+      cancelTranscription();
+      void releaseFFmpeg();
+    }
     startedFor.current = videoFile;
+    if (!videoFile) return;
     const restoreOnly = useEditorStore.getState().skipTranscription;
+    const stale = () => useEditorStore.getState().videoFile !== videoFile;
     (async () => {
       const s = useEditorStore.getState();
       try {
@@ -222,22 +259,26 @@ export default function Editor() {
         if ((await activeMediaEngine()) === "wasm") {
           s.setProgress({ message: en["progress.loadingMediaEngine"], value: null });
           await getFFmpeg();
+          if (stale()) return;
         }
         s.setProgress({ message: en["progress.extractingAudio"], value: null });
         const audio = await extractAudio(videoFile, (staging) => {
           // A restored project whose original moved: its saved bytes are
           // copied out for ffmpeg first, which takes a moment on big files.
+          if (stale()) return;
           s.setProgress({
             message: en[staging ? "progress.preparingMedia" : "progress.extractingAudio"],
             value: null,
           });
         });
+        if (stale()) return;
         s.setAudio(audio);
         // ffmpeg's gigabyte is pure overhead from here until the user exports,
         // and holding it through model instantiation is what makes WebKit kill
         // the tab. Export re-initialises it lazily from the HTTP cache. A no-op
         // when nothing was loaded.
         await releaseFFmpeg();
+        if (stale()) return;
         if (restoreOnly || !audio) {
           s.setStatus("ready");
           s.setProgress({ message: "", value: null });
@@ -245,6 +286,7 @@ export default function Editor() {
           transcribe(audio, audio.length / VAD_SAMPLE_RATE);
         }
       } catch (err) {
+        if (stale()) return;
         console.error("Processing pipeline failed:", err);
         // Same reasoning as the worker's error path: a dropped connection while
         // pulling the media engine is the user's network, not a bug, and
@@ -282,6 +324,9 @@ export default function Editor() {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (isTypingTarget(e.target)) return;
+      // Keys pressed in an open menu belong to it: Space picks the focused
+      // item, and S / Delete mustn't edit the transcript behind it.
+      if (e.target instanceof Element && e.target.closest('[role="menu"]')) return;
       const s = useEditorStore.getState();
       if (e.code === "Space" && s.videoEl && !s.exportOpen) {
         e.preventDefault();
@@ -400,16 +445,20 @@ export default function Editor() {
             <button
               onClick={() => setExportOpen(true)}
               disabled={status !== "ready" && status !== "exporting"}
-              className="flex ml-1 h-8 items-center gap-1.5 rounded-full bg-zinc-900 px-4 text-[13px] font-medium text-white transition hover:bg-zinc-700 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+              aria-label={t("editor.export")}
+              className="flex ml-1 h-8 items-center gap-1.5 rounded-full bg-zinc-900 px-2.5 text-[13px] font-medium text-white transition hover:bg-zinc-700 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 sm:px-4 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
             >
               <Download size={14} />
-              {t("editor.export")}
+              {/* Phones need the room for the project name. */}
+              <span className="hidden sm:inline">{t("editor.export")}</span>
             </button>
             <div className="mx-1 h-5 w-px bg-zinc-200 dark:bg-zinc-700" />
             <SettingsMenu />
           </TopBar>
-          <EditorWorkspace />
-          <Timeline />
+          {/* Keyed by the media so a direct project switch starts them fresh
+              (zoom, scroll, open word popovers), as coming from home does. */}
+          <EditorWorkspace key={`workspace:${mediaUrl}`} />
+          <Timeline key={`timeline:${mediaUrl}`} />
         </>
       )}
       {modeTransitioning && (
@@ -436,7 +485,9 @@ export default function Editor() {
           }}
         />
       )}
-      <ExportDialog />
+      {/* Per project too: a render, error or resolution picked for the last
+          file means nothing for the next one. */}
+      <ExportDialog key={`export:${mediaUrl}`} />
     </div>
   );
 }

@@ -46,7 +46,7 @@ const runtimeMessageKeyList = [
   "error.openProject",
   "error.removeProject",
   "error.readTranscript",
-  "error.clearRecent",
+  "error.deleteProjects",
   "error.modelDownload",
   "error.gpuReset",
 ] as const satisfies readonly MessageKey[];

@@ -13,23 +13,44 @@ export interface RecentProject {
 export type MenuCommand =
   | { type: "open-file" }
   | { type: "open-project"; id: string }
-  | { type: "clear-recents" }
+  /** Delete the whole library (every saved project is "recent"); the renderer confirms. */
+  | { type: "delete-all-projects" }
   /** Leave the editor for the upload screen (a close request, intercepted). */
-  | { type: "close-project" };
+  | { type: "close-project" }
+  /** File › Show All Projects: save, then go back to the projects home screen. */
+  | { type: "show-projects" };
+
+/** What the menu needs from main.ts. */
+export interface MenuHandlers {
+  /** Route a command to a window, opening one if none is left (the menu stays
+   *  alive on macOS after the last window closes). */
+  dispatch: (command: MenuCommand) => void;
+  /** File › New Window. */
+  newWindow: () => void;
+}
 
 /** The renderer owns the project list (it lives in IndexedDB); this is the last
  *  snapshot it pushed, kept so the menu can be rebuilt without asking again. */
 let recents: RecentProject[] = [];
 
-/** How many entries the "Recent Projects" submenu shows before it gets unwieldy. */
-const MAX_RECENT_ITEMS = 10;
+/** How many entries the "Recent Projects" submenu lists; the rest are a click
+ *  away under Show All Projects. */
+const MAX_RECENT_ITEMS = 20;
 
-/** Set by main.ts — routes a command to a window, opening one if none is left
- *  (the menu stays alive on macOS after the last window closes). */
-let dispatch: (command: MenuCommand) => void = () => {};
+/** Set by main.ts on the first buildAppMenu call. */
+let handlers: MenuHandlers = { dispatch: () => {}, newWindow: () => {} };
 
 function send(command: MenuCommand): void {
-  dispatch(command);
+  handlers.dispatch(command);
+}
+
+function showAllProjectsItem(withAccelerator: boolean): MenuItemConstructorOptions {
+  return {
+    label: t("showAllProjects"),
+    // One item owns the shortcut; the submenu copy is just a convenience.
+    ...(withAccelerator ? { accelerator: "Shift+CmdOrCtrl+P" } : {}),
+    click: () => send({ type: "show-projects" }),
+  };
 }
 
 function fileMenu(): MenuItemConstructorOptions {
@@ -37,6 +58,12 @@ function fileMenu(): MenuItemConstructorOptions {
   return {
     label: t("file"),
     submenu: [
+      {
+        label: t("newWindow"),
+        accelerator: "CmdOrCtrl+N",
+        click: () => handlers.newWindow(),
+      },
+      { type: "separator" },
       {
         label: t("openProject"),
         accelerator: "CmdOrCtrl+O",
@@ -54,23 +81,33 @@ function fileMenu(): MenuItemConstructorOptions {
         label: t("recentProjects"),
         submenu:
           recents.length === 0
-            ? [{ label: t("noRecent"), enabled: false }]
+            ? [
+                { label: t("noRecent"), enabled: false },
+                { type: "separator" },
+                showAllProjectsItem(false),
+              ]
             : [
                 ...recents.slice(0, MAX_RECENT_ITEMS).map((p) => ({
                   label: p.name,
                   click: () => send({ type: "open-project", id: p.id }),
                 })),
                 { type: "separator" as const },
+                showAllProjectsItem(false),
                 {
-                  label: t("clearRecent"),
-                  click: () => send({ type: "clear-recents" }),
+                  label: t("deleteAllProjects"),
+                  click: () => send({ type: "delete-all-projects" }),
                 },
               ],
       },
+      showAllProjectsItem(true),
       { type: "separator" },
-      isMac
-        ? { role: "close", label: t("close") }
-        : { role: "quit", label: t("quit") },
+      ...(isMac
+        ? ([{ role: "close", label: t("close") }] satisfies MenuItemConstructorOptions[])
+        : ([
+            { role: "close", label: t("close") },
+            { type: "separator" },
+            { role: "quit", label: t("quit") },
+          ] satisfies MenuItemConstructorOptions[])),
     ],
   };
 }
@@ -146,16 +183,14 @@ function template(): MenuItemConstructorOptions[] {
               { type: "separator" },
               { role: "window", label: t("window") },
             ] satisfies MenuItemConstructorOptions[])
-          : ([{ role: "close", label: t("close") }] satisfies MenuItemConstructorOptions[])),
+          : []),
       ],
     },
   ];
 }
 
-export function buildAppMenu(
-  commandDispatcher?: (command: MenuCommand) => void
-): void {
-  if (commandDispatcher) dispatch = commandDispatcher;
+export function buildAppMenu(menuHandlers?: MenuHandlers): void {
+  if (menuHandlers) handlers = menuHandlers;
   Menu.setApplicationMenu(Menu.buildFromTemplate(template()));
 }
 

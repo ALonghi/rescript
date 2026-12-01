@@ -139,6 +139,24 @@ contextBridge.exposeInMainWorld("rescriptDesktop", {
       projects.map(({ id, name }) => ({ id, name }))
     );
   },
+  /**
+   * Report which project this window is editing (null on the home screen), so
+   * the main process can title the window and route "open project X" to the
+   * window that already has it.
+   */
+  setActiveProject: (project: { id: string; name: string } | null) => {
+    ipcRenderer.send(
+      "window:set-project",
+      project ? { id: project.id, name: project.name } : null
+    );
+  },
+  /** Open another app window; with a project id, that window opens it. */
+  openWindow: (projectId?: string) => {
+    ipcRenderer.send("window:open", typeof projectId === "string" ? projectId : null);
+  },
+  /** Focus another window that has this project open; false if none does. */
+  focusProjectWindow: (projectId: string): Promise<boolean> =>
+    ipcRenderer.invoke("window:focus-project", projectId),
   /** Subscribe to File-menu actions; returns an unsubscribe function. */
   onMenuCommand: (callback: (command: unknown) => void) => {
     const listener = (_event: IpcRendererEvent, command: unknown) => callback(command);
@@ -148,6 +166,25 @@ contextBridge.exposeInMainWorld("rescriptDesktop", {
     ipcRenderer.send("menu:renderer-ready");
     return () => {
       ipcRenderer.off("menu:command", listener);
+    };
+  },
+  /**
+   * Save when the app is about to quit: the main process sends a request,
+   * `callback` writes the open project, and the answer lets the quit go on
+   * (it stops waiting after a short timeout either way).
+   */
+  onFlushBeforeQuit: (callback: () => Promise<unknown>) => {
+    const listener = (_event: IpcRendererEvent, requestId: unknown) => {
+      void Promise.resolve()
+        .then(callback)
+        .catch(() => undefined)
+        .then(() => ipcRenderer.send("app:flush-done", requestId));
+    };
+    ipcRenderer.on("app:flush-before-quit", listener);
+    // Only renderers that said they can save are waited for.
+    ipcRenderer.send("app:flush-ready");
+    return () => {
+      ipcRenderer.off("app:flush-before-quit", listener);
     };
   },
   isFullScreen: (): Promise<boolean> => ipcRenderer.invoke("window:is-full-screen"),

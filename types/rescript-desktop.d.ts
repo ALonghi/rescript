@@ -9,9 +9,12 @@ export type WindowMode = "compact" | "expanded";
  *  main process calls `window.rescriptOpenFilePicker` instead. */
 export type MenuCommand =
   | { type: "open-project"; id: string }
-  | { type: "clear-recents" }
+  /** File › Recent Projects › Delete All Projects…: confirm, then delete the whole library. */
+  | { type: "delete-all-projects" }
   /** Leave the editor for the upload screen (an intercepted window close). */
-  | { type: "close-project" };
+  | { type: "close-project" }
+  /** File › Show All Projects: save, then go back to the projects home screen. */
+  | { type: "show-projects" };
 
 /** Why a native media call didn't succeed (mirrors `MediaFailure` in electron/media.ts). */
 export type NativeMediaFailure =
@@ -100,8 +103,27 @@ export interface RescriptDesktop {
   setUiLocale: (locale: UiLocale) => void;
   /** Publish the saved-project list (newest first) for File › Recent Projects. */
   setRecentProjects: (projects: Array<{ id: string; name: string }>) => void;
+  /**
+   * Tell the main process which project this window is editing (null on the
+   * home screen). Used to title the window, list it in the Window menu, and
+   * route "open project X" to the window that already has X open.
+   */
+  setActiveProject: (project: { id: string; name: string } | null) => void;
+  /** Open another app window; with a project id, that window opens the project. */
+  openWindow: (projectId?: string) => void;
+  /**
+   * If another window already has this project open, focus it and resolve true.
+   * Resolves false when no other window has it (the caller opens it itself).
+   */
+  focusProjectWindow: (projectId: string) => Promise<boolean>;
   /** Subscribe to File-menu actions; returns an unsubscribe function. */
   onMenuCommand: (callback: (command: MenuCommand) => void) => () => void;
+  /**
+   * Save when the app is about to quit: `callback` writes the open project,
+   * and the main process waits for it (up to a short timeout) before closing
+   * the window. Returns an unsubscribe function.
+   */
+  onFlushBeforeQuit: (callback: () => Promise<unknown>) => () => void;
   isFullScreen: () => Promise<boolean>;
   /** Subscribe to full-screen changes; returns an unsubscribe function. */
   onFullScreenChange: (callback: (value: boolean) => void) => () => void;

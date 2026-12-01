@@ -65,6 +65,10 @@ User-facing progress for Rescript. Items are marked done when they shipped to
 ### Projects & persistence
 - [x] Auto-save projects to IndexedDB
 - [x] Recent projects list on the home screen (open / delete)
+- [x] Unlimited saved projects (no more 10-project cap; storage kept persistent where the browser allows)
+- [x] Project library on the home screen (web and desktop): poster-frame grid or list, search, sort, last-edited times, storage usage
+- [x] Switch projects from inside the editor (project menu in the top bar)
+- [x] Multiple windows (desktop) and tabs (web), with project lists kept in sync between them
 
 ### Export
 - [x] Tabbed export dialog: **Video**, **Audio**, **Transcript**, **Timeline**

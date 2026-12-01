@@ -43,6 +43,7 @@ import {
   deleteProject,
   fileFromProject,
   getProject,
+  type SaveError,
 } from "./projects";
 import {
   cancelNativeJobs,
@@ -99,6 +100,17 @@ interface PendingTranscript {
   speakers?: SpeakerInfo[];
 }
 
+/**
+ * Why the editor went back to the projects home without being asked to, for
+ * the home screen to explain.
+ */
+export type HomeNotice = {
+  /** The open project was deleted in another window / tab. */
+  kind: "deleted-elsewhere";
+  /** Its name, as the editor showed it. */
+  name: string;
+};
+
 interface EditorState {
   // Media
   videoFile: File | null;
@@ -127,6 +139,14 @@ interface EditorState {
   pendingTranscript: PendingTranscript | null;
   /** IndexedDB project id when this session is persisted; null for a fresh upload mid-pipeline. */
   projectId: string | null;
+  /**
+   * Why the open project's latest save failed, leaving its newest edits only
+   * in memory; null while it's saved (or there's nothing to save yet). Kept up
+   * to date by lib/autosave.ts.
+   */
+  saveError: SaveError | null;
+  /** Shown on the projects home screen; see {@link HomeNotice}. */
+  homeNotice: HomeNotice | null;
   /**
    * When true, Editor extracts audio for the waveform but skips ASR
    * (restored projects / imported transcripts already have words).
@@ -274,11 +294,30 @@ interface EditorState {
   /** Replace the current export result, freeing the previous one. */
   setExportResult: (result: ExportResult | null) => void;
   setExportOpen: (open: boolean) => void;
+  setHomeNotice: (notice: HomeNotice | null) => void;
   reset: () => void;
 }
 
+/** lib/autosave.ts's scheduler, registered as that module loads. */
+let scheduleAutosave: (() => void) | null = null;
+
+/**
+ * Called by lib/autosave.ts as it loads, so edits schedule their save right
+ * away. That matters when a project is swapped out: a save still pending then
+ * is written with the outgoing project's state, and a save scheduled a moment
+ * late would miss the swap.
+ */
+export function registerAutosaveScheduler(schedule: () => void): void {
+  scheduleAutosave = schedule;
+}
+
 function bumpAutosave() {
-  // Dynamic import avoids a circular dependency with lib/autosave.ts.
+  if (scheduleAutosave) {
+    scheduleAutosave();
+    return;
+  }
+  // Not loaded yet (it registers as it does). A dynamic import avoids a
+  // circular dependency with lib/autosave.ts.
   void import("./autosave").then((m) => m.scheduleProjectAutosave());
 }
 
@@ -373,6 +412,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   transcriptLanguage: DEFAULT_TRANSCRIPT_LANGUAGE,
   pendingTranscript: null,
   projectId: null,
+  saveError: null,
+  homeNotice: null,
   skipTranscription: false,
 
   status: "idle",
@@ -419,6 +460,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       mediaUrl: URL.createObjectURL(file),
       mediaKind: kind,
       projectId: null,
+      saveError: null,
+      homeNotice: null,
       skipTranscription: Boolean(imported),
       source: imported ? "import" : isModelId(current) ? current : "base",
       pendingTranscript: null,
@@ -486,6 +529,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         ? record.transcriptLanguage
         : DEFAULT_TRANSCRIPT_LANGUAGE,
       projectId: record.id,
+      saveError: null,
+      homeNotice: null,
       skipTranscription: true,
       pendingTranscript: null,
       status: "preparing",
@@ -502,6 +547,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       selectedWordIds: [],
       nextManualCutId: maxId(manualCuts, 1),
       nextBoundaryId: maxId(sceneBoundaries, 1),
+      gestureActive: false,
       partialText: "",
       error: null,
       currentTime: 0,
@@ -514,6 +560,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   removeProject: async (id) => {
+    // Announcing the deletion already closes it in any window that shows it
+    // (useProjectSession), this one included; this covers the store alone.
     await deleteProject(id);
     if (get().projectId === id) {
       get().reset();
@@ -1024,6 +1072,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set({ exportResult });
   },
   setExportOpen: (exportOpen) => set({ exportOpen }),
+  setHomeNotice: (homeNotice) => set({ homeNotice }),
 
   reset: () => {
     const { mediaUrl, videoFile, exportResult } = get();
@@ -1040,6 +1089,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       transcriptLanguage: loadTranscriptLanguagePreference(),
       pendingTranscript: null,
       projectId: null,
+      saveError: null,
+      homeNotice: null,
       skipTranscription: false,
       status: "idle",
       progress: { message: "", value: null },
