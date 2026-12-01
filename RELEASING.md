@@ -26,7 +26,7 @@ npm run cut:major   # 0.1.0 -> 1.0.0
 > These wrap `npm version <type> && git push --follow-tags`. `npm version`
 > refuses to run with uncommitted changes, so commit your work first.
 
-Then watch the build at <https://github.com/wassgha/rescript/actions>.
+Then watch the build at <https://github.com/ALonghi/rescript/actions>.
 electron-builder uploads installers to a **draft** GitHub Release while the
 three platform jobs run. Once they all succeed, the `publish` job writes
 AI-generated release notes (from the diff since the previous tag) and flips

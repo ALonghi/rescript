@@ -136,7 +136,7 @@ jobs:
           fi
           npx tsx scripts/generate-release-notes.ts "${ARGS[@]}" --out release-notes.md
           gh release edit "${{ github.ref_name }}" \
-            --repo wassgha/rescript \
+            --repo "${{ github.repository }}" \
             --notes-file release-notes.md
 
       - name: Publish the draft release
@@ -144,5 +144,5 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release edit "${{ github.ref_name }}" \
-            --repo wassgha/rescript \
+            --repo "${{ github.repository }}" \
             --draft=false --latest
