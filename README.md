@@ -77,8 +77,13 @@ make setup     # install dependencies (also copies ffmpeg/onnxruntime WASM into 
 make dev       # web app with hot reload at http://localhost:3000
 make desktop   # desktop app with hot reload
 make check     # lint, typecheck and tests
-make ci        # the same steps CI runs, from a clean install
+make ci        # every check from a clean install, incl. native ffmpeg tests and builds
 ```
+
+`bun install` also points git at the hooks in `.githooks/`: every commit runs
+`bun run check` (lint, typecheck, tests) and every push runs
+`bun run check:build` (web and Electron builds). These replace a CI workflow,
+so nothing checks pull requests on GitHub; skip a hook once with `--no-verify`.
 
 ### Run the latest desktop app locally
 

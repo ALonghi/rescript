@@ -40,12 +40,6 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Typecheck
-        run: |
-          bunx next typegen
-          bunx tsc --noEmit
-          bun run typecheck:electron
-
       # macOS: decode the App Store Connect API key used for notarization.
       - name: Setup Apple API key
         if: matrix.os == 'macos-latest'
