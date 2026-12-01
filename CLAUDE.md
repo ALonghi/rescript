@@ -64,13 +64,35 @@ may have. That file is the source of truth, not this list.
 - **Never add a file to the baseline** or raise a count. A new file over the
   limit has to be split.
 
-`docs/file-length-split-plan.md` proposes how to break up each of the six. Do
-those splits as dedicated refactors, not inside a feature branch.
+`docs/file-length-split-plan.md` proposes how to break up each of the six.
+The full splits are dedicated refactors. A feature branch that needs room in
+one of these files extracts just enough to stay within its count, in the shape
+the plan proposes (e.g. new store state goes in as a slice), so it moves the
+file toward the plan rather than away from it.
 
 ### How to split, in this codebase
 
-Ask "what are the separate jobs in here?" and give each one a module. Typical
-seams:
+Ask "what are the separate jobs in here?" and give each one a module. Then
+check that each new module is worth having:
+
+- **Deep, not shallow.** A good module hides a lot of behavior behind a
+  small interface: everything a caller has to know, including invariants and
+  error behavior. Use the deletion test. If deleting the new file would just
+  put its lines back into the one caller, it's a pass-through: a hook that only
+  forwards two callbacks, a one-setter slice, or a `utils.ts` / `parts.tsx`
+  grab-bag. Merge it back, or find a seam with more behind it.
+- **Pull decisions out as pure functions.** Tab fallbacks, hit-testing, undo
+  bookkeeping and file naming are decisions. Put them in plain `.ts` modules
+  and test them there, without React, zustand or ONNX. A module's interface
+  is its test surface: if a test has to import internals, the module is the
+  wrong shape.
+- **Inject a dependency only where something varies.** A port with two real
+  adapters is worth it (two ASR engines; real models vs fakes in tests). One
+  adapter is just indirection.
+- **Keep code that must agree in one place.** For example, the timeline
+  painter and its pointer hit-testing should share one geometry module.
+
+Typical seams:
 
 **Components** (`components/`)
 - **Subcomponents.** A component file should hold one main component, plus
@@ -80,69 +102,90 @@ seams:
   `components/timeline/TimelineOverlays.tsx`, with the entry component still
   at `components/Timeline.tsx` (or `components/timeline/index.tsx`).
 - **Hooks.** Stateful behavior that isn't rendering (fetch-and-refresh,
-  pointer drag state machines, keyboard navigation, resize/zoom/scroll
-  bookkeeping, an export job's progress and errors) belongs in a `useXxx`
-  hook. Shared hooks go in `hooks/`; hooks used by one component family can
-  live next to it (`components/timeline/useTimelineDrag.ts`).
-- **Pure helpers.** Canvas painting, geometry, formatting and option tables
-  are plain functions and constants. Put them in a `.ts` file (in `lib/`, or
-  next to the component) where tests can import them without React.
+  pointer handling, keyboard navigation, resize/zoom/scroll bookkeeping, an
+  export job's progress and errors) belongs in a `useXxx` hook. Shared hooks
+  go in `hooks/`; hooks used by one component family can live next to it
+  (`components/timeline/useTimelinePointer.ts`). A hook earns its file by
+  hiding effects, races and cleanup, not by wrapping one `useState`.
+- **State stays with the piece that uses it.** A tab's or panel's settings
+  live in that tab's component, not in the dialog that hosts it.
+- **Pure modules.** Geometry, decision rules, formatting, drag state machines
+  and option tables are plain functions and constants. Put them in a `.ts`
+  file (in `lib/`, or next to the component) where tests can import them
+  without React. Canvas painting goes in a plain function too, so its inputs
+  are explicit data.
 
 **The zustand store** (`lib/store.ts`)
 
 Split the store into **slices**, one per area of state, combined into the one
-`useEditorStore` so components and selectors don't change:
+`useEditorStore` so components and selectors don't change. Each slice module
+exports its type, its initial values and a creator that takes its
+dependencies as arguments:
 
 ```ts
-// lib/store/playbackSlice.ts
+// lib/store/captionsSlice.ts
 import type { StateCreator } from "zustand";
-import type { EditorState } from "./types";
+import type { EditorState } from "./types"; // type-only: no runtime import cycle
 
-export type PlaybackSlice = Pick<
-  EditorState,
-  "currentTime" | "playing" | "videoEl" | "playbackRate" | "seekTo" | "togglePlayback"
->;
+export type CaptionsSlice = {
+  captions: CaptionSettings;
+  setCaptionsEnabled: (enabled: boolean) => void;
+};
 
-export const createPlaybackSlice: StateCreator<EditorState, [], [], PlaybackSlice> = (
-  set,
-  get
-) => ({
-  currentTime: 0,
-  playing: false,
-  videoEl: null,
-  playbackRate: DEFAULT_PLAYBACK_RATE,
-  seekTo: (t) => { /* … */ },
-  togglePlayback: () => { /* … */ },
-});
+export const CAPTIONS_INITIAL = { captions: DEFAULT_CAPTION_SETTINGS };
+
+export function createCaptionsSlice(
+  onChange: () => void // autosave, passed in by the store
+): StateCreator<EditorState, [], [], CaptionsSlice> {
+  return (set, get) => ({
+    ...CAPTIONS_INITIAL,
+    setCaptionsEnabled: (enabled) => {
+      if (get().captions.enabled === enabled) return;
+      set((s) => ({ captions: { ...s.captions, enabled } }));
+      onChange();
+    },
+  });
+}
 
 // lib/store/index.ts
-export const useEditorStore = create<EditorState>()((...a) => ({
-  ...createMediaSlice(...a),
-  ...createTranscriptSlice(...a),
-  ...createEditsSlice(...a),
-  ...createPlaybackSlice(...a),
-  ...createExportSlice(...a),
+export const useEditorStore = create<EditorState>()((set, get, api) => ({
+  ...createProjectSlice(bumpAutosave)(set, get, api),
+  ...createEditsSlice(bumpAutosave)(set, get, api),
+  ...createCaptionsSlice(bumpAutosave)(set, get, api),
+  // …
+  reset: () => set({ ...PROJECT_INITIAL, ...EDITS_INITIAL, ...CAPTIONS_INITIAL /* … */ }),
 }));
 ```
 
-- `EditorState` is the intersection of the slice types and lives in
-  `lib/store/types.ts`, so slices can read each other through `get()` without
-  import cycles.
-- Logic that doesn't need `set`/`get` (snapshot diffing, id allocation,
-  resource cleanup) goes in plain modules. `lib/edits.ts` and
-  `lib/speakers.ts` already work this way: the store calls pure functions and
-  stores the result.
-- Cross-slice actions such as `reset` or `loadVideo` live in the slice that
-  owns the main state they touch and call the other slices' actions through
-  `get()`. They don't reach into other slices' fields.
+- `EditorState` is the intersection of the slice types. Slices read each other
+  through `get()`. While `lib/store.ts` is still one file, add a slice with
+  `interface EditorState extends CaptionsSlice {}` (declaration merging) next
+  to its import, so that two branches adding slices don't edit the same line.
+- `reset`, `loadVideo` and `openProject` spread each slice's `*_INITIAL`
+  instead of listing fields, so a new field can't be forgotten in one of them.
+- Logic that doesn't need `set`/`get` goes in pure modules that take state and
+  return the update: undo history (`lib/store/history.ts`), and the existing
+  `lib/edits.ts` and `lib/speakers.ts`. The slice action then stays a line or
+  two: `set(undo(get())); onChange();`.
+- Don't make a slice for a couple of setters; that's a pass-through. Small
+  view flags can stay in the store's index.
 
 **Workers and `lib/` pipelines.** Keep the worker entry file to message
-routing and wire each stage (model loading, VAD, ASR, alignment,
-diarization) in its own module. A large algorithm module splits by stage, with
-a small index that composes the stages and keeps the public import path.
+routing and error mapping. The pipeline it runs is a module of its own, with
+models, the ASR engine and progress reporting passed in, so tests can drive it
+with fakes. A large algorithm module splits by stage, with an `index.ts` that
+composes the stages and exports only the public interface.
 
 ### Other files to keep an eye on
 
-`electron/main.ts` (743) and `lib/serializeTranscript.ts` (743) sit just
-under the limit. The next feature that touches them should extract something
-first (e.g. IPC handlers out of `electron/main.ts`) instead of nudging them over.
+These sit just under the limit. The next feature that touches one should
+extract something first instead of nudging it over:
+
+- `electron/main.ts` (743): move `app://` static serving into
+  `electron/appProtocol.ts` (`t3/project-file-export-import` is doing this),
+  or move the IPC handlers into their own module.
+- `lib/serializeTranscript.ts` (743): `t3/captions-burn-in` moves cue building
+  into `lib/captionCues.ts`, taking it to about 620. The binary document
+  writers (DOCX, PDF) are the next natural move.
+- `electron/media.ts` (691): two in-flight branches together take it to
+  about 740.
