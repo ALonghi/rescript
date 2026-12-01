@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { useEditorStore } from "@/lib/store";
 import { cutRangeAt, PLAYHEAD_EPSILON_S } from "@/lib/edits";
 import { useCutRanges } from "@/hooks/useCutRanges";
+import { PlaybackRateHud } from "./PlaybackSpeedControl";
 
 /**
  * Owns the <video>/<audio> element and the cut-skipping playback loop.
@@ -86,17 +87,23 @@ export default function MediaPreview() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-zinc-50/70 p-3 sm:p-4 dark:bg-zinc-950/70">
-      <div className="flex min-h-0 flex-1 items-center justify-center">
-        <video
-          ref={refCb}
-          src={mediaUrl}
-          playsInline
-          onClick={togglePlay}
-          onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
-          onPlay={() => setPlaying(true)}
-          onPause={() => setPlaying(false)}
-          className="max-h-full max-w-full cursor-pointer rounded-sm bg-black shadow-lg shadow-zinc-900/10 dark:shadow-black/40"
-        />
+      {/* A size container, so the video can be capped by this box (cq units)
+          from inside the frame below, which shrink-wraps the picture: overlays
+          then sit on the video itself, not on the letterbox around it. */}
+      <div className="flex min-h-0 flex-1 items-center justify-center [container-type:size]">
+        <div className="relative">
+          <video
+            ref={refCb}
+            src={mediaUrl}
+            playsInline
+            onClick={togglePlay}
+            onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+            onPlay={() => setPlaying(true)}
+            onPause={() => setPlaying(false)}
+            className="block max-h-[100cqh] max-w-[100cqw] cursor-pointer rounded-sm bg-black shadow-lg shadow-zinc-900/10 dark:shadow-black/40"
+          />
+          <PlaybackRateHud />
+        </div>
       </div>
     </div>
   );

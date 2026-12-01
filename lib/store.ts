@@ -27,6 +27,15 @@ import {
   trimEdgeResult,
 } from "./edits";
 import { isModelId, loadModelPreference, saveModelPreference } from "./models";
+import {
+  applyPlaybackRate,
+  DEFAULT_PLAYBACK_RATE,
+  loadPlaybackRatePreference,
+  sameRate,
+  savePlaybackRatePreference,
+  snapPlaybackRate,
+  stepPlaybackRate as stepPlaybackRateValue,
+} from "./playbackRate";
 import { isTranscriptSource, type TranscriptSource } from "./source";
 import {
   DEFAULT_TRANSCRIPT_LANGUAGE,
@@ -98,6 +107,16 @@ interface PendingTranscript {
   words: Word[];
   speakers?: SpeakerInfo[];
 }
+
+/** One press of the `<` / `>` speed shortcuts. */
+export type PlaybackRateNudge = {
+  /** Increases with every press; 0 until the first. */
+  seq: number;
+  /** -1 = slower (`<`), 1 = faster (`>`). */
+  direction: -1 | 1;
+  /** The press hit the slowest / fastest end, so the speed didn't change. */
+  blocked: boolean;
+};
 
 /**
  * Why the editor went back to the projects home without being asked to, for
@@ -192,6 +211,13 @@ interface EditorState {
   currentTime: number;
   playing: boolean;
   videoEl: HTMLMediaElement | null;
+  /**
+   * Preview playback speed, always one of `PLAYBACK_RATES` (1 = normal). Kept
+   * across projects and visits; never affects export.
+   */
+  playbackRate: number;
+  /** The latest `<` / `>` press, so the preview and speed control can answer it. */
+  playbackRateNudge: PlaybackRateNudge;
 
   // Export
   exportResult: ExportResult | null;
@@ -288,6 +314,13 @@ interface EditorState {
   seekTo: (t: number) => void;
   setPlaying: (p: boolean) => void;
   setVideoEl: (el: HTMLMediaElement | null) => void;
+  /** Snapped to the nearest offered speed, applied to the media element, and persisted. */
+  setPlaybackRate: (rate: number) => void;
+  /**
+   * The `<` / `>` shortcuts: one offered speed slower (-1) or faster (1). A press
+   * at either end changes nothing but is still recorded as a (blocked) nudge.
+   */
+  stepPlaybackRate: (direction: -1 | 1) => void;
   /** Play/pause, skipping out of cut ranges and restarting from the start if parked at the end. */
   togglePlayback: () => void;
   /** Replace the current export result, freeing the previous one. */
@@ -437,6 +470,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   currentTime: 0,
   playing: false,
   videoEl: null,
+  playbackRate: DEFAULT_PLAYBACK_RATE,
+  playbackRateNudge: { seq: 0, direction: 1, blocked: false },
 
   exportResult: null,
   exportOpen: false,
@@ -1041,7 +1076,31 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set({ currentTime: time });
   },
   setPlaying: (playing) => set({ playing }),
-  setVideoEl: (videoEl) => set({ videoEl }),
+  setVideoEl: (videoEl) => {
+    if (videoEl) applyPlaybackRate(videoEl, get().playbackRate);
+    set({ videoEl });
+  },
+  setPlaybackRate: (rate) => {
+    const playbackRate = snapPlaybackRate(rate);
+    const media = get().videoEl;
+    if (media) applyPlaybackRate(media, playbackRate);
+    if (sameRate(playbackRate, get().playbackRate)) return;
+    set({ playbackRate });
+    savePlaybackRatePreference(playbackRate);
+  },
+  stepPlaybackRate: (direction) => {
+    const { playbackRate: current, playbackRateNudge: last, videoEl } = get();
+    const playbackRate = stepPlaybackRateValue(current, direction);
+    const blocked = sameRate(playbackRate, current);
+    if (videoEl) applyPlaybackRate(videoEl, playbackRate);
+    if (!blocked) savePlaybackRatePreference(playbackRate);
+    // One update, so whoever answers the nudge already sees the new speed.
+    // Recorded even at either end: the press still deserves an answer.
+    set({
+      playbackRate,
+      playbackRateNudge: { seq: last.seq + 1, direction, blocked },
+    });
+  },
   togglePlayback: () => {
     const s = get();
     const media = s.videoEl;
@@ -1116,6 +1175,15 @@ export function hydrateModelPreference() {
   // Don't clobber an in-progress import selection.
   if (current === "import" || stored === current) return;
   useEditorStore.setState({ source: stored });
+}
+
+/** Apply the stored playback speed after mount (avoids SSR/localStorage mismatch). */
+export function hydratePlaybackRatePreference() {
+  const stored = loadPlaybackRatePreference();
+  const { playbackRate, videoEl } = useEditorStore.getState();
+  if (sameRate(stored, playbackRate)) return;
+  if (videoEl) applyPlaybackRate(videoEl, stored);
+  useEditorStore.setState({ playbackRate: stored });
 }
 
 /** Apply the stored transcript language after mount (avoids SSR/localStorage mismatch). */

@@ -42,6 +42,7 @@ import { peakBetween } from "@/lib/waveform";
 import { useCutRanges } from "@/hooks/useCutRanges";
 import { useIsDark } from "@/hooks/useIsDark";
 import { useI18n } from "./I18nProvider";
+import PlaybackSpeedControl from "./PlaybackSpeedControl";
 
 const RULER_H = 18;
 const WORDBAR_H = 28;
@@ -627,38 +628,45 @@ export default function Timeline() {
           )}
         </div>
 
-        <div className="order-3 -mx-2.5 flex h-9 w-[calc(100%+1.25rem)] items-center justify-center gap-1.5 border-t border-zinc-100 sm:absolute sm:left-1/2 sm:top-1/2 sm:order-2 sm:mx-0 sm:h-auto sm:w-auto sm:-translate-x-1/2 sm:-translate-y-1/2 sm:border-t-0 dark:border-zinc-800">
-          <button
-            type="button"
-            disabled={!ready}
-            onClick={() => skip(-5)}
-            title={t("timeline.back5")}
-            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-transparent dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 dark:disabled:text-zinc-600"
-          >
-            <ChevronLeft size={14} />
-          </button>
-          <button
-            type="button"
-            disabled={!ready}
-            onClick={togglePlay}
-            title={t("timeline.playPause")}
-            className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-zinc-900 transition hover:bg-zinc-100 active:scale-95 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-transparent dark:text-zinc-100 dark:hover:bg-zinc-800 dark:disabled:text-zinc-600"
-          >
-            {playing ? (
-              <Pause size={15} />
-            ) : (
-              <Play size={15} className="ml-px" />
-            )}
-          </button>
-          <button
-            type="button"
-            disabled={!ready}
-            onClick={() => skip(5)}
-            title={t("timeline.forward5")}
-            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-transparent dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 dark:disabled:text-zinc-600"
-          >
-            <ChevronRight size={14} />
-          </button>
+        <div className="order-3 -mx-2.5 flex h-9 w-[calc(100%+1.25rem)] items-center justify-center border-t border-zinc-100 sm:absolute sm:left-1/2 sm:top-1/2 sm:order-2 sm:mx-0 sm:h-auto sm:w-auto sm:-translate-x-1/2 sm:-translate-y-1/2 sm:border-t-0 dark:border-zinc-800">
+          {/* Speed hangs off the cluster's left edge, the way podcast players
+              seat it, so Play stays dead centre whatever the chip says. */}
+          <div className="relative flex items-center gap-1.5">
+            <div className="absolute right-full top-1/2 mr-2 -translate-y-1/2">
+              <PlaybackSpeedControl disabled={!ready} />
+            </div>
+            <button
+              type="button"
+              disabled={!ready}
+              onClick={() => skip(-5)}
+              title={t("timeline.back5")}
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-transparent dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 dark:disabled:text-zinc-600"
+            >
+              <ChevronLeft size={14} />
+            </button>
+            <button
+              type="button"
+              disabled={!ready}
+              onClick={togglePlay}
+              title={t("timeline.playPause")}
+              className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-zinc-900 transition hover:bg-zinc-100 active:scale-95 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-transparent dark:text-zinc-100 dark:hover:bg-zinc-800 dark:disabled:text-zinc-600"
+            >
+              {playing ? (
+                <Pause size={15} />
+              ) : (
+                <Play size={15} className="ml-px" />
+              )}
+            </button>
+            <button
+              type="button"
+              disabled={!ready}
+              onClick={() => skip(5)}
+              title={t("timeline.forward5")}
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-transparent dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 dark:disabled:text-zinc-600"
+            >
+              <ChevronRight size={14} />
+            </button>
+          </div>
         </div>
 
         <div className="order-2 flex h-9 items-center justify-end gap-1 sm:order-3 sm:h-auto sm:flex-1">
@@ -680,9 +688,9 @@ export default function Timeline() {
             }`}
           >
             <SquareSplitHorizontal size={13} />
-            <span className="hidden sm:inline">{t("timeline.split")}</span>
+            <span className="hidden lg:inline">{t("timeline.split")}</span>
             <kbd
-              className={`hidden rounded px-1 py-px text-[10px] font-normal sm:inline ${
+              className={`hidden rounded px-1 py-px text-[10px] font-normal lg:inline ${
                 ready && splitOk
                   ? "bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400"
                   : "bg-zinc-100 text-zinc-300 dark:bg-zinc-800 dark:text-zinc-600"
@@ -710,9 +718,9 @@ export default function Timeline() {
             }`}
           >
             <Trash2 size={13} />
-            <span className="hidden sm:inline">{t("timeline.delete")}</span>
+            <span className="hidden lg:inline">{t("timeline.delete")}</span>
             <kbd
-              className={`hidden rounded px-1 py-px text-[10px] font-normal sm:inline ${
+              className={`hidden rounded px-1 py-px text-[10px] font-normal lg:inline ${
                 ready && deleteOk
                   ? "bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400"
                   : "bg-zinc-100 text-zinc-300 dark:bg-zinc-800 dark:text-zinc-600"
@@ -746,9 +754,9 @@ export default function Timeline() {
             }`}
           >
             <RotateCcw size={13} />
-            <span className="hidden sm:inline">{t("timeline.restore")}</span>
+            <span className="hidden lg:inline">{t("timeline.restore")}</span>
             <kbd
-              className={`hidden rounded px-1 py-px text-[10px] font-normal sm:inline ${
+              className={`hidden rounded px-1 py-px text-[10px] font-normal lg:inline ${
                 ready && restoreOk
                   ? "bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400"
                   : "bg-zinc-100 text-zinc-300 dark:bg-zinc-800 dark:text-zinc-600"
