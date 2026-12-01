@@ -30,10 +30,19 @@ import {
   setDesktopLocale,
 } from "./locale";
 import { createFlushRequests, createQuitFlush } from "./quitFlush";
+import { installIpcSenderCheck, isAppUrl, isSafeExternalUrl } from "./security";
 
 const isDev = !app.isPackaged;
 const DEV_SERVER_URL = process.env.ELECTRON_START_URL ?? "http://localhost:3000";
 const isMac = process.platform === "darwin";
+/** The pages allowed to navigate the window and to talk to the main process. */
+const APP_ORIGINS = { devServerUrl: isDev ? DEV_SERVER_URL : null };
+
+/** Open a web link in the OS browser; anything but http(s) is dropped. */
+function openExternal(url: string): void {
+  // eslint-disable-next-line no-restricted-syntax -- the one sanctioned call, behind the check
+  if (isSafeExternalUrl(url)) void shell.openExternal(url);
+}
 
 type WindowMode = "compact" | "expanded";
 
@@ -512,7 +521,10 @@ function createWindow(cascadeFrom?: BrowserWindow): BrowserWindow {
       preload: join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      // The preload only uses the sandbox-safe `electron` modules
+      // (contextBridge, ipcRenderer, webUtils), so the renderer can run in
+      // Chromium's OS sandbox like any browser tab.
+      sandbox: true,
     },
   });
   windowModes.set(win, "compact");
@@ -573,23 +585,17 @@ function createWindow(cascadeFrom?: BrowserWindow): BrowserWindow {
   win.on("enter-full-screen", emitFullScreen);
   win.on("leave-full-screen", emitFullScreen);
 
-  // Open external http(s) links in the OS browser; keep app:// / localhost in-app.
+  // Open external http(s) links in the OS browser. The page never opens
+  // windows of its own (new windows go through "window:open"), and a child
+  // window would inherit the preload, so every window.open is denied.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith("http:") || url.startsWith("https:")) {
-      void shell.openExternal(url);
-      return { action: "deny" };
-    }
-    return { action: "allow" };
+    if (!isAppUrl(url, APP_ORIGINS)) openExternal(url);
+    return { action: "deny" };
   });
   win.webContents.on("will-navigate", (event, url) => {
-    const isApp = url.startsWith("app://");
-    const isDevServer = isDev && url.startsWith(DEV_SERVER_URL);
-    if (!isApp && !isDevServer) {
-      event.preventDefault();
-      if (url.startsWith("http:") || url.startsWith("https:")) {
-        void shell.openExternal(url);
-      }
-    }
+    if (isAppUrl(url, APP_ORIGINS)) return;
+    event.preventDefault();
+    openExternal(url);
   });
 
   if (isDev) {
@@ -611,6 +617,12 @@ if (!gotLock) {
     const win = preferredWindow();
     if (win) focusWindow(win);
     else if (app.isReady()) createWindow();
+  });
+
+  // Before any handler is registered (here or in ./media.ts): IPC from a frame
+  // that isn't one of our pages is dropped.
+  installIpcSenderCheck(ipcMain, APP_ORIGINS, (channel, url) => {
+    console.warn(`Ignored IPC "${channel}" from an untrusted frame (${url ?? "gone"}).`);
   });
 
   ipcMain.on("window:set-mode", (event, mode: unknown) => {

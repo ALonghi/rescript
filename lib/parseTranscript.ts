@@ -198,6 +198,7 @@ function parseSrt(text: string): Cue[] {
 function parseVtt(text: string): Cue[] {
   let body = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   // Drop header + optional metadata until the first blank line after WEBVTT.
+  // eslint-disable-next-line security/detect-unsafe-regex -- anchored, and `.` stops at \n, so each line is matched once (tests/parse-transcript-test.ts)
   body = body.replace(/^WEBVTT[^\n]*\n(?:.*\n)*?(?=\n)/i, "");
   const blocks = body.split(/\n\n+/);
   const cues: Cue[] = [];
@@ -226,6 +227,7 @@ function parseVtt(text: string): Cue[] {
 /** `00:00:01,000 --> 00:00:04,000` or `00:01.000 --> 00:04.000` (± cue settings). */
 function parseTimeRange(line: string): { start: number; end: number } | null {
   const m = line.match(
+    // eslint-disable-next-line security/detect-unsafe-regex -- anchored, every repeat is bounded ({1,2}, \s* around a literal)
     /^(\d{1,2}:)?\d{1,2}:\d{2}[,.]\d{1,3}\s*-->\s*(\d{1,2}:)?\d{1,2}:\d{2}[,.]\d{1,3}/
   );
   if (!m) return null;
@@ -259,7 +261,11 @@ function stripCueMeta(raw: string): { text: string; speaker?: string } {
     .replace(/<\/?u>/gi, "");
 
   let speaker: string | undefined;
-  const voiceOpen = text.match(/^<v(?:\.[^\s>]*)?\s+([^>]+)>([\s\S]*)$/i);
+  // One `\s`, not `\s+`: `\s+([^>]+)` overlap on whitespace, which made an
+  // imported file with a long "<v      …" cue take quadratic time (ReDoS). The
+  // name is trimmed below, so the extra leading whitespace doesn't matter.
+  // eslint-disable-next-line security/detect-unsafe-regex -- linear since the fix above (tests/parse-transcript-test.ts)
+  const voiceOpen = text.match(/^<v(?:\.[^\s>]*)?\s([^>]+)>([\s\S]*)$/i);
   if (voiceOpen) {
     speaker = voiceOpen[1].trim();
     text = voiceOpen[2].replace(/<\/v>\s*$/i, "");

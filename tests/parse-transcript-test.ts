@@ -66,6 +66,23 @@ Alice: How are you?
 }
 
 {
+  // Transcripts are untrusted files: a cue that opens a voice span and then
+  // never closes it used to backtrack quadratically (40k spaces took ~7s).
+  const cue = "<v" + " ".repeat(200_000) + "x";
+  const started = performance.now();
+  parseTranscript(`WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n${cue}\n`, "redos.vtt");
+  const elapsed = performance.now() - started;
+  assert(elapsed < 1_000, `vtt voice span parse took ${elapsed.toFixed(0)}ms (ReDoS?)`);
+
+  const { speakers } = parseTranscript(
+    "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n<v.loud   Arya  >Not today\n",
+    "voice-class.vtt"
+  );
+  assert(speakers[0]?.name === "Arya", "vtt voice with class and padding keeps the name");
+  console.log("vtt redos: ok");
+}
+
+{
   let threw = false;
   try {
     parseTranscript("   ", "empty.srt");

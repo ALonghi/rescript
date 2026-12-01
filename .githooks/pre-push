@@ -1,5 +1,15 @@
 #!/bin/sh
-# Build the web app and the Electron main/preload bundles before every push, so
-# a change that typechecks but doesn't build never reaches the remote. Skip
-# once with `git push --no-verify`.
+# Before every push (skip once with `git push --no-verify`):
+#
+# 1. Secrets, key files and large/binary files in every commit being pushed,
+#    not just the last one: catches a `commit --no-verify`, and a secret added
+#    in one commit and deleted in the next (it's still in the history).
+#    git passes the refs being pushed on stdin; check-files.mjs reads them.
+# 2. Dependency audit (`bun audit`, high/critical; scripts/audit-deps.mjs).
+#    Needs the network; offline it warns and lets the push through.
+# 3. Build the web app and the Electron main/preload bundles, so a change that
+#    typechecks but doesn't build never reaches the remote.
+set -e
+bun scripts/check-files.mjs --push
+bun run --silent check:audit
 exec bun run check:build

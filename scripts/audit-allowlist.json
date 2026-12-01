@@ -1,0 +1,120 @@
+{
+  "$comment": "High/critical advisories scripts/audit-deps.mjs lets through. Only for ones a dependency's range blocks us from fixing AND that don't apply to how we use the package. Say why, and remove the entry once a fix lands (the audit notes stale entries). Reviewed 2026-12-01.",
+  "advisories": [
+    {
+      "id": "GHSA-xcpc-8h2w-3j85",
+      "package": "adm-zip",
+      "reason": "Only via @huggingface/transformers > onnxruntime-node (pins ^0.5.16), whose postinstall is the only user and Bun blocks it (not in trustedDependencies). The app never opens ZIPs with it; the renderer uses onnxruntime-web."
+    },
+    {
+      "id": "GHSA-7q85-xj36-vmfc",
+      "package": "adm-zip",
+      "reason": "As GHSA-xcpc-8h2w-3j85: onnxruntime-node install script only, which Bun doesn't run."
+    },
+    {
+      "id": "GHSA-rcw4-f5rp-g42v",
+      "package": "adm-zip",
+      "reason": "As GHSA-xcpc-8h2w-3j85: onnxruntime-node install script only, which Bun doesn't run."
+    },
+    {
+      "id": "GHSA-j5f4-cc29-5x44",
+      "package": "adm-zip",
+      "reason": "As GHSA-xcpc-8h2w-3j85: onnxruntime-node install script only, which Bun doesn't run."
+    },
+    {
+      "id": "GHSA-8238-w5pm-2374",
+      "package": "adm-zip",
+      "reason": "As GHSA-xcpc-8h2w-3j85: onnxruntime-node install script only, which Bun doesn't run."
+    },
+    {
+      "id": "GHSA-f88m-g3jw-g9cj",
+      "package": "sharp",
+      "reason": "sharp@0.34 via @huggingface/transformers (its Node image loader; the app runs the browser build) and next@16.2.12 (the image optimizer, which the shipped static exports don't have: images.unoptimized). Both pin ^0.34.5. Next >=16.4.1 moves to sharp 0.35, see the next entries."
+    },
+    {
+      "id": "GHSA-rgj7-g3m4-5g8c",
+      "package": "sharp",
+      "reason": "As GHSA-f88m-g3jw-g9cj: transformers' unused Node image path."
+    },
+    {
+      "id": "GHSA-wq5f-xc86-pv6w",
+      "package": "sharp",
+      "reason": "As GHSA-f88m-g3jw-g9cj: transformers' unused Node image path."
+    },
+    {
+      "id": "GHSA-vrm6-8vpv-qv8q",
+      "package": "undici",
+      "reason": "undici@5 only via the dev-only `ai` SDK (@ai-sdk/provider-utils pins ^5.29.0), used by scripts/generate-release-notes.ts for one HTTPS call to the AI gateway. WebSocket client; not used."
+    },
+    {
+      "id": "GHSA-v9p9-hfj2-hcw8",
+      "package": "undici",
+      "reason": "As GHSA-vrm6-8vpv-qv8q: release-notes script only; WebSocket client, not used."
+    },
+    {
+      "id": "GHSA-vxpw-j846-p89q",
+      "package": "undici",
+      "reason": "As GHSA-vrm6-8vpv-qv8q: release-notes script only; WebSocket client, not used."
+    },
+    {
+      "id": "GHSA-2m5v-pch6-74hx",
+      "package": "undici",
+      "reason": "As GHSA-vrm6-8vpv-qv8q: release-notes script only. The bypass needs custom tls options on an Agent, which the ai SDK doesn't pass."
+    },
+    {
+      "id": "GHSA-qrxm-fqhp-jwvm",
+      "package": "undici",
+      "reason": "As GHSA-vrm6-8vpv-qv8q: release-notes script only; a TLS-renegotiation DoS against that one request at worst."
+    },
+    {
+      "id": "GHSA-x8mw-p69m-v3mx",
+      "package": "@fastify/busboy",
+      "reason": "Only via undici@5 from the dev-only `ai` SDK (see the undici entries); multipart parsing of responses, which the release-notes call doesn't do."
+    },
+    {
+      "id": "GHSA-p293-qw3h-jr36",
+      "package": "next",
+      "reason": "Windows-hosted server RCE. Shipped builds are static exports (output: \"export\", images.unoptimized) served as files by Vercel and the desktop app:// protocol, so there's no Next server, image optimizer or Server Actions to attack, and the code uses no next/og or \"use cache\". Only `next dev` on a developer machine runs the vulnerable server. Fixed in next >=16.4.1, which fails to build here (Turbopack can't resolve @ffmpeg/ffmpeg's dynamic worker URL); upgrade once that's patched."
+    },
+    {
+      "id": "GHSA-2xp9-vwfh-vxw4",
+      "package": "next",
+      "reason": "Image Optimization API RCE (AVIF). As GHSA-p293-qw3h-jr36: no Next server in shipped builds."
+    },
+    {
+      "id": "GHSA-vcvr-r3jv-pc5j",
+      "package": "next",
+      "reason": "next/og ImageResponse RCE. As GHSA-p293-qw3h-jr36: no Next server in shipped builds."
+    },
+    {
+      "id": "GHSA-2464-fhr4-w9xw",
+      "package": "next",
+      "reason": "Image Optimization API RCE (SVG). As GHSA-p293-qw3h-jr36: no Next server in shipped builds."
+    },
+    {
+      "id": "GHSA-673q-mjm6-r5xr",
+      "package": "next",
+      "reason": "`use cache` RCE. As GHSA-p293-qw3h-jr36: no Next server in shipped builds."
+    },
+    {
+      "id": "GHSA-cjq9-62q9-8jv4",
+      "package": "next",
+      "reason": "Image Optimization SSRF. As GHSA-p293-qw3h-jr36: no Next server in shipped builds."
+    },
+    {
+      "id": "GHSA-p3m5-59mp-jv5r",
+      "package": "next",
+      "reason": "Server Actions DoS. As GHSA-p293-qw3h-jr36: no Next server in shipped builds."
+    },
+    {
+      "id": "GHSA-6g55-p6wh-862q",
+      "package": "postcss",
+      "reason": "postcss@8.4.31 is pinned by next@16.2.12. It only processes our own CSS at build time; the attack needs an attacker-controlled sourceMappingURL in the CSS it compiles. Goes away with the Next upgrade."
+    },
+    {
+      "id": "GHSA-r28c-9q8g-f849",
+      "package": "postcss",
+      "reason": "postcss@8.4.31 is pinned by next@16.2.12. It only processes our own CSS at build time; the attack needs an attacker-controlled sourceMappingURL in the CSS it compiles. Goes away with the Next upgrade."
+    }
+  ]
+}

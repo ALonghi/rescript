@@ -136,11 +136,13 @@ function verifyRunnable(bin) {
   const encoders = spawnSync(bin, ["-hide_banner", "-encoders"], { encoding: "utf8" });
   const filters = spawnSync(bin, ["-hide_banner", "-filters"], { encoding: "utf8" });
   for (const name of REQUIRED_ENCODERS) {
+    // eslint-disable-next-line security/detect-non-literal-regexp -- name is from the REQUIRED_* constants
     if (!new RegExp(`^\\s*\\S+\\s+${name}\\s`, "m").test(encoders.stdout)) {
       throw new Error(`${bin} is missing the ${name} encoder`);
     }
   }
   for (const name of REQUIRED_FILTERS) {
+    // eslint-disable-next-line security/detect-non-literal-regexp -- name is from the REQUIRED_* constants
     if (!new RegExp(`^\\s*\\S+\\s+${name}\\s`, "m").test(filters.stdout)) {
       throw new Error(`${bin} is missing the ${name} filter`);
     }
