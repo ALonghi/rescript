@@ -24,7 +24,7 @@ import TranscriptPanel from "./TranscriptPanel";
 import MediaPreview from "./MediaPreview";
 import Timeline from "./Timeline";
 import ExportDialog from "./ExportDialog";
-import ProjectBundleDialog from "./ProjectBundleDialog";
+import ProjectBundleDialog from "./bundle/ProjectBundleDialog";
 import { Download, Redo2, Undo2 } from "lucide-react";
 import LogoLoader from "./LogoLoader";
 import SettingsMenu from "./SettingsMenu";
@@ -38,7 +38,7 @@ import { isModelId, loadModelPreference, MODEL_ORDER } from "@/lib/models";
 import { BUNDLE_ACCEPT, isProjectBundleFile } from "@/lib/projectBundle";
 import { useBundleRequests } from "@/lib/bundleRequests";
 import { prepareToLeaveProject } from "@/lib/projectNavigation";
-import { isTypingTarget } from "@/lib/keyboard";
+import { isInModalDialog, isTypingTarget } from "@/lib/keyboard";
 import { en } from "@/lib/i18n/messages/en";
 import { useI18n } from "./I18nProvider";
 
@@ -346,7 +346,7 @@ export default function Editor() {
       if (popup?.getAttribute("role") === "menu") return;
       // A modal dialog owns the keyboard: Space presses its buttons, and the
       // project behind it can't be edited (or undone) from there.
-      if (popup?.getAttribute("aria-modal") === "true") return;
+      if (isInModalDialog(e.target)) return;
       // A popup panel (e.g. the speed control) keeps transport keys — Space,
       // < / > — but must not edit the transcript behind it either.
       const inPopup = popup != null;

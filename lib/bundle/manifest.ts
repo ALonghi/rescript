@@ -428,11 +428,11 @@ export function parseManifestWithNotices(
 
 /** A media file name made safe to use as a single path segment inside the bundle. */
 export function bundleMediaPath(name: string): string {
-  const safe =
-    cleanName(name)
-      .replace(/[/\\]+/g, "_")
-      .replace(/^\.+/, "")
-      .slice(-200) || "media";
+  const flat = cleanName(name).replace(/[/\\]+/g, "_").replace(/^\.+/, "");
+  // Keep the end (the extension), cut on code points: slicing UTF-16 could
+  // split a surrogate pair, and a lone surrogate doesn't survive UTF-8 (the
+  // ZIP entry name would then differ from the manifest's path).
+  const safe = Array.from(flat).slice(-200).join("") || "media";
   return `${MEDIA_DIR}${safe}`;
 }
 

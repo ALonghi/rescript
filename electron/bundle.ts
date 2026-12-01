@@ -65,6 +65,15 @@ function ioFail(err: unknown): Fail {
   };
 }
 
+async function exists(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function removeQuietly(path: string): Promise<void> {
   try {
     await unlink(path);
@@ -116,20 +125,30 @@ export function registerBundleIpc(): void {
   /** Ask where to save a bundle; open it for writing. */
   ipcMain.handle("bundle:begin", async (event, defaultName: unknown, title: unknown) => {
     const win = BrowserWindow.fromWebContents(event.sender);
-    const options: Electron.SaveDialogOptions = {
-      title: typeof title === "string" ? title.slice(0, 200) : undefined,
-      defaultPath: join(lastBundleDir ?? app.getPath("documents"), safeBundleName(defaultName)),
-      filters: [{ name: "Rescript project", extensions: [EXTENSION] }],
-    };
-    const result = win
-      ? await dialog.showSaveDialog(win, options)
-      : await dialog.showSaveDialog(options);
-    if (result.canceled || !result.filePath) {
-      return { ok: false, code: "cancelled" } satisfies Fail;
+    let defaultPath = join(lastBundleDir ?? app.getPath("documents"), safeBundleName(defaultName));
+    let destPath: string;
+    for (;;) {
+      const options: Electron.SaveDialogOptions = {
+        title: typeof title === "string" ? title.slice(0, 200) : undefined,
+        defaultPath,
+        filters: [{ name: "Rescript project", extensions: [EXTENSION] }],
+      };
+      const result = win
+        ? await dialog.showSaveDialog(win, options)
+        : await dialog.showSaveDialog(options);
+      if (result.canceled || !result.filePath) {
+        return { ok: false, code: "cancelled" } satisfies Fail;
+      }
+      destPath = result.filePath;
+      if (extname(destPath).toLowerCase() === `.${EXTENSION}`) break;
+      // Linux dialogs don't always append the filter's extension. The dialog
+      // only asked about replacing the name as typed, so if adding the
+      // extension lands on an existing file, show the dialog again on that
+      // name: confirming it there is what asks before replacing it.
+      destPath += `.${EXTENSION}`;
+      if (!(await exists(destPath))) break;
+      defaultPath = destPath;
     }
-    let destPath = result.filePath;
-    // Linux dialogs don't always append the filter's extension.
-    if (extname(destPath).toLowerCase() !== `.${EXTENSION}`) destPath += `.${EXTENSION}`;
     const partialPath = `${destPath}.${randomUUID().slice(0, 8)}.partial`;
     try {
       const handle = await open(partialPath, "wx");

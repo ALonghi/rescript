@@ -13,11 +13,8 @@ import {
 } from "lucide-react";
 import { PROJECT_SORTS, type ProjectSort, type ProjectView } from "@/lib/projectLibrary";
 import { pickProjectBundle } from "@/lib/projectBundle";
+import { FOCUS_RING } from "./focusRing";
 import { useI18n } from "./I18nProvider";
-
-/** Keyboard focus outline shared by the project library's controls. */
-export const FOCUS_RING =
-  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 dark:focus-visible:outline-zinc-400";
 
 /**
  * The project library's toolbar: search, sort and grid / list view (once

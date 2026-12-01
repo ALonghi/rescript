@@ -113,7 +113,13 @@ function byteProgress(phase: BundlePhase, total: number, onProgress?: ProgressCa
   };
 }
 
-function toBundleError(err: unknown): BundleError {
+/**
+ * Classify a failure. Some browser errors mean different things by direction:
+ * a full disk is the destination's when exporting and this device's storage
+ * when importing; an unreadable file is the stored media when exporting and
+ * the picked bundle when importing.
+ */
+function toBundleError(err: unknown, direction: "export" | "import"): BundleError {
   if (isBundleError(err)) return err;
   if (err instanceof ZipError) {
     switch (err.code) {
@@ -131,12 +137,12 @@ function toBundleError(err: unknown): BundleError {
     return new BundleError("cancelled", "Cancelled.");
   }
   if (err instanceof DOMException && err.name === "QuotaExceededError") {
-    // Writing the chosen file ran out of disk space.
-    return new BundleError("no-space", err.message);
+    return new BundleError(direction === "export" ? "no-space" : "storage-full", err.message);
   }
   if (err instanceof DOMException && err.name === "NotReadableError") {
-    // The picked file changed or went away while it was being read.
-    return new BundleError("corrupt", err.message);
+    // Export: the stored or original media couldn't be read. Import: the
+    // picked bundle changed or went away while it was being read.
+    return new BundleError(direction === "export" ? "failed" : "corrupt", err.message);
   }
   return new BundleError("failed", err instanceof Error ? err.message : String(err));
 }
@@ -197,7 +203,7 @@ export async function exportBundle(
       ));
     if (target && !(await target.open(suggestedName))) target = null;
   } catch (err) {
-    throw toBundleError(err);
+    throw toBundleError(err, "export");
   }
   if (!target) return { status: "cancelled" };
 
@@ -229,7 +235,7 @@ export async function exportBundle(
   } catch (err) {
     await opened.abort();
     if (signal?.aborted) return { status: "cancelled" };
-    const error = toBundleError(err);
+    const error = toBundleError(err, "export");
     if (error.code === "cancelled") return { status: "cancelled" };
     throw error;
   } finally {
@@ -424,12 +430,12 @@ export async function openProjectBundle(file: Blob): Promise<OpenedBundle> {
         try {
           await zip.verify(entry, { onBytes, signal });
         } catch (err) {
-          throw toBundleError(err);
+          throw toBundleError(err, "import");
         }
       },
     };
   } catch (err) {
-    throw toBundleError(err);
+    throw toBundleError(err, "import");
   }
 }
 
@@ -480,6 +486,7 @@ export async function importProjectBundle(
   const project = manifest.project;
   try {
     let media: File;
+    let mediaKind = project.mediaKind;
     let hint: ReturnType<typeof sourceHintFor> = null;
     if (bundle.media) {
       media = bundle.media;
@@ -493,9 +500,13 @@ export async function importProjectBundle(
         throw new BundleError("media-required", "Pick the project's media to relink it.");
       }
       media = options.media;
-      if (!detectMediaKind(media)) {
+      const kind = detectMediaKind(media);
+      if (!kind) {
         throw new BundleError("media-unsupported", "That file isn't video or audio.");
       }
+      // The file the user picked decides the kind (audio relinked into a
+      // video project — "Import anyway" — is an audio project now).
+      mediaKind = kind;
       // Desktop: a picked file's path, so the media engine reads it in place.
       hint = sourceHintFor(media);
     }
@@ -511,7 +522,7 @@ export async function importProjectBundle(
     try {
       projectId = await putProject({
         name: project.name,
-        mediaKind: project.mediaKind,
+        mediaKind,
         duration: project.duration,
         source: project.source,
         transcriptLanguage: project.transcriptLanguage,
@@ -537,7 +548,7 @@ export async function importProjectBundle(
     return { projectId, name: project.name };
   } catch (err) {
     if (signal?.aborted) throw new BundleError("cancelled", "Cancelled.");
-    throw toBundleError(err);
+    throw toBundleError(err, "import");
   }
 }
 

@@ -57,7 +57,9 @@ import {
 } from "@/lib/projectLibrary";
 import { openProjectHere, openProjectInNewWindow } from "@/lib/projectNavigation";
 import { useBundleRequests } from "@/lib/bundleRequests";
-import ProjectLibraryToolbar, { FOCUS_RING } from "./ProjectLibraryToolbar";
+import ProjectLibraryToolbar from "./ProjectLibraryToolbar";
+import { FOCUS_RING } from "./focusRing";
+import { pointAnchor } from "@/lib/pointAnchor";
 import { isProjectOpenElsewhere, onProjectsChanged } from "@/lib/projectSync";
 import { ensureProjectThumbnail } from "@/lib/projectThumbnail";
 import { useEditorStore } from "@/lib/store";
@@ -85,22 +87,6 @@ type Formatters = {
 /** Run `fn` once the current frame has been painted. */
 function afterPaint(fn: () => void) {
   requestAnimationFrame(() => setTimeout(fn, 0));
-}
-
-/** A zero-size anchor at a viewport point (right-click menus). */
-function pointAnchor(x: number, y: number) {
-  return {
-    getBoundingClientRect: () => ({
-      x,
-      y,
-      top: y,
-      left: x,
-      right: x,
-      bottom: y,
-      width: 0,
-      height: 0,
-    }),
-  };
 }
 
 /**

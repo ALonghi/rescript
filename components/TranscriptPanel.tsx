@@ -42,7 +42,7 @@ import { useTranscriptPlayheadFollow } from "@/hooks/useTranscriptPlayheadFollow
 import { useWordAnchorFloating } from "@/hooks/useWordAnchorFloating";
 import { useCutRanges } from "@/hooks/useCutRanges";
 import { findActiveWordId, groupWordsBySpeaker } from "@/lib/transcript";
-import { isTypingTarget } from "@/lib/keyboard";
+import { isInModalDialog, isTypingTarget } from "@/lib/keyboard";
 import { useI18n } from "./I18nProvider";
 import { localizeRuntimeMessage } from "@/lib/i18n";
 
@@ -329,7 +329,7 @@ export default function TranscriptPanel() {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (isTypingTarget(e.target)) return;
+      if (isTypingTarget(e.target) || isInModalDialog(e.target)) return;
       if (selectedWordIds.length === 0) return;
       e.preventDefault();
       clearSelection();
@@ -342,7 +342,7 @@ export default function TranscriptPanel() {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.key !== "@" || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (isTypingTarget(e.target)) return;
+      if (isTypingTarget(e.target) || isInModalDialog(e.target)) return;
       if (!selection || assigningSpeaker || correcting) return;
       e.preventDefault();
       openSpeakerAssign();

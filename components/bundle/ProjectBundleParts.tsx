@@ -10,19 +10,14 @@ import {
   type ReactNode,
 } from "react";
 import { X, type LucideIcon } from "lucide-react";
-import type { Translate } from "@/lib/i18n";
-import { isBundleError, type BundlePhase } from "@/lib/projectBundle";
-import { useI18n } from "./I18nProvider";
+import { useI18n } from "../I18nProvider";
+import { FOCUS_RING } from "../focusRing";
 
 /**
  * Building blocks of the project bundle dialog (ProjectBundleDialog): the
- * modal shell, progress, notes and the error / phase wording shared by the
- * export and import flows.
+ * modal shell, buttons, progress and notes shared by the export and import
+ * flows. (Their wording lives in lib/bundle/messages.ts.)
  */
-
-/** Keyboard focus ring, as in the project library. */
-export const FOCUS_RING =
-  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 dark:focus-visible:outline-zinc-400";
 
 /** The dialog's main action (the media export dialog's look). */
 export const PRIMARY_BUTTON = `flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-zinc-900 px-4 text-sm font-medium text-white transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-zinc-900 motion-safe:active:scale-[0.98] dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200 dark:disabled:hover:bg-zinc-100 ${FOCUS_RING}`;
@@ -32,45 +27,6 @@ export const SECONDARY_BUTTON = `flex h-10 w-full cursor-pointer items-center ju
 
 /** A small inline text action ("Change…"). */
 export const LINK_BUTTON = `shrink-0 cursor-pointer rounded-md px-1.5 py-0.5 text-[12px] font-medium text-zinc-600 underline-offset-2 transition hover:text-zinc-900 hover:underline dark:text-zinc-300 dark:hover:text-zinc-50 ${FOCUS_RING}`;
-
-/** What went wrong, for people: `bundle.error.<code>`, or a generic line. */
-export function bundleErrorMessage(err: unknown, t: Translate): string {
-  return isBundleError(err) ? t(`bundle.error.${err.code}`) : t("bundle.error.failed");
-}
-
-/**
- * Log a failed export / import: a warning for the conditions the dialog
- * explains (not a bundle, disk full, …), an error for anything unexpected.
- */
-export function logBundleError(what: string, err: unknown): void {
-  if (isBundleError(err) && err.code !== "failed") console.warn(what, err);
-  else console.error(what, err);
-}
-
-/**
- * The current step of an export or import, as a short label. On desktop the
- * export's "preparing" step is the native Save dialog.
- */
-export function bundlePhaseLabel(
-  phase: BundlePhase,
-  t: Translate,
-  { saveDialog = false }: { saveDialog?: boolean } = {}
-): string {
-  switch (phase) {
-    case "preparing":
-      return t(saveDialog ? "bundle.phaseChoosing" : "bundle.phasePreparing");
-    case "writing":
-      return t("bundle.phaseWriting");
-    case "finishing":
-      return t("bundle.phaseFinishing");
-    case "reading":
-      return t("bundle.phaseReading");
-    case "verifying":
-      return t("bundle.phaseVerifying");
-    case "saving":
-      return t("bundle.phaseSaving");
-  }
-}
 
 /** A drag carrying files from the OS (not text, links or page elements). */
 function isFileDrag(event: DragEvent<HTMLElement>): boolean {

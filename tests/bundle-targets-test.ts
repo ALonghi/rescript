@@ -25,6 +25,8 @@ function fakeFileSystem() {
   const calls: Array<Record<string, unknown>> = [];
   let answer: "save" | "cancel" | "no-gesture" = "save";
   let failWritesAfter = Infinity;
+  /** Like Chromium: confirming the dialog creates the file, truncating an existing one. */
+  let truncateOnPick = true;
 
   const picker: ShowSaveFilePicker = async (options = {}) => {
     calls.push(options as Record<string, unknown>);
@@ -33,9 +35,16 @@ function fakeFileSystem() {
       throw new DOMException("Must be handling a user gesture to show a file picker.", "SecurityError");
     }
     const name = options.suggestedName ?? "untitled";
+    if (truncateOnPick || !files.has(name)) files.set(name, new Uint8Array(0));
     return {
       kind: "file",
       name,
+      async getFile() {
+        return new Blob([(files.get(name) ?? new Uint8Array(0)) as BlobPart]);
+      },
+      async remove() {
+        files.delete(name);
+      },
       async createWritable() {
         // Writes go to a swap buffer; close() swaps it in, abort() drops it.
         let swap = new Uint8Array(0);
@@ -79,6 +88,7 @@ function fakeFileSystem() {
     picker,
     answer: (next: typeof answer) => (answer = next),
     failWritesAfter: (n: number) => (failWritesAfter = n),
+    truncateOnPick: (value: boolean) => (truncateOnPick = value),
   };
 }
 
@@ -174,6 +184,28 @@ async function main() {
       },
     });
     assert(result.status === "cancelled" && fs.files.size === 0, "aborted mid-write");
+  }
+
+  // --- A cancelled export doesn't leave an empty file behind… ---
+  {
+    const fs = fakeFileSystem();
+    const target = createFileSystemTarget(fs.picker, "x");
+    await target.open("New.rescript");
+    assert(fs.files.has("New.rescript"), "the picker created the file");
+    await target.abort();
+    assert(!fs.files.has("New.rescript"), "the empty file is removed");
+  }
+  // --- …but never deletes content a non-truncating browser left in place ---
+  {
+    const fs = fakeFileSystem();
+    fs.truncateOnPick(false);
+    const previous = new Uint8Array([1, 2, 3]);
+    fs.files.set("Old.rescript", previous);
+    const target = createFileSystemTarget(fs.picker, "x");
+    await target.open("Old.rescript");
+    await target.sink.write(new Uint8Array([9, 9]));
+    await target.abort();
+    assert(fs.files.get("Old.rescript") === previous, "existing bundle untouched");
   }
 
   // --- chooseBundleDestination picks the save picker in a secure top-level page ---

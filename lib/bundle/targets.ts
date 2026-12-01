@@ -150,6 +150,9 @@ export function createFileSystemTarget(
   fileTypeDescription: string
 ): BundleTarget {
   let writable: FileSystemWritableFileStream | null = null;
+  let handle: FileSystemFileHandle | null = null;
+  /** The chosen file was empty when picked: created, or truncated, by the picker. */
+  let emptyWhenPicked = false;
   let fileName = "";
   let length = 0;
   let closed = false;
@@ -160,9 +163,9 @@ export function createFileSystemTarget(
   return {
     kind: "file-picker",
     open: openOnce(async (suggestedName) => {
-      let handle: FileSystemFileHandle;
+      let picked: FileSystemFileHandle;
       try {
-        handle = await showSaveFilePicker({
+        picked = await showSaveFilePicker({
           suggestedName,
           id: "rescript-bundles",
           startIn: "documents",
@@ -177,8 +180,18 @@ export function createFileSystemTarget(
         }
         throw err;
       }
-      writable = await handle.createWritable({ keepExistingData: false });
-      fileName = handle.name;
+      handle = picked;
+      // Chromium creates the chosen file on confirm (and may truncate one it
+      // replaces). If it's empty now, it holds nothing worth keeping, so a
+      // cancelled export removes it rather than leaving an empty .rescript.
+      // A file that still has content is left as it was: the swap file the
+      // writes went to is simply dropped.
+      emptyWhenPicked = await picked.getFile().then(
+        (file) => file.size === 0,
+        () => false
+      );
+      writable = await picked.createWritable({ keepExistingData: false });
+      fileName = picked.name;
       return { fileName };
     }),
     sink: {
@@ -217,6 +230,11 @@ export function createFileSystemTarget(
       if (!writable || closed) return;
       closed = true;
       await writable.abort().catch(() => undefined);
+      if (emptyWhenPicked) {
+        // FileSystemHandle.remove() (Chromium); best-effort elsewhere.
+        const removable = handle as (FileSystemFileHandle & { remove?: () => Promise<void> }) | null;
+        await removable?.remove?.().catch(() => undefined);
+      }
     },
   };
 }

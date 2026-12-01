@@ -7,7 +7,9 @@
 
 import type { Word } from "../lib/types";
 import { createFakeIndexedDb } from "./fakeIndexedDb";
-import { BundleError } from "../lib/bundle/errors";
+import { BundleError, type BundleErrorCode } from "../lib/bundle/errors";
+import { bundleErrorMessage, bundlePhaseLabel } from "../lib/bundle/messages";
+import { translate, type MessageKey } from "../lib/i18n";
 import {
   BUNDLE_FORMAT,
   BUNDLE_SCHEMA_VERSION,
@@ -105,6 +107,14 @@ async function manifestTests() {
     assert(!segment.startsWith("."), `no leading dot: ${hostile}`);
   }
   assert(bundleMediaPath("a/b\\c.wav") === "media/a_b_c.wav", "separators flattened");
+  // Long names are cut on code points: an emoji at the cut must not leave a
+  // lone surrogate (which UTF-8 can't carry, so the entry wouldn't be found).
+  for (let pad = 25; pad < 35; pad++) {
+    const long = bundleMediaPath(`${"x".repeat(pad)}😀${"y".repeat(195)}.mp4`);
+    const utf8 = new TextDecoder().decode(new TextEncoder().encode(long));
+    assert(utf8 === long, `long name survives UTF-8 (pad ${pad})`);
+    assert(long.endsWith(".mp4") && Array.from(long.slice(6)).length <= 200, "keeps the end");
+  }
   assert(bundleMediaPath("...") === "media/media", "dots only");
 
   // Not JSON / not ours.
@@ -270,6 +280,26 @@ function identityTests() {
   assert(unknown.verdict === "match" && unknown.duration === null && unknown.content === null, "unknowns");
 }
 
+function messageTests() {
+  const t = (key: MessageKey, params?: Record<string, string | number>) => translate("en", key, params);
+  const codes = [
+    "not-a-bundle", "corrupt", "unsupported-zip", "invalid-manifest", "newer-version",
+    "unsupported-version", "too-large", "media-missing", "media-required", "media-unsupported",
+    "project-missing", "storage-full", "no-space", "cancelled", "failed",
+  ] as const satisfies readonly BundleErrorCode[];
+  const seen = new Set<string>();
+  for (const code of codes) {
+    const message = bundleErrorMessage(new BundleError(code, "x"), t);
+    assert(message && !message.startsWith("bundle.error"), `message for ${code}`);
+    seen.add(message);
+  }
+  assert(seen.size === codes.length, "each error code has its own message");
+  assert(bundleErrorMessage(new Error("boom"), t) === t("bundle.error.failed"), "unknown errors are generic");
+  assert(bundlePhaseLabel("preparing", t) === t("bundle.phasePreparing"), "preparing");
+  assert(bundlePhaseLabel("preparing", t, { saveDialog: true }) === t("bundle.phaseChoosing"), "choosing");
+  assert(bundlePhaseLabel("verifying", t) === t("bundle.phaseVerifying"), "verifying");
+}
+
 async function roundTripTests() {
   const g = globalThis as unknown as Record<string, unknown>;
   const idb = createFakeIndexedDb();
@@ -430,9 +460,15 @@ async function roundTripTests() {
   const smaller = await checkRelinkMedia(leanOpened, new File(["abc"], "Interview.mp4"), probe(null));
   assert(smaller.verdict === "mismatch" && !smaller.size, "relink size mismatch");
 
+  // Audio relinked into a video project ("Import anyway"): the file decides the kind.
+  const audioOnly = new File([mediaBytes], "Interview.m4a", { type: "audio/mp4" });
+  const asAudio = await importProjectBundle(leanOpened, { media: audioOnly });
+  assert((await getProject(asAudio.projectId))!.mediaKind === "audio", "relinked kind follows the file");
+
   const relinked = await importProjectBundle(leanOpened, { media: renamed });
   const relinkedRecord = (await getProject(relinked.projectId))!;
   assert(relinkedRecord.name === "Interview.mp4", "relinked project keeps its name");
+  assert(relinkedRecord.mediaKind === "video", "relinked video stays video");
   assert(relinkedRecord.media.size === mediaBytes.length, "relinked media stored");
   assert(JSON.stringify(relinkedRecord.words) === JSON.stringify(record.words), "relinked words");
 
@@ -568,6 +604,7 @@ async function roundTripTests() {
 async function main() {
   await manifestTests();
   identityTests();
+  messageTests();
   await roundTripTests();
   console.log("ALL PROJECT BUNDLE TESTS PASSED");
 }

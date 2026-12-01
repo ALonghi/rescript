@@ -2,8 +2,8 @@
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { CircleCheck, Download, FileBox, FolderOpen, Info, Loader2, TriangleAlert } from "lucide-react";
-import { useI18n } from "./I18nProvider";
-import { revealLabelKey } from "./ExportDialog";
+import { useI18n } from "../I18nProvider";
+import { revealLabelKey } from "../ExportDialog";
 import {
   BundleDialog,
   BundleNote,
@@ -11,10 +11,8 @@ import {
   BundleProgress,
   PRIMARY_BUTTON,
   SECONDARY_BUTTON,
-  bundleErrorMessage,
-  bundlePhaseLabel,
-  logBundleError,
 } from "./ProjectBundleParts";
+import { bundleErrorMessage, bundlePhaseLabel, logBundleError } from "@/lib/bundle/messages";
 import { localizeRuntimeMessage } from "@/lib/i18n";
 import {
   bundleExportAsksWhere,

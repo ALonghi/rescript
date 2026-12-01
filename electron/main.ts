@@ -217,7 +217,7 @@ function setActiveProject(win: BrowserWindow, project: ActiveProject | null): vo
   }
   win.setTitle(windowTitle(project ?? undefined));
   // File › Export Project… follows whether the focused window has a project.
-  refreshMenuIfChanged();
+  refreshProjectMenu();
 }
 
 /** Whether the focused window has a project open, for File › Export Project…. */
@@ -226,13 +226,13 @@ function focusedWindowHasProject(): boolean {
   return win !== undefined && activeProjects.has(win.webContents);
 }
 
-let menuExportEnabled = false;
-
-/** Rebuild the menu when the Export item's enabled state would change. */
-function refreshMenuIfChanged(): void {
-  const next = focusedWindowHasProject();
-  if (next === menuExportEnabled) return;
-  menuExportEnabled = next;
+/**
+ * Redraw the menu for the focused window's project. Always rebuilt rather than
+ * diffed against a cache: other rebuilds (recent projects, locale) also read
+ * the current state, so a cache could disagree with what's on screen. Cheap,
+ * and only runs on focus and project changes.
+ */
+function refreshProjectMenu(): void {
   buildAppMenu();
 }
 
@@ -444,6 +444,7 @@ function createWindow(cascadeFrom?: BrowserWindow): BrowserWindow {
   });
   contents.once("destroyed", () => {
     activeProjects.delete(contents);
+    refreshProjectMenu();
     pendingProjects.delete(contents);
     flushReadyRenderers.delete(contents);
   });
@@ -460,6 +461,7 @@ function createWindow(cascadeFrom?: BrowserWindow): BrowserWindow {
     readyRenderers.delete(contents);
     flushReadyRenderers.delete(contents);
     activeProjects.delete(contents);
+    refreshProjectMenu();
     if (!win.isDestroyed()) win.setTitle(APP_TITLE);
   });
 
@@ -633,7 +635,7 @@ if (!gotLock) {
       newWindow: () => openWindow(null),
       canExportProject: focusedWindowHasProject,
     });
-    app.on("browser-window-focus", refreshMenuIfChanged);
+    app.on("browser-window-focus", refreshProjectMenu);
     createWindow();
     // Installing quits the app itself (and on macOS closes the windows before
     // before-quit can hold anything), so the windows save first.
