@@ -30,7 +30,7 @@ else ifeq ($(OS),Linux)
   APP_PATH := dist/Rescript-linux.AppImage
 endif
 
-.PHONY: help node-check setup update dev desktop app install latest check clean
+.PHONY: help node-check setup update dev desktop app install latest check ci clean
 
 help: ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | \
@@ -93,6 +93,19 @@ check: ## Lint, typecheck and run the tests
 	bun run test:projects
 	bun run test:timeline
 	bun run test:ffmpeg
+
+# Keep in step with .github/workflows/ci.yml.
+ci: setup ## Run the same steps as CI (.github/workflows/ci.yml)
+	bun run lint
+	bunx next typegen
+	bunx tsc --noEmit
+	bun run typecheck:electron
+	bun run test:i18n
+	bun run test:timeline
+	bun run fetch:ffmpeg --host
+	bun run test:ffmpeg
+	bun run build
+	bun run build:electron
 
 clean: ## Remove build output (keeps node_modules)
 	rm -rf .next out electron-dist dist

@@ -77,6 +77,7 @@ make setup     # install dependencies (also copies ffmpeg/onnxruntime WASM into 
 make dev       # web app with hot reload at http://localhost:3000
 make desktop   # desktop app with hot reload
 make check     # lint, typecheck and tests
+make ci        # the same steps CI runs, from a clean install
 ```
 
 ### Run the latest desktop app locally

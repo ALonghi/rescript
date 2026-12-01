@@ -48,7 +48,7 @@ function assert(cond: unknown, msg: string): asserts cond {
 }
 
 // installFetchRetry: replays GETs that fail at the transport layer. Wrapped in
-// a function because the retries are awaited and tsx compiles these to CJS.
+// a function because the retries are awaited.
 async function retryChecks() {
   {
     let calls = 0;
