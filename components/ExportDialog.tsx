@@ -47,7 +47,7 @@ import { en } from "@/lib/i18n/messages/en";
 type ExportTab = "video" | "audio" | "transcript" | "timeline";
 
 /** "Show in Finder" / "Show in Explorer" / "Show in folder", by desktop OS. */
-function revealLabelKey():
+export function revealLabelKey():
   | "export.showInFinder"
   | "export.showInExplorer"
   | "export.showInFolder" {

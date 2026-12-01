@@ -129,19 +129,6 @@ export type HomeNotice = {
   name: string;
 };
 
-/**
- * A request for the project bundle UI, raised by something that isn't that UI
- * (the desktop File menu, a bundle dropped on the upload screen) for it to
- * pick up and clear. `seq` makes a repeat of the same request distinct.
- */
-export type BundleRequest =
-  /** Export a project as a .rescript bundle: a saved one, or (null) the one open in the editor. */
-  | { kind: "export"; projectId: string | null; seq: number }
-  /** Import this .rescript file as a new project. */
-  | { kind: "import"; file: File; seq: number };
-
-let bundleRequestSeq = 0;
-
 interface EditorState {
   // Media
   videoFile: File | null;
@@ -178,8 +165,6 @@ interface EditorState {
   saveError: SaveError | null;
   /** Shown on the projects home screen; see {@link HomeNotice}. */
   homeNotice: HomeNotice | null;
-  /** Pending request for the bundle export / import UI; see {@link BundleRequest}. */
-  bundleRequest: BundleRequest | null;
   /**
    * When true, Editor extracts audio for the waveform but skips ASR
    * (restored projects / imported transcripts already have words).
@@ -342,12 +327,6 @@ interface EditorState {
   setExportResult: (result: ExportResult | null) => void;
   setExportOpen: (open: boolean) => void;
   setHomeNotice: (notice: HomeNotice | null) => void;
-  /** Ask the bundle UI to export a project (null = the open one). */
-  requestBundleExport: (projectId: string | null) => void;
-  /** Ask the bundle UI to import a .rescript file. */
-  requestBundleImport: (file: File) => void;
-  /** The bundle UI took the request. */
-  clearBundleRequest: () => void;
   reset: () => void;
 }
 
@@ -467,7 +446,6 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   projectId: null,
   saveError: null,
   homeNotice: null,
-  bundleRequest: null,
   skipTranscription: false,
 
   status: "idle",
@@ -1147,15 +1125,6 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
   setExportOpen: (exportOpen) => set({ exportOpen }),
   setHomeNotice: (homeNotice) => set({ homeNotice }),
-  requestBundleExport: (projectId) =>
-    set(() => ({
-      bundleRequest: { kind: "export", projectId, seq: ++bundleRequestSeq },
-    })),
-  requestBundleImport: (file) =>
-    set(() => ({
-      bundleRequest: { kind: "import", file, seq: ++bundleRequestSeq },
-    })),
-  clearBundleRequest: () => set({ bundleRequest: null }),
 
   reset: () => {
     const { mediaUrl, videoFile, exportResult } = get();

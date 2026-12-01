@@ -6,6 +6,7 @@ import { deleteProjects, listProjects } from "@/lib/projects";
 import { goToProjects, openProjectHere } from "@/lib/projectNavigation";
 import { onProjectsChanged } from "@/lib/projectSync";
 import { pickProjectBundle } from "@/lib/projectBundle";
+import { useBundleRequests } from "@/lib/bundleRequests";
 import { useEditorStore } from "@/lib/store";
 import type { MenuCommand } from "@/types/rescript-desktop";
 import { useI18n } from "@/components/I18nProvider";
@@ -154,7 +155,7 @@ export function useDesktopMenu(openFilePicker: () => void, ready: boolean): void
     if (!isElectron) return;
     window.rescriptOpenFilePicker = openFilePicker;
     window.rescriptOpenBundlePicker = () =>
-      pickProjectBundle((file) => useEditorStore.getState().requestBundleImport(file));
+      pickProjectBundle((file) => useBundleRequests.getState().requestImport(file));
     return () => {
       delete window.rescriptOpenFilePicker;
       delete window.rescriptOpenBundlePicker;
@@ -179,7 +180,7 @@ export function useDesktopMenu(openFilePicker: () => void, ready: boolean): void
         // File › Export Project… (only enabled while a project is open here).
         case "export-project":
           if (useEditorStore.getState().videoFile) {
-            useEditorStore.getState().requestBundleExport(null);
+            useBundleRequests.getState().requestExport(null);
           }
           return;
       }
