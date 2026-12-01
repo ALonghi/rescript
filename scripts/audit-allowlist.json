@@ -29,7 +29,7 @@
     {
       "id": "GHSA-f88m-g3jw-g9cj",
       "package": "sharp",
-      "reason": "sharp@0.34 via @huggingface/transformers (its Node image loader; the app runs the browser build) and next@16.2.12 (the image optimizer, which the shipped static exports don't have: images.unoptimized). Both pin ^0.34.5. Next >=16.4.1 moves to sharp 0.35, see the next entries."
+      "reason": "sharp@0.34 only via @huggingface/transformers (pins ^0.34.5), for its Node image loader. The app runs transformers' browser build and never decodes images with it. (Next uses sharp 0.35.)"
     },
     {
       "id": "GHSA-rgj7-g3m4-5g8c",
@@ -70,51 +70,6 @@
       "id": "GHSA-x8mw-p69m-v3mx",
       "package": "@fastify/busboy",
       "reason": "Only via undici@5 from the dev-only `ai` SDK (see the undici entries); multipart parsing of responses, which the release-notes call doesn't do."
-    },
-    {
-      "id": "GHSA-p293-qw3h-jr36",
-      "package": "next",
-      "reason": "Windows-hosted server RCE. Shipped builds are static exports (output: \"export\", images.unoptimized) served as files by Vercel and the desktop app:// protocol, so there's no Next server, image optimizer or Server Actions to attack, and the code uses no next/og or \"use cache\". Only `next dev` on a developer machine runs the vulnerable server. Fixed in next >=16.4.1, which fails to build here (Turbopack can't resolve @ffmpeg/ffmpeg's dynamic worker URL); upgrade once that's patched."
-    },
-    {
-      "id": "GHSA-2xp9-vwfh-vxw4",
-      "package": "next",
-      "reason": "Image Optimization API RCE (AVIF). As GHSA-p293-qw3h-jr36: no Next server in shipped builds."
-    },
-    {
-      "id": "GHSA-vcvr-r3jv-pc5j",
-      "package": "next",
-      "reason": "next/og ImageResponse RCE. As GHSA-p293-qw3h-jr36: no Next server in shipped builds."
-    },
-    {
-      "id": "GHSA-2464-fhr4-w9xw",
-      "package": "next",
-      "reason": "Image Optimization API RCE (SVG). As GHSA-p293-qw3h-jr36: no Next server in shipped builds."
-    },
-    {
-      "id": "GHSA-673q-mjm6-r5xr",
-      "package": "next",
-      "reason": "`use cache` RCE. As GHSA-p293-qw3h-jr36: no Next server in shipped builds."
-    },
-    {
-      "id": "GHSA-cjq9-62q9-8jv4",
-      "package": "next",
-      "reason": "Image Optimization SSRF. As GHSA-p293-qw3h-jr36: no Next server in shipped builds."
-    },
-    {
-      "id": "GHSA-p3m5-59mp-jv5r",
-      "package": "next",
-      "reason": "Server Actions DoS. As GHSA-p293-qw3h-jr36: no Next server in shipped builds."
-    },
-    {
-      "id": "GHSA-6g55-p6wh-862q",
-      "package": "postcss",
-      "reason": "postcss@8.4.31 is pinned by next@16.2.12. It only processes our own CSS at build time; the attack needs an attacker-controlled sourceMappingURL in the CSS it compiles. Goes away with the Next upgrade."
-    },
-    {
-      "id": "GHSA-r28c-9q8g-f849",
-      "package": "postcss",
-      "reason": "postcss@8.4.31 is pinned by next@16.2.12. It only processes our own CSS at build time; the attack needs an attacker-controlled sourceMappingURL in the CSS it compiles. Goes away with the Next upgrade."
     }
   ]
 }
