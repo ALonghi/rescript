@@ -74,12 +74,12 @@ You need [Bun](https://bun.sh), Node.js 26 (`nvm use` picks it up from
 make setup     # install dependencies (also copies ffmpeg/onnxruntime WASM into public/vendor)
 make dev       # web app with hot reload at http://localhost:3000
 make desktop   # desktop app with hot reload
-make check     # lint, typecheck and tests
+make check     # file length, lint, typecheck and tests
 make ci        # every check from a clean install, incl. native ffmpeg tests and builds
 ```
 
 `bun install` also points git at the hooks in `.githooks/`: every commit runs
-`bun run check` (lint, typecheck, tests) and every push runs
+`bun run check` (file length, lint, typecheck, tests) and every push runs
 `bun run check:build` (web and Electron builds). These replace a CI workflow,
 so nothing checks pull requests on GitHub; skip a hook once with `--no-verify`.
 
@@ -99,6 +99,14 @@ Desktop builds run on macOS (Apple Silicon) and Linux.
 Everything runs on your machine rather than in Docker: the desktop app is a GUI
 that a container can't show on macOS, and the web app relies on your
 browser's WebGPU either way.
+
+No source file may be longer than 750 lines: `bun run check` fails on one
+that is. Split a file that outgrows the limit by responsibility. A few older
+files are grandfathered and may only shrink. [CLAUDE.md](./CLAUDE.md) has the
+rule, the reasoning and how to split (it's written for people and AI agents
+alike; [AGENTS.md](./AGENTS.md) points to it), and
+[docs/file-length-split-plan.md](./docs/file-length-split-plan.md) proposes
+how to break up the grandfathered files.
 
 For desktop packaging, signing, and cutting releases, see
 [RELEASING.md](./RELEASING.md).

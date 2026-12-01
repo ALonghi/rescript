@@ -29,10 +29,16 @@ function ffmpegAvailable(): boolean {
   return probe.status === 0;
 }
 
-const workerSrc = fs.readFileSync(
-  path.join(process.cwd(), "workers/transcription.worker.ts"),
-  "utf8"
-);
+// The worker entry plus its stage modules, read as one source.
+const workerDir = path.join(process.cwd(), "workers");
+const workerSrc = [
+  path.join(workerDir, "transcription.worker.ts"),
+  ...fs
+    .readdirSync(path.join(workerDir, "transcription"))
+    .map((f) => path.join(workerDir, "transcription", f)),
+]
+  .map((f) => fs.readFileSync(f, "utf8"))
+  .join("\n");
 
 // No decoder-prefix conditioning. Both mechanisms tried — Whisper's
 // <|startofprev|> filler prompt and CrisperWhisper's [verbatim_N] mode tags —

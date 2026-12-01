@@ -27,6 +27,7 @@
  * permutation-matching stitch. Everything here is pure and takes plain segment
  * lists, so it is tested without loading a model.
  */
+import type { Word } from "./types";
 
 /** One contiguous run of a single pyannote powerset class. */
 export interface DiarizationSegment {
@@ -259,4 +260,51 @@ function mergeAdjacent(segments: DiarizationSegment[]): DiarizationSegment[] {
     }
   }
   return out;
+}
+
+/**
+ * Assign a speaker to each word from the diarization segments. The one
+ * function here that mutates its input: it sets `speaker` on each word.
+ */
+export function assignSpeakers(words: Word[], segments: DiarizationSegment[]) {
+  // Segment id 0 is "no speaker" (silence/noise); ignore it.
+  const speech = segments.filter((s) => s.id !== 0);
+  if (speech.length === 0) {
+    for (const w of words) w.speaker = 0;
+    return;
+  }
+  // Both lists run in time order, so a single cursor walks them together.
+  // Rescanning every segment per word is O(words x segments) — fine on a clip,
+  // but an hour of speech is thousands of each and this used to be unreachable
+  // only because diarizing a file that long failed outright.
+  const byStart = [...speech].sort((a, b) => a.start - b.start);
+  let cursor = 0;
+
+  const idMap = new Map<number, number>(); // pyannote id -> sequential index
+  for (const w of words) {
+    const mid = (w.start + w.end) / 2;
+    // Advance past segments that end before this word and can no longer be the
+    // containing one. Words are in time order, so this never rewinds.
+    while (cursor + 1 < byStart.length && byStart[cursor].end <= mid) cursor++;
+
+    let seg: DiarizationSegment | undefined;
+    let best = Infinity;
+    // The containing segment, or failing that the nearest, is at the cursor or
+    // immediately beside it — a constant-size neighbourhood, not a full scan.
+    for (let i = Math.max(0, cursor - 1); i < byStart.length && i <= cursor + 1; i++) {
+      const s = byStart[i];
+      if (mid >= s.start && mid < s.end) {
+        seg = s;
+        break;
+      }
+      const d = mid < s.start ? s.start - mid : mid - s.end;
+      if (d < best) {
+        best = d;
+        seg = s;
+      }
+    }
+    const raw = seg ? seg.id : -1;
+    if (raw >= 0 && !idMap.has(raw)) idMap.set(raw, idMap.size);
+    w.speaker = raw >= 0 ? (idMap.get(raw) as number) : 0;
+  }
 }

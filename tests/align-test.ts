@@ -1,17 +1,9 @@
-import {
-  ALIGN_LEAD_S,
-  alignWordsToSpeech,
-  applyAlignLead,
-  buildSpeechAnchors,
-  correctionAt,
-  estimateLagFromEnvelope,
-  estimateSpeechLag,
-  speechEnvelope,
-  snapWordsToSpeech,
-  speechEdgesFromFrames,
-  refineOnsets,
-  repairCollapsedWords,
-} from "../lib/align";
+import { ALIGN_LEAD_S, alignWordsToSpeech, applyAlignLead } from "../lib/align";
+import { buildSpeechAnchors, correctionAt, refineOnsets } from "../lib/align/anchors";
+import { speechEdgesFromFrames } from "../lib/align/edges";
+import { speechEnvelope } from "../lib/align/envelope";
+import { estimateLagFromEnvelope, estimateSpeechLag } from "../lib/align/lag";
+import { repairCollapsedWords, snapWordsToSpeech } from "../lib/align/words";
 import { VAD_FRAME_SIZE, VAD_SAMPLE_RATE } from "../lib/vad";
 import type { Word } from "../lib/types";
 
