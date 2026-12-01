@@ -43,7 +43,7 @@ node-check:
 setup: node-check ## Install dependencies (clean, from the lockfile)
 	npm ci
 
-update: ## Pull the latest main and reinstall dependencies
+update: ## Pull the current branch and reinstall dependencies
 	git pull --ff-only
 	$(MAKE) setup
 

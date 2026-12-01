@@ -81,7 +81,7 @@ make check     # lint, typecheck and tests
 ### Run the latest desktop app locally
 
 ```bash
-make latest    # pull main, rebuild, and install the app
+make latest    # pull the current branch (main for the latest), rebuild, and install the app
 ```
 
 That builds the app for your machine only (`make app`, into `dist/`) and
