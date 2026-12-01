@@ -5,7 +5,7 @@
  * No runtime import of "electron" here, so tests/electron-security-test.ts can
  * exercise it under plain Bun.
  */
-import type { IpcMain, IpcMainEvent, IpcMainInvokeEvent } from "electron";
+import type { IpcMain, IpcMainEvent, IpcMainInvokeEvent, WebContents } from "electron";
 
 /** Only web links go to the OS browser. Anything else (file:, smb:, custom
  *  app handlers, javascript:) could launch a local program or open a file. */
@@ -42,6 +42,41 @@ export function isAppUrl(url: string, { devServerUrl }: AppOrigins): boolean {
     }
   }
   return false;
+}
+
+/** The parts of a window's WebContents that decide where it can go. */
+export type NavigableContents = {
+  setWindowOpenHandler: WebContents["setWindowOpenHandler"];
+  on(
+    event: "will-navigate",
+    listener: (event: { preventDefault(): void }, url: string) => void
+  ): unknown;
+};
+
+/**
+ * Keep a window on the app's own pages. Every `window.open` is denied: the page
+ * never opens windows itself (new windows go through the "window:open" IPC),
+ * and a child window would inherit the preload. Navigating anywhere else is
+ * cancelled. Either way, an http(s) link goes to `openExternal` (the OS
+ * browser); file:, custom schemes and the like go nowhere.
+ */
+export function confineToApp(
+  contents: NavigableContents,
+  origins: AppOrigins,
+  openExternal: (url: string) => void
+): void {
+  const leave = (url: string) => {
+    if (isSafeExternalUrl(url)) openExternal(url);
+  };
+  contents.setWindowOpenHandler(({ url }) => {
+    if (!isAppUrl(url, origins)) leave(url);
+    return { action: "deny" };
+  });
+  contents.on("will-navigate", (event, url) => {
+    if (isAppUrl(url, origins)) return;
+    event.preventDefault();
+    leave(url);
+  });
 }
 
 type SenderEvent = Pick<IpcMainEvent | IpcMainInvokeEvent, "senderFrame">;

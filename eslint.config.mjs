@@ -40,7 +40,7 @@ const electronRestrictedSyntax = [
   {
     selector: "CallExpression[callee.object.name='shell'][callee.property.name='openExternal']",
     message:
-      "Call openExternal() in electron/main.ts, which only lets http(s) URLs through (isSafeExternalUrl).",
+      "Open links through confineToApp() in electron/security.ts, which only lets http(s) URLs through.",
   },
   {
     selector: "CallExpression[callee.property.name='executeJavaScript'][arguments.0.type!='Literal']",

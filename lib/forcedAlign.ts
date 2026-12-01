@@ -5,7 +5,7 @@
  * which is a by-product of decoding rather than a measurement: it runs late, the
  * error drifts across a clip, it puts fricative-initial words on their vowel, and
  * it sometimes collapses a word to a few milliseconds and hands its time to a
- * neighbour. `lib/align.ts` corrects each of those after the fact.
+ * neighbour. `lib/align/` corrects each of those after the fact.
  *
  * This module removes the need for that. Given the transcript text and a CTC
  * acoustic model's per-frame character probabilities, Viterbi finds the single

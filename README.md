@@ -74,7 +74,7 @@ You need [Bun](https://bun.sh), Node.js 26 (`nvm use` picks it up from
 make setup     # install dependencies (also copies ffmpeg/onnxruntime WASM into public/vendor)
 make dev       # web app with hot reload at http://localhost:3000
 make desktop   # desktop app with hot reload
-make check     # lint, typecheck and tests
+make check     # file length, lint, typecheck and tests
 make security  # secret scan of every tracked file, supply-chain pins, dependency audit
 make ci        # every check from a clean install, incl. native ffmpeg tests and builds
 ```
@@ -87,7 +87,7 @@ workflow, so nothing checks pull requests on GitHub: the hooks are the gate.
 | Hook | Runs | Takes* |
 | --- | --- | --- |
 | pre-commit | `bun run check:staged`: the staged files for secrets, key and `.env` files, and large or binary files; the supply-chain pins | < 0.5s |
-| | `bun run check`: lint (with the security rules), typecheck, tests | ~12s |
+| | `bun run check`: file length, lint (with the security rules), typecheck, tests | ~12s |
 | pre-push | secrets, key files and large/binary files in every commit being pushed | < 0.5s |
 | | `bun run check:audit`: `bun audit`, failing on high or critical advisories | < 0.5s (offline: gives up in ~3s, or 15s if the network drops packets) |
 | | `bun run check:build`: web and Electron builds | ~10s |
@@ -140,6 +140,14 @@ Desktop builds run on macOS (Apple Silicon) and Linux.
 Everything runs on your machine rather than in Docker: the desktop app is a GUI
 that a container can't show on macOS, and the web app relies on your
 browser's WebGPU either way.
+
+No source file may be longer than 750 lines: `bun run check` fails on one
+that is. Split a file that outgrows the limit by responsibility. A few older
+files are grandfathered and may only shrink. [CLAUDE.md](./CLAUDE.md) has the
+rule, the reasoning and how to split (it's written for people and AI agents
+alike; [AGENTS.md](./AGENTS.md) points to it), and
+[docs/file-length-split-plan.md](./docs/file-length-split-plan.md) proposes
+how to break up the grandfathered files.
 
 For desktop packaging, signing, and cutting releases, see
 [RELEASING.md](./RELEASING.md).

@@ -6,6 +6,7 @@
  */
 import { EventEmitter } from "node:events";
 import {
+  confineToApp,
   installIpcSenderCheck,
   isAppUrl,
   isSafeExternalUrl,
@@ -102,6 +103,35 @@ const frame = (url: string) => ({ senderFrame: { url } }) as never;
   }
   assert(threw, "untrusted invoke rejects");
   console.log("ipc guard: ok");
+}
+
+{
+  // A stand-in WebContents recording what the shell hands the OS browser.
+  let openHandler: (d: { url: string }) => { action: string } = () => ({ action: "?" });
+  let navigate: (e: { preventDefault(): void }, url: string) => void = () => {};
+  const contents = {
+    setWindowOpenHandler: (h: typeof openHandler) => void (openHandler = h),
+    on: (_event: string, l: typeof navigate) => void (navigate = l),
+  };
+  const opened: string[] = [];
+  confineToApp(contents as never, packaged, (url) => opened.push(url));
+
+  for (const url of ["app://localhost/x", "https://github.com/", "file:///etc/passwd"]) {
+    assert(openHandler({ url }).action === "deny", `window.open denied: ${url}`);
+  }
+  const prevented = (url: string) => {
+    let stopped = false;
+    navigate({ preventDefault: () => void (stopped = true) }, url);
+    return stopped;
+  };
+  assert(!prevented("app://localhost/editor"), "app navigation allowed");
+  assert(prevented("https://example.com/"), "web navigation cancelled");
+  assert(prevented("file:///tmp/x.html"), "file navigation cancelled");
+  assert(
+    opened.join() === "https://github.com/,https://example.com/",
+    `only web links reach the browser: ${opened.join()}`
+  );
+  console.log("confine to app: ok");
 }
 
 console.log("ALL ELECTRON SECURITY TESTS PASSED");

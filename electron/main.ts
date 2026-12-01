@@ -30,19 +30,13 @@ import {
   setDesktopLocale,
 } from "./locale";
 import { createFlushRequests, createQuitFlush } from "./quitFlush";
-import { installIpcSenderCheck, isAppUrl, isSafeExternalUrl } from "./security";
+import { confineToApp, installIpcSenderCheck } from "./security";
 
 const isDev = !app.isPackaged;
 const DEV_SERVER_URL = process.env.ELECTRON_START_URL ?? "http://localhost:3000";
 const isMac = process.platform === "darwin";
 /** The pages allowed to navigate the window and to talk to the main process. */
 const APP_ORIGINS = { devServerUrl: isDev ? DEV_SERVER_URL : null };
-
-/** Open a web link in the OS browser; anything but http(s) is dropped. */
-function openExternal(url: string): void {
-  // eslint-disable-next-line no-restricted-syntax -- the one sanctioned call, behind the check
-  if (isSafeExternalUrl(url)) void shell.openExternal(url);
-}
 
 type WindowMode = "compact" | "expanded";
 
@@ -585,18 +579,9 @@ function createWindow(cascadeFrom?: BrowserWindow): BrowserWindow {
   win.on("enter-full-screen", emitFullScreen);
   win.on("leave-full-screen", emitFullScreen);
 
-  // Open external http(s) links in the OS browser. The page never opens
-  // windows of its own (new windows go through "window:open"), and a child
-  // window would inherit the preload, so every window.open is denied.
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (!isAppUrl(url, APP_ORIGINS)) openExternal(url);
-    return { action: "deny" };
-  });
-  win.webContents.on("will-navigate", (event, url) => {
-    if (isAppUrl(url, APP_ORIGINS)) return;
-    event.preventDefault();
-    openExternal(url);
-  });
+  // No window.open, no navigating off the app; web links go to the OS browser.
+  // eslint-disable-next-line no-restricted-syntax -- confineToApp only passes http(s) URLs
+  confineToApp(win.webContents, APP_ORIGINS, (url) => void shell.openExternal(url));
 
   if (isDev) {
     void win.loadURL(DEV_SERVER_URL);

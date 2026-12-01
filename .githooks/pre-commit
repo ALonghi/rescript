@@ -7,10 +7,10 @@
 #    (scripts/check-files.mjs), and the supply-chain pins
 #    (scripts/check-supply-chain.mjs). First, so a leaked key stops the
 #    commit before the slower checks run.
-# 2. check — lint (incl. the security rules in eslint.config.mjs), typecheck
-#    and tests. These used to run in GitHub Actions. They check the working
-#    tree, not just the staged files: tsc needs the whole project, so
-#    unstaged edits count too.
+# 2. check — file lengths, lint (incl. the security rules in
+#    eslint.config.mjs), typecheck and tests. These used to run in GitHub
+#    Actions. They check the working tree, not just the staged files: tsc
+#    needs the whole project, so unstaged edits count too.
 set -e
 bun run --silent check:staged
 exec bun run check
