@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import type { NextConfig } from "next";
 
-// Crash reports carry the app version, so the client needs it at build time. Read from package.json rather than duplicated in a constant that
+// Crash reports carry the app version, so the client needs it at build time.
+// Read from package.json rather than duplicated in a constant that
 // `npm version` would silently leave stale.
 const { version } = JSON.parse(
   readFileSync(new URL("./package.json", import.meta.url), "utf8")
