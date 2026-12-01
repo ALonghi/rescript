@@ -2,11 +2,8 @@ export const isElectron =
   typeof navigator !== "undefined" && /electron/i.test(navigator.userAgent);
 
 /**
- * Desktop platforms the app ships builds for. Ported from the marketing site
- * (getrescript.com `src/lib/platform.ts`) so the two agree on what `/download`
- * expects in its `platform` query param. "mobile" is local to this app: the
- * site never needs it, but the in-app banner must not pitch a desktop build to
- * a phone.
+ * Desktop platforms the app ships builds for. "mobile" never gets a build, but
+ * is detected so the in-app banner doesn't pitch a desktop build to a phone.
  */
 export type Platform =
   | "mac-arm"
@@ -36,19 +33,42 @@ export function detectPlatform(): Platform {
   if (ua.includes("win") || platform.includes("win")) return "windows";
   if (ua.includes("linux") || platform.includes("linux")) return "linux";
   if (ua.includes("mac") || platform.includes("mac")) {
-    // Apple Silicon is the common default for recent Macs; the download page
-    // offers Intel as the alternate.
+    // The UA can't tell Apple Silicon from Intel, and only Apple Silicon is
+    // supported for now (see INSTALLER below).
     return "mac-arm";
   }
   return "unknown";
 }
 
-export const DOWNLOAD_PAGE_URL = "https://www.getrescript.com/#download";
+const RELEASES_URL = "https://github.com/ALonghi/rescript/releases";
 
-/** The site's `/download` route reads this param (see its parsePlatformParam). */
+export const DOWNLOAD_PAGE_URL = `${RELEASES_URL}/latest`;
+
+/**
+ * Installer published for each platform. The names come from the
+ * `artifactName` patterns in package.json `build` and stay the same across
+ * versions, so `/latest/download/<name>` always serves the newest release.
+ */
+const INSTALLER: Partial<Record<Platform, string>> = {
+  "mac-arm": "Rescript-mac-arm64.dmg",
+  linux: "Rescript-linux.AppImage",
+  // Not supported for now: these builds are not kept up to date, so the app
+  // doesn't offer them. Restore the entries (and remove "windows" from
+  // NO_DESKTOP_BUILD) once they are.
+  // "mac-intel": "Rescript-mac-x64.dmg",
+  // windows: "Rescript-Setup.exe",
+};
+
+/** Platforms the in-app banner shouldn't pitch a desktop build to. */
+const NO_DESKTOP_BUILD: readonly Platform[] = ["mobile", "windows"];
+
+export function offersDesktopBuild(platform: Platform): boolean {
+  return !NO_DESKTOP_BUILD.includes(platform);
+}
+
 export function downloadUrlFor(platform: Platform): string {
-  if (platform === "mobile" || platform === "unknown") return DOWNLOAD_PAGE_URL;
-  return `https://www.getrescript.com/download?platform=${platform}`;
+  const file = INSTALLER[platform];
+  return file ? `${RELEASES_URL}/latest/download/${file}` : DOWNLOAD_PAGE_URL;
 }
 
 export const PLATFORM_LABEL: Record<Platform, string> = {

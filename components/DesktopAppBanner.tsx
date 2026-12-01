@@ -5,6 +5,7 @@ import { X } from "lucide-react";
 import {
   downloadUrlFor,
   isElectron,
+  offersDesktopBuild,
   PLATFORM_LABEL,
   type Platform,
 } from "@/lib/platform";
@@ -84,8 +85,8 @@ function PlatformIcon({ platform }: { platform: Platform }) {
 /**
  * Web-only nudge toward the desktop build, which runs transcription and
  * exports natively instead of through WebAssembly. Hidden inside the Electron
- * shell, on phones and tablets (there is no mobile build to pitch), and once
- * the user dismisses it.
+ * shell, on platforms without a supported build (phones and tablets, and
+ * Windows for now — see offersDesktopBuild), and once the user dismisses it.
  */
 export default function DesktopAppBanner() {
   const { t } = useI18n();
@@ -94,7 +95,7 @@ export default function DesktopAppBanner() {
     () => isElectron || readDismissed(),
   );
 
-  if (isElectron || dismissed || platform === "mobile") return null;
+  if (isElectron || dismissed || !offersDesktopBuild(platform)) return null;
 
   const label = PLATFORM_LABEL[platform];
 

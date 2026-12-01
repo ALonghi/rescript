@@ -20,11 +20,18 @@ the media. Export the final cut — without your file ever leaving your device.
 
 <div align="center">
 
-<a href="https://www.getrescript.com/download?platform=mac-arm"><img src="assets/download/download-macos-arm64.svg" alt="Download for macOS — Apple Silicon" height="48"></a> &nbsp; <a href="https://www.getrescript.com/download?platform=mac-intel"><img src="assets/download/download-macos-x64.svg" alt="Download for macOS — Intel" height="48"></a> &nbsp; <a href="https://www.getrescript.com/download?platform=windows"><img src="assets/download/download-windows.svg" alt="Download for Windows" height="48"></a> &nbsp; <a href="https://www.getrescript.com/download?platform=linux"><img src="assets/download/download-linux-appimage.svg" alt="Download the AppImage for Linux" height="48"></a> &nbsp; <a href="https://www.getrescript.com/download?platform=linux-deb"><img src="assets/download/download-debian-deb.svg" alt="Download the .deb for Linux" height="48"></a>
+<a href="https://github.com/ALonghi/rescript/releases/latest/download/Rescript-mac-arm64.dmg"><img src="assets/download/download-macos-arm64.svg" alt="Download for macOS — Apple Silicon" height="48"></a> &nbsp; <a href="https://github.com/ALonghi/rescript/releases/latest/download/Rescript-linux.AppImage"><img src="assets/download/download-linux-appimage.svg" alt="Download the AppImage for Linux" height="48"></a> &nbsp; <a href="https://github.com/ALonghi/rescript/releases/latest/download/Rescript-linux.deb"><img src="assets/download/download-debian-deb.svg" alt="Download the .deb for Linux" height="48"></a>
+
+<!--
+  Intel Mac and Windows are not supported for now: those builds are not kept
+  up to date. Restore these buttons once they are.
+  <a href="https://github.com/ALonghi/rescript/releases/latest/download/Rescript-mac-x64.dmg"><img src="assets/download/download-macos-x64.svg" alt="Download for macOS — Intel" height="48"></a>
+  <a href="https://github.com/ALonghi/rescript/releases/latest/download/Rescript-Setup.exe"><img src="assets/download/download-windows.svg" alt="Download for Windows" height="48"></a>
+-->
 
 </div>
 
-See the [Releases](https://github.com/wassgha/rescript/releases) page. Desktop
+See the [Releases](https://github.com/ALonghi/rescript/releases) page. Desktop
 builds auto-update from GitHub Releases. Prefer the browser? Use the
 [web app](https://getrescript.com/) — same editor, no install.
 
@@ -46,7 +53,7 @@ builds auto-update from GitHub Releases. Prefer the browser? Use the
 - 📦 **In-browser / desktop export** — frame-accurate re-encode with ffmpeg.wasm
 - 🎞️ **NLE / DAW timeline export** — DaVinci Resolve / Premiere XML, Final Cut FCPXML, Pro Tools/Logic AAF, Reaper `.rpp`, Samplitude `.edl`, Blender `.blend` (Video Editing project linked to the original file; save it next to the source)
 - 🎧 **Audio files** — edit podcasts, voice notes, and interviews the same way as video
-- 🖥️ **Desktop app** — macOS, Windows, and Linux via Electron (signed + notarized on Mac)
+- 🖥️ **Desktop app** — macOS (Apple Silicon) and Linux via Electron (signed + notarized on Mac)
 
 ## Stack
 
@@ -120,10 +127,10 @@ those versions only.
 ---
 
 [![License: PolyForm Noncommercial](https://img.shields.io/badge/license-PolyForm%20Noncommercial-111?style=flat-square)](LICENSE)
-[![Platforms](https://img.shields.io/badge/platforms-Web%20·%20macOS%20·%20Windows%20·%20Linux-111?style=flat-square)](#download)
+[![Platforms](https://img.shields.io/badge/platforms-Web%20·%20macOS%20·%20Linux-111?style=flat-square)](#download)
 [![Electron](https://img.shields.io/badge/Electron-42-111?style=flat-square&logo=electron&logoColor=9FEAF9)](https://www.electronjs.org/)
 [![Stars](https://img.shields.io/github/stars/wassgha/rescript?style=flat-square&color=111)](https://github.com/wassgha/rescript/stargazers)
-[![Latest release](https://img.shields.io/github/v/release/wassgha/rescript?label=latest%20release&sort=semver&style=flat-square&color=111)](https://github.com/wassgha/rescript/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/ALonghi/rescript?label=latest%20release&sort=semver&style=flat-square&color=111)](https://github.com/ALonghi/rescript/releases/latest)
 
 Built by [@wassgha](https://x.com/wassgha) — follow along on X for updates, or
 come say hi in the [Discord](https://discord.com/invite/qJAhYFydat).
