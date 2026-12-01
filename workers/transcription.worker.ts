@@ -698,7 +698,7 @@ function segmentsOrFull(
 /**
  * Speech segments to transcribe, plus the raw per-frame flags they came from.
  * The flags are kept because word timestamps are realigned against them once
- * decoding finishes (see lib/align.ts); `frames` is empty when detection failed
+ * decoding finishes (see lib/align/); `frames` is empty when detection failed
  * and the whole file is decoded as one segment, which makes that step a no-op.
  */
 async function detectSpeechSegments(
