@@ -324,6 +324,10 @@ export default function ProjectBundleImport({
         <div className="flex flex-col gap-3">
           <ProjectSummary manifest={bundle.manifest} locale={locale} t={t} />
 
+          {bundle.notices.length > 0 && (
+            <BundleNote icon={Info}>{t("bundle.settingsReset")}</BundleNote>
+          )}
+
           {bundle.media ? (
             <div className="flex items-center gap-2.5 rounded-lg bg-zinc-50 px-3 py-2.5 text-[13px] text-zinc-700 dark:bg-zinc-800/60 dark:text-zinc-200">
               <PackageCheck size={15} aria-hidden className="shrink-0 text-zinc-400 dark:text-zinc-500" />

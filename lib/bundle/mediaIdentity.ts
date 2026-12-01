@@ -11,8 +11,15 @@
 /** Bytes hashed from each end of the file. */
 const SAMPLE_BYTES = 1024 * 1024;
 
-/** Durations within this many seconds count as equal (containers report them slightly differently). */
-export const DURATION_TOLERANCE_S = 0.5;
+/**
+ * How far apart two durations may be and still count as equal: the larger of
+ * half a second and 0.5% of the length. Browsers read duration from container
+ * metadata, and estimate it for some formats (VBR MP3 without a seek table),
+ * so the same file can report slightly different lengths, more so when long.
+ */
+export function durationTolerance(seconds: number): number {
+  return Math.max(0.5, Math.abs(seconds) * 0.005);
+}
 
 /**
  * `sha256:<hex>` of (first MiB ‖ last MiB ‖ size as decimal ASCII). Reads at
@@ -114,10 +121,13 @@ export function compareMediaIdentity(
   const duration =
     actual.duration === null
       ? null
-      : Math.abs(actual.duration - expected.duration) <= DURATION_TOLERANCE_S;
+      : Math.abs(actual.duration - expected.duration) <= durationTolerance(expected.duration);
   const content =
     expected.sampleHash && actual.sampleHash ? expected.sampleHash === actual.sampleHash : null;
-  const mismatch = !size || duration === false || content === false;
+  // Same size and the same bytes at both ends is far stronger evidence than a
+  // length the browser may have estimated: a matching hash outvotes duration.
+  const durationCounts = content !== true;
+  const mismatch = !size || content === false || (durationCounts && duration === false);
   return {
     verdict: mismatch ? "mismatch" : name ? "match" : "renamed",
     name,

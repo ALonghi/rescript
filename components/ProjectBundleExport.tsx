@@ -17,11 +17,15 @@ import {
 } from "./ProjectBundleParts";
 import { localizeRuntimeMessage } from "@/lib/i18n";
 import {
+  bundleExportAsksWhere,
+  bundleFileName,
+  chooseBundleDestination,
   exportOpenProjectBundle,
   exportProjectBundle,
   getProjectBundleSizes,
   revealProjectBundle,
   type BundlePhase,
+  type BundleTarget,
   type BundleSizes,
   type ExportBundleOptions,
   type ExportBundleResult,
@@ -149,8 +153,9 @@ export default function ProjectBundleExport({
       : openProjectId === null
         ? t("bundle.exportUnsaved")
         : null;
-  // The desktop app asks where to save (a native dialog) before writing.
-  const saveDialog = typeof window !== "undefined" && Boolean(window.rescriptDesktop?.bundle);
+  // The desktop app and Chromium ask where to save (a Save dialog) before
+  // writing; other browsers download.
+  const [saveDialog] = useState(bundleExportAsksWhere);
   const running = step.kind === "running";
 
   const run = async () => {
@@ -160,15 +165,26 @@ export default function ProjectBundleExport({
     onBusyChange(true);
     saveIncludeMedia(includeMedia);
     setStep({ kind: "running", phase: "preparing", ratio: null });
-    const options: ExportBundleOptions = {
-      includeMedia,
-      signal: controller.signal,
-      dialogTitle: t("bundle.exportTitle"),
-      onProgress: ({ phase, ratio }) => {
-        if (!controller.signal.aborted) setStep({ kind: "running", phase, ratio });
-      },
-    };
+    let target: BundleTarget | null = null;
     try {
+      // Where to save comes first, while this click still counts as a user
+      // gesture: the browser's Save dialog won't open without one.
+      target = await chooseBundleDestination(bundleFileName(name), {
+        title: t("bundle.exportTitle"),
+        fileType: t("bundle.fileType"),
+      });
+      if (!target) {
+        setStep({ kind: "choose", error: null });
+        return;
+      }
+      const options: ExportBundleOptions = {
+        includeMedia,
+        signal: controller.signal,
+        target,
+        onProgress: ({ phase, ratio }) => {
+          if (!controller.signal.aborted) setStep({ kind: "running", phase, ratio });
+        },
+      };
       let result: ExportBundleResult;
       if (projectId !== null) {
         result = await exportProjectBundle(projectId, options);
@@ -197,6 +213,8 @@ export default function ProjectBundleExport({
       logBundleError("Project export failed.", err);
       setStep({ kind: "choose", error: err });
     } finally {
+      // Drops the chosen file if nothing was saved to it (a no-op after a save).
+      await target?.abort();
       abortRef.current = null;
       onBusyChange(false);
     }

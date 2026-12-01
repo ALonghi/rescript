@@ -281,7 +281,18 @@ function parseThumbnail(value: unknown): string | undefined {
   return thumb;
 }
 
-function parseProject(value: unknown): BundleProject {
+/**
+ * Something the import should mention: a value valid in a newer Rescript that
+ * this one doesn't know, replaced by the default (the project still opens).
+ */
+export interface ManifestNotice {
+  kind: "setting-reset";
+  setting: "source" | "transcriptLanguage";
+  /** The value in the file (for logs; not shown verbatim). */
+  value: string;
+}
+
+function parseProject(value: unknown, notices: ManifestNotice[]): BundleProject {
   const p = obj(value, "project");
   const name = cleanName(str(p.name, "project.name", L.name));
   if (!name) fail("project.name", "empty");
@@ -299,11 +310,16 @@ function parseProject(value: unknown): BundleProject {
     mediaKind: p.mediaKind,
     duration: num(p.duration, "project.duration", 0, L.seconds),
     // Settings a newer Rescript may have more values for (a new speech model,
-    // a new language) fall back to the defaults instead of refusing the file.
-    source: isTranscriptSource(p.source) ? p.source : "base",
-    transcriptLanguage: isTranscriptLanguage(p.transcriptLanguage)
-      ? p.transcriptLanguage
-      : DEFAULT_TRANSCRIPT_LANGUAGE,
+    // a new language) fall back to the defaults instead of refusing the file,
+    // and say so (see ManifestNotice).
+    source: setting(p.source, isTranscriptSource, "base", "source", notices),
+    transcriptLanguage: setting(
+      p.transcriptLanguage,
+      isTranscriptLanguage,
+      DEFAULT_TRANSCRIPT_LANGUAGE,
+      "transcriptLanguage",
+      notices
+    ),
     createdAt,
     updatedAt,
     showDeleted: bool(p.showDeleted, "project.showDeleted"),
@@ -314,6 +330,21 @@ function parseProject(value: unknown): BundleProject {
     speakers: p.speakers === undefined ? [] : parseSpeakers(p.speakers),
     ...(thumbnail ? { thumbnail } : {}),
   };
+}
+
+/** A known setting value, or the default — noting the reset if the file had one we don't know. */
+function setting<T>(
+  value: unknown,
+  known: (v: unknown) => v is T,
+  fallback: T,
+  name: ManifestNotice["setting"],
+  notices: ManifestNotice[]
+): T {
+  if (known(value)) return value;
+  if (value !== undefined && value !== null) {
+    notices.push({ kind: "setting-reset", setting: name, value: String(value).slice(0, 64) });
+  }
+  return fallback;
 }
 
 const MEDIA_TYPE_RE = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i;
@@ -365,6 +396,14 @@ export function parseManifest(
   text: string,
   migrations: Readonly<Record<number, ManifestMigration>> = MIGRATIONS
 ): BundleManifest {
+  return parseManifestWithNotices(text, migrations).manifest;
+}
+
+/** {@link parseManifest}, plus what was reset to a default along the way. */
+export function parseManifestWithNotices(
+  text: string,
+  migrations: Readonly<Record<number, ManifestMigration>> = MIGRATIONS
+): { manifest: BundleManifest; notices: ManifestNotice[] } {
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -375,14 +414,16 @@ export function parseManifest(
     throw new BundleError("not-a-bundle", "Not a Rescript project manifest.");
   }
   const m = migrateManifest(raw, migrations);
-  return {
+  const notices: ManifestNotice[] = [];
+  const manifest: BundleManifest = {
     format: BUNDLE_FORMAT,
     schemaVersion: BUNDLE_SCHEMA_VERSION,
     appVersion: str(m.appVersion ?? "", "appVersion", L.shortText),
     exportedAt: str(m.exportedAt ?? "", "exportedAt", L.shortText),
-    project: parseProject(m.project),
+    project: parseProject(m.project, notices),
     media: parseMedia(m.media),
   };
+  return { manifest, notices };
 }
 
 /** A media file name made safe to use as a single path segment inside the bundle. */

@@ -15,9 +15,10 @@ import {
   bundleMediaPath,
   migrateManifest,
   parseManifest,
+  parseManifestWithNotices,
   type ManifestSource,
 } from "../lib/bundle/manifest";
-import { compareMediaIdentity } from "../lib/bundle/mediaIdentity";
+import { compareMediaIdentity, durationTolerance } from "../lib/bundle/mediaIdentity";
 import { BlobZipSink, ZipWriter } from "../lib/bundle/zipWriter";
 import type { RescriptDesktopBundle } from "../types/rescript-desktop";
 
@@ -216,8 +217,15 @@ async function manifestTests() {
     m.project.extra = "dropped";
     m.project.words[0].extra = "dropped";
     m.project.name = "Line\u0000break\nname.mp4";
-    const parsed = parseManifest(JSON.stringify(m));
+    const { manifest: parsed, notices } = parseManifestWithNotices(JSON.stringify(m));
     assert(parsed.project.source === "base", "unknown source falls back");
+    assert(
+      notices.length === 2 &&
+        notices.some((n) => n.setting === "source" && n.value === "some-future-model") &&
+        notices.some((n) => n.setting === "transcriptLanguage"),
+      "resets are reported"
+    );
+    assert(parseManifestWithNotices(JSON.stringify(validManifest())).notices.length === 0, "no notices normally");
     assert(parsed.project.transcriptLanguage !== ("tlh" as never), "unknown language falls back");
     assert(!("unknownTopLevel" in parsed) && !("extra" in parsed.project), "unknown fields dropped");
     assert(!("extra" in parsed.project.words[0]), "unknown word fields dropped");
@@ -243,7 +251,17 @@ function identityTests() {
   assert(compareMediaIdentity(expected, base).verdict === "match", "match");
   assert(compareMediaIdentity(expected, { ...base, name: "b.mp4" }).verdict === "renamed", "renamed");
   assert(compareMediaIdentity(expected, { ...base, size: 101 }).verdict === "mismatch", "size");
-  assert(compareMediaIdentity(expected, { ...base, duration: 11 }).verdict === "mismatch", "duration");
+  // Duration decides when there's no content hash to go on…
+  const noHash = { ...base, sampleHash: null };
+  assert(compareMediaIdentity(expected, { ...noHash, duration: 11 }).verdict === "mismatch", "duration");
+  // …but a matching hash outvotes a (possibly estimated) duration.
+  const estimated = compareMediaIdentity(expected, { ...base, duration: 11 });
+  assert(estimated.verdict === "match" && estimated.duration === false, "hash outvotes duration");
+  // Tolerance scales with length: 0.5 s floor, 0.5% above 100 s.
+  assert(durationTolerance(10) === 0.5 && durationTolerance(3600) === 18, "tolerance");
+  const long = { ...expected, duration: 3600, sampleHash: undefined };
+  assert(compareMediaIdentity(long, { ...noHash, duration: 3615 }).verdict === "match", "long file within 0.5%");
+  assert(compareMediaIdentity(long, { ...noHash, duration: 3630 }).verdict === "mismatch", "long file beyond 0.5%");
   assert(
     compareMediaIdentity(expected, { ...base, sampleHash: "sha256:y" }).verdict === "mismatch",
     "content"
@@ -320,6 +338,7 @@ async function roundTripTests() {
   assert(opened.media && opened.media.size === media.size, "bundled media found");
   assert(opened.media.name === "Interview.mp4" && opened.media.type === "video/mp4", "media name/type");
   assert(opened.manifest.media.sampleHash?.startsWith("sha256:"), "sample hash written");
+  assert(Array.isArray(opened.notices) && opened.notices.length === 0, "no notices for a current bundle");
 
   const phases: string[] = [];
   const imported = await importProjectBundle(opened, { onProgress: (p) => phases.push(p.phase) });
@@ -405,8 +424,9 @@ async function roundTripTests() {
   const sameSizeOther = new File([other], "Interview.mp4", { type: "video/mp4" });
   const otherCheck = await checkRelinkMedia(leanOpened, sameSizeOther, probe(12.5));
   assert(otherCheck.verdict === "mismatch" && otherCheck.content === false, "relink content mismatch");
-  const shorter = await checkRelinkMedia(leanOpened, same, probe(30));
-  assert(shorter.verdict === "mismatch" && shorter.duration === false, "relink duration mismatch");
+  // The right bytes with a misreported length: the content hash wins.
+  const misread = await checkRelinkMedia(leanOpened, same, probe(30));
+  assert(misread.verdict === "match" && misread.duration === false, "hash outvotes a misread duration");
   const smaller = await checkRelinkMedia(leanOpened, new File(["abc"], "Interview.mp4"), probe(null));
   assert(smaller.verdict === "mismatch" && !smaller.size, "relink size mismatch");
 

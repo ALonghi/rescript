@@ -21,7 +21,6 @@
  * directly. Every import creates a new project; nothing is overwritten.
  */
 
-import { crc32Blob } from "./bundle/crc32";
 import { BundleError, isBundleError } from "./bundle/errors";
 import {
   BUNDLE_EXTENSION,
@@ -29,9 +28,9 @@ import {
   buildManifest,
   MANIFEST_LIMITS,
   MANIFEST_PATH,
-  parseManifest,
+  parseManifestWithNotices,
   type BundleManifest,
-  type ManifestSource,
+  type ManifestNotice,
 } from "./bundle/manifest";
 import {
   checkMediaIdentity,
@@ -39,7 +38,13 @@ import {
   type MediaIdentityCheck,
 } from "./bundle/mediaIdentity";
 import { ZipError, ZipReader, type ZipEntry } from "./bundle/zipReader";
-import { BlobZipSink, ZipWriter, type ZipSink } from "./bundle/zipWriter";
+import {
+  chooseBundleDestination,
+  type BundleDialogLabels,
+  type BundleTarget,
+  type ExportSource,
+} from "./bundle/targets";
+import { ZipWriter } from "./bundle/zipWriter";
 import { detectMediaKind } from "./media";
 import { sourceHintFor } from "./nativeMedia";
 import {
@@ -50,15 +55,27 @@ import {
   putProject,
   type ProjectRecord,
 } from "./projects";
-import type { RescriptDesktopBundle } from "@/types/rescript-desktop";
 
 export { BundleError, isBundleError, type BundleErrorCode } from "./bundle/errors";
 export {
   BUNDLE_EXTENSION,
   BUNDLE_SCHEMA_VERSION,
   type BundleManifest,
+  type ManifestNotice,
 } from "./bundle/manifest";
 export type { MediaIdentityCheck } from "./bundle/mediaIdentity";
+export {
+  bundleExportAsksWhere,
+  chooseBundleDestination,
+  createBundleTarget,
+  createDesktopTarget,
+  createDownloadTarget,
+  createFileSystemTarget,
+  type BundleDialogLabels,
+  type BundleTarget,
+  type BundleTargetKind,
+  type ExportSource,
+} from "./bundle/targets";
 
 /** `accept` for a file input that picks bundles. */
 export const BUNDLE_ACCEPT = `${BUNDLE_EXTENSION},${BUNDLE_MIME_TYPE}`;
@@ -113,6 +130,10 @@ function toBundleError(err: unknown): BundleError {
   if (err instanceof DOMException && err.name === "AbortError") {
     return new BundleError("cancelled", "Cancelled.");
   }
+  if (err instanceof DOMException && err.name === "QuotaExceededError") {
+    // Writing the chosen file ran out of disk space.
+    return new BundleError("no-space", err.message);
+  }
   if (err instanceof DOMException && err.name === "NotReadableError") {
     // The picked file changed or went away while it was being read.
     return new BundleError("corrupt", err.message);
@@ -124,48 +145,26 @@ function toBundleError(err: unknown): BundleError {
 // Export
 // ---------------------------------------------------------------------------
 
-/** Where an export's bytes go: a download on the web, a file on desktop. */
-export interface BundleTarget {
-  /** Choose where to save (may show a dialog). Null when the user cancelled. */
-  open(suggestedName: string): Promise<{ fileName: string } | null>;
-  readonly sink: ZipSink;
-  /** Stream the project's media into the sink; resolve its CRC-32. */
-  writeMedia(
-    project: ExportSource,
-    onBytes: (done: number) => void,
-    signal?: AbortSignal
-  ): Promise<number>;
-  /** The archive is complete: deliver it. */
-  commit(): Promise<{ fileName: string; size: number; savedId?: string }>;
-  /** Give up: discard whatever was written. Safe to call more than once. */
-  abort(): Promise<void>;
-}
-
-/** What an export reads: a stored project, or the editor's open one. */
-export type ExportSource = ManifestSource & {
-  media: Blob;
-  mediaType: string;
-  sourcePath?: string;
-  sourceSize?: number;
-  sourceMtime?: number;
-};
-
 export interface ExportBundleOptions {
   /** Put the media in the bundle (self-contained, large) or not (small; relink on import). */
   includeMedia: boolean;
   onProgress?: ProgressCallback;
   /** Abort to cancel; the result is then `{ status: "cancelled" }`. */
   signal?: AbortSignal;
-  /** Title for the desktop Save dialog (localized by the caller). */
-  dialogTitle?: string;
-  /** Where to write; defaults to the desktop writer or a browser download. */
+  /** Labels for the Save dialog (localized by the caller), when no `target` is given. */
+  dialogLabels?: BundleDialogLabels;
+  /**
+   * Where to write, already opened by {@link chooseBundleDestination} inside
+   * the click that started the export (a browser's Save dialog needs that
+   * gesture). Without one, a target is chosen and opened here.
+   */
   target?: BundleTarget;
 }
 
 export type ExportBundleResult =
   | {
       status: "saved";
-      /** Name of the file written (desktop) or offered for download (web). */
+      /** Name of the file written, or offered for download. */
       fileName: string;
       size: number;
       /** Desktop only: pass to {@link revealProjectBundle}. */
@@ -179,128 +178,6 @@ export function bundleFileName(projectName: string): string {
   return `${base}${BUNDLE_EXTENSION}`;
 }
 
-/** A browser download of the finished archive, built from Blob references (no copy of the media). */
-export function createDownloadTarget(
-  deliver: (blob: Blob, fileName: string) => void = downloadBlob
-): BundleTarget {
-  const sink = new BlobZipSink();
-  let fileName = "";
-  return {
-    sink,
-    async open(suggestedName) {
-      fileName = suggestedName;
-      return { fileName };
-    },
-    async writeMedia(project, onBytes, signal) {
-      // One read pass for the checksum; the bytes themselves stay in the Blob.
-      const crc = await crc32Blob(project.media, { onBytes, signal });
-      sink.appendBlob(project.media);
-      return crc;
-    },
-    async commit() {
-      const blob = sink.toBlob(BUNDLE_MIME_TYPE);
-      deliver(blob, fileName);
-      return { fileName, size: blob.size };
-    },
-    async abort() {},
-  };
-}
-
-function downloadBlob(blob: Blob, fileName: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = fileName;
-  a.rel = "noopener";
-  a.style.display = "none";
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  // The download has resolved the URL long before this.
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
-}
-
-function bundleFail(res: { code: string; detail?: string }): never {
-  if (res.code === "cancelled") throw new BundleError("cancelled", "Cancelled.");
-  if (res.code === "no-space") throw new BundleError("no-space", res.detail ?? "Disk full.");
-  throw new BundleError("failed", res.detail ?? res.code);
-}
-
-/** The desktop writer: a Save dialog, then the main process writes the file. */
-export function createDesktopTarget(bridge: RescriptDesktopBundle, dialogTitle: string): BundleTarget {
-  let writeId: string | null = null;
-  let fileName = "";
-  let ended = false;
-  const id = () => {
-    if (!writeId || ended) throw new BundleError("cancelled", "Bundle write closed.");
-    return writeId;
-  };
-  return {
-    async open(suggestedName) {
-      const res = await bridge.begin(suggestedName, dialogTitle);
-      if (!res.ok) {
-        if (res.code === "cancelled") return null;
-        bundleFail(res);
-      }
-      writeId = res.writeId;
-      fileName = res.name;
-      return { fileName };
-    },
-    sink: {
-      async write(bytes) {
-        const res = await bridge.write(id(), bytes);
-        if (!res.ok) bundleFail(res);
-      },
-      async patch(offset, bytes) {
-        const res = await bridge.patch(id(), offset, bytes);
-        if (!res.ok) bundleFail(res);
-      },
-    },
-    async writeMedia(project, onBytes, signal) {
-      signal?.throwIfAborted();
-      const size = project.media.size;
-      // The original still on disk, unchanged: copy it file to file in the
-      // main process, no IPC for the bytes. Otherwise stream the stored copy.
-      const media = window.rescriptDesktop?.media;
-      if (media && project.sourcePath && project.sourceSize === size) {
-        const reg = await media.registerPath(project.sourcePath, size, project.sourceMtime ?? null);
-        if (reg.ok) {
-          try {
-            const res = await bridge.writeMedia(id(), reg.mediaId, size, onBytes);
-            if (!res.ok) bundleFail(res);
-            return res.crc;
-          } finally {
-            void media.releaseMedia(reg.mediaId);
-          }
-        }
-      }
-      const file =
-        project.media instanceof File
-          ? project.media
-          : new File([project.media], project.name, { type: project.mediaType });
-      const res = await bridge.writeFile(id(), file, onBytes);
-      if (!res.ok) bundleFail(res);
-      return res.crc;
-    },
-    async commit() {
-      const res = await bridge.end(id(), true);
-      ended = true;
-      if (!res.ok) bundleFail(res);
-      return { fileName: res.name, size: res.size, savedId: res.savedId };
-    },
-    async abort() {
-      if (!writeId || ended) return;
-      ended = true;
-      await bridge.end(writeId, false).catch(() => undefined);
-    },
-  };
-}
-
-function defaultTarget(dialogTitle: string): BundleTarget {
-  const bridge = typeof window === "undefined" ? undefined : window.rescriptDesktop?.bundle;
-  return bridge ? createDesktopTarget(bridge, dialogTitle) : createDownloadTarget();
-}
-
 /** Write `source` as a bundle to `options.target` (or the default target). */
 export async function exportBundle(
   source: ExportSource,
@@ -309,11 +186,23 @@ export async function exportBundle(
   const { includeMedia, onProgress, signal } = options;
   onProgress?.({ phase: "preparing", ratio: null });
   if (signal?.aborted) return { status: "cancelled" };
-  const target = options.target ?? defaultTarget(options.dialogTitle ?? "");
-  const opened = await target.open(bundleFileName(source.name));
-  if (!opened) return { status: "cancelled" };
+  const suggestedName = bundleFileName(source.name);
+  let target: BundleTarget | null;
+  try {
+    target =
+      options.target ??
+      (await chooseBundleDestination(
+        suggestedName,
+        options.dialogLabels ?? { title: "", fileType: "Rescript project" }
+      ));
+    if (target && !(await target.open(suggestedName))) target = null;
+  } catch (err) {
+    throw toBundleError(err);
+  }
+  if (!target) return { status: "cancelled" };
 
-  const onAbort = () => void target.abort();
+  const opened = target;
+  const onAbort = () => void opened.abort();
   signal?.addEventListener("abort", onAbort, { once: true });
   try {
     const sampleHash = await mediaSampleHash(source.media);
@@ -321,24 +210,24 @@ export async function exportBundle(
       { ...source, media: { type: source.mediaType || source.media.type, size: source.media.size } },
       { includeMedia, sampleHash, appVersion: APP_VERSION }
     );
-    const writer = new ZipWriter(target.sink);
+    const writer = new ZipWriter(opened.sink);
     await writer.addBytes(MANIFEST_PATH, JSON.stringify(manifest));
     if (includeMedia && manifest.media.path) {
       const total = source.media.size;
       const report = byteProgress("writing", total, onProgress);
       report(0);
       await writer.addEntry(manifest.media.path, total, () =>
-        target.writeMedia(source, report, signal)
+        opened.writeMedia(source, report, signal)
       );
     }
     signal?.throwIfAborted();
     onProgress?.({ phase: "finishing", ratio: null });
     await writer.finish();
     signal?.throwIfAborted();
-    const saved = await target.commit();
+    const saved = await opened.commit();
     return { status: "saved", ...saved };
   } catch (err) {
-    await target.abort();
+    await opened.abort();
     if (signal?.aborted) return { status: "cancelled" };
     const error = toBundleError(err);
     if (error.code === "cancelled") return { status: "cancelled" };
@@ -476,6 +365,11 @@ export interface OpenedBundle {
   media: File | null;
   /** Size of the bundle file in bytes. */
   size: number;
+  /**
+   * Settings from a newer Rescript that this one doesn't know and reset to
+   * defaults; the import can say so. Empty for most bundles.
+   */
+  notices: ManifestNotice[];
   /** @internal Checks the bundled media's checksum. */
   readonly verifyMedia: (opts: {
     onBytes?: (done: number) => void;
@@ -504,7 +398,7 @@ export async function openProjectBundle(file: Blob): Promise<OpenedBundle> {
     } catch {
       throw new BundleError("invalid-manifest", "manifest.json is not UTF-8.");
     }
-    const manifest = parseManifest(text);
+    const { manifest, notices } = parseManifestWithNotices(text);
 
     let media: File | null = null;
     let mediaEntry: ZipEntry | null = null;
@@ -524,6 +418,7 @@ export async function openProjectBundle(file: Blob): Promise<OpenedBundle> {
       manifest,
       media,
       size: file.size,
+      notices,
       verifyMedia: async ({ onBytes, signal }) => {
         if (!entry) return;
         try {
