@@ -68,7 +68,8 @@ builds auto-update from GitHub Releases. Prefer the browser? Use the
 
 ## Development
 
-You need Node.js 22 (`nvm use` picks it up from `.nvmrc`) and `make`. Run
+You need [Bun](https://bun.sh), Node.js 26 (`nvm use` picks it up from
+`.nvmrc`; Next.js and electron-builder run on it) and `make`. Run
 `make` on its own to list every target.
 
 ```bash

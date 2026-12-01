@@ -30,17 +30,21 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
-          cache: npm
+          node-version-file: .nvmrc
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
 
       - name: Install dependencies
-        run: npm ci
+        run: bun install --frozen-lockfile
 
       - name: Typecheck
         run: |
-          npx next typegen
-          npx tsc --noEmit
-          npm run typecheck:electron
+          bunx next typegen
+          bunx tsc --noEmit
+          bun run typecheck:electron
 
       # macOS: decode the App Store Connect API key used for notarization.
       - name: Setup Apple API key
@@ -53,7 +57,7 @@ jobs:
       # macOS: build, sign (Developer ID), notarize, and publish to GitHub Releases.
       - name: Build, sign & publish (macOS)
         if: matrix.os == 'macos-latest'
-        run: npm run release
+        run: bun run release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -65,7 +69,7 @@ jobs:
       # Windows / Linux: build (unsigned) and publish to GitHub Releases.
       - name: Build & publish (Windows/Linux)
         if: matrix.os != 'macos-latest'
-        run: npm run release
+        run: bun run release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -84,9 +88,9 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           # Pinned to the v3 line: `releases files ... upload-sourcemaps` was
-          # removed in v3 in favour of `sourcemaps upload`, and an unpinned npx
+          # removed in v3 in favour of `sourcemaps upload`, and an unpinned bunx
           # silently follows the next major into the same kind of breakage.
-          CLI="npx --yes @sentry/cli@3"
+          CLI="bunx @sentry/cli@3"
           $CLI releases new "$VERSION"
           # Rewriting is the default in v3 (there is only --no-rewrite now).
           $CLI sourcemaps upload --release "$VERSION" \
@@ -111,11 +115,15 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
-          cache: npm
+          node-version-file: .nvmrc
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
 
       - name: Install dependencies
-        run: npm ci
+        run: bun install --frozen-lockfile
 
       - name: Resolve previous tag
         id: tags
@@ -134,7 +142,7 @@ jobs:
           if [ -n "${{ steps.tags.outputs.previous }}" ]; then
             ARGS+=("${{ steps.tags.outputs.previous }}")
           fi
-          npx tsx scripts/generate-release-notes.ts "${ARGS[@]}" --out release-notes.md
+          bun scripts/generate-release-notes.ts "${ARGS[@]}" --out release-notes.md
           gh release edit "${{ github.ref_name }}" \
             --repo "${{ github.repository }}" \
             --notes-file release-notes.md
