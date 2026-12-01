@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -114,8 +114,17 @@ for (const path of [
     writeFileSync(join(root, path), text);
   };
   const quiet = { log: () => {}, error: () => {} };
+  // Under the pre-commit hook, git exports GIT_DIR, GIT_INDEX_FILE and friends
+  // pointing at the real repository. Left in place, every git command below
+  // (run() included) would act on that repository instead of the scratch one,
+  // and `git init` would re-initialize it as bare. Drop them for this process.
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("GIT_")) delete process.env[key];
+  }
   try {
     execFileSync("git", ["init", "-q"], { cwd: root });
+    const top = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: root, encoding: "utf8" });
+    assert(realpathSync(top.trim()) === realpathSync(root), "scratch repo is isolated");
     write(".gitignore", "ignored/\n");
     write("lib/small.ts", lines(20));
     write("lib/big.ts", lines(1000));
@@ -125,6 +134,8 @@ for (const path of [
     write(BASELINE_PATH, JSON.stringify({ files: { "lib/big.ts": 1000 } }));
 
     assert(run({ root, ...quiet }) === 0, "clean repo passes");
+    // Run from a subdirectory, paths and the baseline still resolve from the top.
+    assert(run({ root: join(root, "lib"), ...quiet }) === 0, "works from a subdirectory");
 
     // A new, unstaged file over the limit fails before it's committed.
     write("electron/new.ts", lines(LIMIT + 1));

@@ -202,18 +202,24 @@ function writeBaseline(root, files) {
   writeFileSync(join(root, BASELINE_PATH), JSON.stringify(body, null, 2) + "\n");
 }
 
+/** The top of the git checkout containing `dir`, so paths match the baseline. */
+function repoRoot(dir) {
+  return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: dir, encoding: "utf8" }).trim();
+}
+
 /**
- * Runs the check (or `--tighten`) on the repo at `root`.
+ * Runs the check (or `--tighten`) on the repo containing `root`.
  *
  * @param {{ root?: string, argv?: string[], log?: (s: string) => void, error?: (s: string) => void }} [options]
  * @returns {number} exit code
  */
 export function run({
-  root = process.cwd(),
+  root: start = process.cwd(),
   argv = [],
   log = console.log,
   error = console.error,
 } = {}) {
+  const root = repoRoot(start);
   const lengths = measure(root);
   const baseline = readBaseline(root);
 
