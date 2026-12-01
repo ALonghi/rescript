@@ -42,4 +42,8 @@ export const zhCN: Record<DesktopMessageKey, string> = {
   updateTitle: "有可用更新",
   updateMessage: "Rescript {version} 已准备好安装。",
   updateDetail: "立即重启以应用更新。",
+  quitUnsavedMessage: "部分编辑未能保存。",
+  quitUnsavedDetail: "现在退出将丢失标记为“未保存”的项目的最新更改。请释放存储空间后重试，或仍然退出。",
+  quitAnyway: "仍然退出",
+  cancel: "取消",
 };

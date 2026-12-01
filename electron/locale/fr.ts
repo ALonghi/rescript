@@ -42,4 +42,8 @@ export const fr: Record<DesktopMessageKey, string> = {
   updateTitle: "Mise à jour disponible",
   updateMessage: "Rescript {version} est prêt à être installé.",
   updateDetail: "Redémarrez maintenant pour appliquer la mise à jour.",
+  quitUnsavedMessage: "Certaines modifications n'ont pas pu être enregistrées.",
+  quitUnsavedDetail: "Quitter maintenant fera perdre les dernières modifications des projets marqués « Non enregistré ». Libérez de l'espace et réessayez, ou quittez quand même.",
+  quitAnyway: "Quitter quand même",
+  cancel: "Annuler",
 };

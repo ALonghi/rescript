@@ -24,9 +24,12 @@ async function main() {
     const quitFlush = createQuitFlush(
       () => {
         flushes += 1;
-        return new Promise<void>((resolve) => (finishFlush = resolve));
+        return new Promise<boolean>((resolve) => (finishFlush = () => resolve(true)));
       },
-      () => (quits += 1)
+      () => (quits += 1),
+      () => {
+        throw new Error("nothing unsaved to ask about");
+      }
     );
     assert(quitFlush.beforeQuit() === false, "the first quit is held");
     assert(quitFlush.beforeQuit() === false, "so is a second one while saving");
@@ -48,10 +51,12 @@ async function main() {
     const quitFlush = createQuitFlush(
       async () => {
         flushes += 1;
+        return true;
       },
-      () => (quits += 1)
+      () => (quits += 1),
+      () => false
     );
-    await quitFlush.flush();
+    assert((await quitFlush.flush()) === true, "the install may go ahead");
     await quitFlush.flush();
     assert(flushes === 1, "one save before installing");
     assert(quits === 0, "the installer does the quitting");
@@ -63,8 +68,9 @@ async function main() {
     let quits = 0;
     let finishFlush = () => {};
     const quitFlush = createQuitFlush(
-      () => new Promise<void>((resolve) => (finishFlush = resolve)),
-      () => (quits += 1)
+      () => new Promise<boolean>((resolve) => (finishFlush = () => resolve(true))),
+      () => (quits += 1),
+      () => false
     );
     const saving = quitFlush.flush();
     assert(quitFlush.beforeQuit() === false, "held while saving");
@@ -79,11 +85,60 @@ async function main() {
     let quits = 0;
     const quitFlush = createQuitFlush(
       () => Promise.reject(new Error("renderer crashed")),
-      () => (quits += 1)
+      () => (quits += 1),
+      () => false
     );
     assert(quitFlush.beforeQuit() === false, "held");
     await tick();
     assert(quits === 1, "quits anyway");
+  }
+
+  {
+    // Edits a window couldn't save: ask first. Staying cancels the quit, and
+    // the next quit saves (and asks) again.
+    let flushes = 0;
+    let quits = 0;
+    let asked = 0;
+    let answer = false;
+    const counts = () => ({ flushes, quits, asked });
+    const quitFlush = createQuitFlush(
+      async () => {
+        flushes += 1;
+        return false;
+      },
+      () => (quits += 1),
+      () => {
+        asked += 1;
+        return answer;
+      }
+    );
+    assert(quitFlush.beforeQuit() === false, "held");
+    await tick();
+    assert(counts().asked === 1 && counts().quits === 0, "asked, and staying doesn't quit");
+    assert(quitFlush.beforeQuit() === false, "the next quit is held again");
+    await tick();
+    assert(counts().flushes === 2 && counts().asked === 2, "and saves and asks again");
+    assert(counts().quits === 0, "still staying");
+    answer = true;
+    assert(quitFlush.beforeQuit() === false, "held once more");
+    await tick();
+    assert(counts().quits === 1, "quitting anyway resumes the quit");
+    assert(quitFlush.beforeQuit() === true, "which then goes through");
+  }
+
+  {
+    // The same for installing an update: staying means no install.
+    let answer = false;
+    const quitFlush = createQuitFlush(
+      async () => false,
+      () => {},
+      () => answer
+    );
+    assert((await quitFlush.flush()) === false, "no install while the user stays");
+    assert(quitFlush.beforeQuit() === false, "nor a quit without asking again");
+    answer = true;
+    await tick();
+    assert((await quitFlush.flush()) === true, "installs once they agree");
   }
 
   // ── Collecting answers ────────────────────────────────────────────────────
@@ -106,6 +161,19 @@ async function main() {
     requests.answer(asked[1]);
     await all;
     assert(done, "done once every window answered");
+  }
+
+  {
+    const requests = createFlushRequests(1_000);
+    const asked: number[] = [];
+    const all = requests.request([(id) => asked.push(id), (id) => asked.push(id)]);
+    requests.answer(asked[0], true);
+    requests.answer(asked[1], false);
+    assert((await all) === false, "one window with unsaved edits makes the answer false");
+    const legacy: number[] = [];
+    const again = requests.request([(id) => legacy.push(id)]);
+    requests.answer(legacy[0]);
+    assert((await again) === true, "an answer without a result counts as saved");
   }
 
   {

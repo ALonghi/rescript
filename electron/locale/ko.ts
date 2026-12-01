@@ -42,4 +42,8 @@ export const ko: Record<DesktopMessageKey, string> = {
   updateTitle: "업데이트 사용 가능",
   updateMessage: "Rescript {version}을 설치할 준비가 되었습니다.",
   updateDetail: "업데이트를 적용하려면 지금 다시 시작하세요.",
+  quitUnsavedMessage: "일부 편집 내용을 저장하지 못했습니다.",
+  quitUnsavedDetail: "지금 종료하면 ‘저장 안 됨’으로 표시된 프로젝트의 최근 변경 사항이 사라집니다. 저장 공간을 확보한 후 다시 시도하거나 그대로 종료하세요.",
+  quitAnyway: "그래도 종료",
+  cancel: "취소",
 };

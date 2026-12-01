@@ -183,7 +183,13 @@ function idbReq<T>(req: IDBRequest<T>): Promise<T> {
 function txDone(tx: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error ?? new Error("IndexedDB transaction failed."));
+    // A failed request bubbles here before the transaction aborts, while
+    // tx.error is still null: reject with the request's own error (e.g. a
+    // QuotaExceededError from put), so callers can tell what went wrong.
+    tx.onerror = (event) => {
+      const source = event.target as { error?: DOMException | null } | null;
+      reject(source?.error ?? tx.error ?? new Error("IndexedDB transaction failed."));
+    };
     tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted."));
   });
 }

@@ -2,6 +2,7 @@ import {
   app,
   autoUpdater as nativeUpdater,
   BrowserWindow,
+  dialog,
   ipcMain,
   protocol,
   screen,
@@ -23,6 +24,7 @@ import {
   type RecentProject,
 } from "./menu";
 import {
+  desktopText,
   isDesktopLocale,
   resolveDesktopLocale,
   setDesktopLocale,
@@ -213,12 +215,11 @@ const activeProjects = new WeakMap<WebContents, ActiveProject>();
 
 /** A project the shell has asked a window to open but the renderer hasn't
  *  confirmed yet, so a second "open X" in the meantime doesn't open X twice.
- *  Dropped once the renderer reports X, or after a grace period in case the
- *  open failed. */
-const pendingProjects = new WeakMap<
-  WebContents,
-  { id: string; since: number; delivered: boolean }
->();
+ *  Dropped once the renderer reports X open, or says the open of X is settled
+ *  (failed, declined, focused elsewhere), or after a grace period in case the
+ *  page never got to it. Other reports don't drop it: leaving the current
+ *  project first saves it, which can report a new id mid-open. */
+const pendingProjects = new WeakMap<WebContents, { id: string; since: number }>();
 const PENDING_PROJECT_TTL_MS = 30_000;
 
 /** Most recently focused window, for menu commands and second launches when no
@@ -245,8 +246,26 @@ const quitFlush = createQuitFlush(
         .filter((contents) => !contents.isDestroyed() && flushReadyRenderers.has(contents))
         .map((contents) => (id: number) => contents.send("app:flush-before-quit", id))
     ),
-  () => app.quit()
+  () => app.quit(),
+  confirmQuitUnsaved
 );
+
+/** Some window couldn't save its edits: quit anyway (true), or stay? */
+function confirmQuitUnsaved(): boolean {
+  const opts = {
+    type: "warning" as const,
+    buttons: [desktopText("quitAnyway"), desktopText("cancel")],
+    defaultId: 1,
+    cancelId: 1,
+    message: desktopText("quitUnsavedMessage"),
+    detail: desktopText("quitUnsavedDetail"),
+  };
+  const win = preferredWindow();
+  const response = win
+    ? dialog.showMessageBoxSync(win, opts)
+    : dialog.showMessageBoxSync(opts);
+  return response === 0;
+}
 
 function liveWindows(): BrowserWindow[] {
   return BrowserWindow.getAllWindows().filter((win) => !win.isDestroyed());
@@ -302,11 +321,9 @@ function setActiveProject(win: BrowserWindow, project: ActiveProject | null): vo
   } else {
     activeProjects.delete(contents);
   }
-  // Once the renderer has the command, its next report settles it: either the
-  // project opened, or the open failed / was declined (it re-reports what it
-  // still shows). Before delivery, a report is just the page mounting.
-  const pending = pendingProjects.get(contents);
-  if (pending && (pending.delivered || pending.id === project?.id)) {
+  // The project it was asked to open is open now. (An open that doesn't get
+  // there is settled with "window:open-settled" instead.)
+  if (project && pendingProjects.get(contents)?.id === project.id) {
     pendingProjects.delete(contents);
   }
   win.setTitle(windowTitle(project ?? undefined));
@@ -344,8 +361,6 @@ function deliverMenuCommand(contents: WebContents, command: MenuCommand): void {
 function flushPendingCommands(contents: WebContents): void {
   const queued = pendingCommands.get(contents);
   pendingCommands.delete(contents);
-  const pending = pendingProjects.get(contents);
-  if (pending) pending.delivered = true;
   for (const command of queued ?? []) deliverMenuCommand(contents, command);
 }
 
@@ -354,11 +369,7 @@ function flushPendingCommands(contents: WebContents): void {
 function sendCommand(win: BrowserWindow, command: MenuCommand): void {
   const contents = win.webContents;
   if (command.type === "open-project") {
-    pendingProjects.set(contents, {
-      id: command.id,
-      since: Date.now(),
-      delivered: readyRenderers.has(contents),
-    });
+    pendingProjects.set(contents, { id: command.id, since: Date.now() });
   }
   if (readyRenderers.has(contents)) {
     deliverMenuCommand(contents, command);
@@ -642,6 +653,14 @@ if (!gotLock) {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (win && !win.isDestroyed()) setActiveProject(win, project);
   });
+  // The renderer is done trying to open a project it was sent (opened, failed,
+  // declined, or focused in another window): it's no longer about to have it.
+  ipcMain.on("window:open-settled", (event, value: unknown) => {
+    if (!isProjectId(value)) return;
+    if (pendingProjects.get(event.sender)?.id === value) {
+      pendingProjects.delete(event.sender);
+    }
+  });
   // Another window, optionally opening a project (or focusing the window that
   // already has it).
   ipcMain.on("window:open", (event, value: unknown) => {
@@ -668,8 +687,12 @@ if (!gotLock) {
   ipcMain.on("app:flush-ready", (event) => {
     flushReadyRenderers.add(event.sender);
   });
-  ipcMain.on("app:flush-done", (_event, id: unknown) => {
-    flushRequests.answer(id);
+  ipcMain.on("app:flush-done", (_event, id: unknown, saved: unknown) => {
+    flushRequests.answer(id, saved);
+  });
+  // The page stopped listening (unmounted); don't wait on it at quit.
+  ipcMain.on("app:flush-unready", (event) => {
+    flushReadyRenderers.delete(event.sender);
   });
   // Native ffmpeg for audio extraction and export (see ./media.ts).
   registerMediaIpc();

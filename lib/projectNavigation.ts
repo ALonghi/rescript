@@ -78,7 +78,9 @@ export async function goToProjects(t: Translate): Promise<boolean> {
   // made on the home screen (such as a transcript picked for import).
   if (useEditorStore.getState().status === "idle") return true;
   if (!(await prepareToLeaveProject(t))) return false;
-  useEditorStore.getState().reset();
+  // The save may have found the project deleted elsewhere and closed it
+  // already, leaving a notice that says why; resetting again would clear it.
+  if (useEditorStore.getState().status !== "idle") useEditorStore.getState().reset();
   return true;
 }
 

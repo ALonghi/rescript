@@ -13,4 +13,8 @@ export const sv: Record<DesktopMessageKey, string> = {
   hideOthers: "Dölj övriga", unhide: "Visa alla", restart: "Starta om", later: "Senare",
   updateTitle: "Uppdatering tillgänglig", updateMessage: "Rescript {version} är redo att installeras.",
   updateDetail: "Starta om nu för att installera uppdateringen.",
+  quitUnsavedMessage: "Vissa ändringar kunde inte sparas.",
+  quitUnsavedDetail: "Om du avslutar nu förloras de senaste ändringarna i projekt som är markerade ”Inte sparat”. Frigör utrymme och försök igen, eller avsluta ändå.",
+  quitAnyway: "Avsluta ändå",
+  cancel: "Avbryt",
 };

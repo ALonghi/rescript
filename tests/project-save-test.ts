@@ -165,6 +165,16 @@ async function main() {
   assert(await nav.goToProjects(t), "leaving unsaved when the user agrees");
   assert(asked() === 1 && store().status === "idle", "after asking");
 
+  // A failed put request (rather than a failed commit) reaches the
+  // transaction's onerror before tx.error is set; it's still a full disk.
+  await savedProject();
+  idb.failNextPut(new DOMException("Quota exceeded", "QuotaExceededError"));
+  store().deleteWords([1]);
+  assert((await autosave.flushProjectAutosave()) === "failed", "the put fails");
+  assert(store().saveError === "quota", "a failed put request still reads as storage full");
+  answer = false;
+  assert(await nav.goToProjects(t), "the retry succeeds, so leaving doesn't ask");
+
   // ── Leaving while busy asks first (#4) ────────────────────────────────────
 
   const busy = await savedProject();
@@ -249,6 +259,32 @@ async function main() {
   }
   assert(refused instanceof projects.ProjectDeletedError, "putProject won't recreate a deleted id");
   assert(!stored(unheard), "and writes nothing");
+
+  // Leaving finds it deleted: the notice saying why survives the way home.
+  const leftBehind = await savedProject();
+  idb.rows("projects").delete(leftBehind);
+  idb.rows("meta").delete(leftBehind);
+  store().deleteWords([1]);
+  assert(await nav.goToProjects(t), "leaving goes through");
+  assert(store().homeNotice?.kind === "deleted-elsewhere", "and keeps the deleted-elsewhere notice");
+  store().setHomeNotice(null);
+
+  // Opened just as it was deleted: the deletion was heard while the open was
+  // still loading, so nothing was open to close then. The first save closes it.
+  const raced = await savedProject();
+  assert(await nav.goToProjects(t), "back home");
+  idb.rows("projects").delete(raced);
+  idb.rows("meta").delete(raced);
+  otherTab.postMessage({ type: "deleted", ids: [raced] });
+  await tick(20);
+  assert(store().status === "idle" && store().homeNotice === null, "nothing open to close yet");
+  showProject(raced); // the open's getProject had already read the record
+  store().deleteWords([1]);
+  assert((await autosave.flushProjectAutosave()) === "deleted", "the save is refused");
+  assert(store().status === "idle", "and the project is closed instead of silently not saving");
+  assert(store().homeNotice?.kind === "deleted-elsewhere", "with the notice");
+  assert(!stored(raced), "nothing was recreated");
+  store().setHomeNotice(null);
 
   // ── Deleted here (File › Delete All Projects…) ───────────────────────────
 

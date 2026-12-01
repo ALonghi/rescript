@@ -135,7 +135,13 @@ async function write(snapshot: Snapshot): Promise<SaveOutcome> {
   const id =
     snapshot.projectId ??
     (created?.mediaUrl === snapshot.mediaUrl ? created.id : null);
-  if (id !== null && wasProjectDeleted(id)) return "deleted";
+  if (id !== null && wasProjectDeleted(id)) {
+    // Already known to be deleted, yet still being saved: this window may have
+    // opened it while the deletion was in flight, after hearing about it. Close
+    // it like any deletion, or its edits would be dropped here without a word.
+    reportDeletedProject(id);
+    return "deleted";
+  }
   const showing = () => useEditorStore.getState().mediaUrl === snapshot.mediaUrl;
 
   let savedId: string;

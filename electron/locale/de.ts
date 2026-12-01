@@ -42,4 +42,8 @@ export const de: Record<DesktopMessageKey, string> = {
   updateTitle: "Update verfügbar",
   updateMessage: "Rescript {version} ist bereit zur Installation.",
   updateDetail: "Starten Sie jetzt neu, um das Update anzuwenden.",
+  quitUnsavedMessage: "Einige Änderungen konnten nicht gespeichert werden.",
+  quitUnsavedDetail: "Wenn Sie jetzt beenden, gehen die letzten Änderungen an Projekten mit „Nicht gespeichert“ verloren. Geben Sie Speicherplatz frei und versuchen Sie es erneut, oder beenden Sie trotzdem.",
+  quitAnyway: "Trotzdem beenden",
+  cancel: "Abbrechen",
 };

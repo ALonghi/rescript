@@ -42,4 +42,8 @@ export const ja: Record<DesktopMessageKey, string> = {
   updateTitle: "アップデートがあります",
   updateMessage: "Rescript {version} をインストールする準備ができました。",
   updateDetail: "アップデートを適用するには今すぐ再起動してください。",
+  quitUnsavedMessage: "一部の編集を保存できませんでした。",
+  quitUnsavedDetail: "今終了すると、「未保存」と表示されたプロジェクトの最新の変更が失われます。空き容量を増やしてもう一度お試しいただくか、このまま終了してください。",
+  quitAnyway: "終了する",
+  cancel: "キャンセル",
 };

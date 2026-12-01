@@ -42,4 +42,8 @@ export const pt: Record<DesktopMessageKey, string> = {
   updateTitle: "Atualização disponível",
   updateMessage: "Rescript {version} está pronto para ser instalado.",
   updateDetail: "Reinicie agora para aplicar a atualização.",
+  quitUnsavedMessage: "Algumas alterações não puderam ser salvas.",
+  quitUnsavedDetail: "Se sair agora, as últimas alterações dos projetos marcados como “Não salvo” serão perdidas. Libere espaço e tente novamente, ou saia mesmo assim.",
+  quitAnyway: "Sair mesmo assim",
+  cancel: "Cancelar",
 };

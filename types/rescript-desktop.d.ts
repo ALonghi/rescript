@@ -109,6 +109,12 @@ export interface RescriptDesktop {
    * route "open project X" to the window that already has X open.
    */
   setActiveProject: (project: { id: string; name: string } | null) => void;
+  /**
+   * Done handling an "open project" command for `projectId` — opened, failed,
+   * declined, or focused in another window — so the main process stops
+   * treating this window as about to have it.
+   */
+  settleProjectOpen?: (projectId: string) => void;
   /** Open another app window; with a project id, that window opens the project. */
   openWindow: (projectId?: string) => void;
   /**

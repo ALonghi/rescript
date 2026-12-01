@@ -4,9 +4,10 @@
  * Renderers autosave on a short debounce, and quitting closes their windows
  * without waiting for it. So the first quit is held while every renderer that
  * can save is asked to, and resumes once they've all answered — or once a
- * timeout runs out, so a hung page can't keep the app alive. There's one
- * flush per run of the app: the resumed quit, and any quit after it, goes
- * straight through.
+ * timeout runs out, so a hung page can't keep the app alive. If a window
+ * couldn't save its edits (storage full, say), the user is asked before they
+ * are thrown away; declining cancels the quit, and the next quit flushes
+ * again. Once a quit is let through, any quit after it goes straight through.
  *
  * Nothing here touches Electron, so it can be tested on its own; main.ts
  * wires it to `before-quit`, IPC and the updater.
@@ -20,40 +21,53 @@ export interface QuitFlush {
    */
   beforeQuit(): boolean;
   /**
-   * Flush now (at most once), ahead of a quit started some other way — such
-   * as installing an update — which then goes straight through. Never rejects.
+   * Flush now, ahead of a quit started some other way — such as installing an
+   * update. Resolves true when that quit may go ahead (it then goes straight
+   * through), false when edits couldn't be saved and the user chose to stay.
+   * Never rejects.
    */
-  flush(): Promise<void>;
+  flush(): Promise<boolean>;
 }
 
 /**
  * @param requestFlush Ask the renderers to save; resolves when they're done or
- *   out of time.
+ *   out of time — false if any of them answered that its edits aren't saved.
  * @param quit Resume the held quit (`app.quit()`).
+ * @param confirmQuitUnsaved Ask whether to quit anyway when edits weren't
+ *   saved; true quits.
  */
 export function createQuitFlush(
-  requestFlush: () => Promise<void>,
-  quit: () => void
+  requestFlush: () => Promise<boolean>,
+  quit: () => void,
+  confirmQuitUnsaved: () => boolean
 ): QuitFlush {
-  let flushing: Promise<void> | null = null;
-  let flushed = false;
+  let flushing: Promise<boolean> | null = null;
+  let approved = false;
   let quitHeld = false;
 
-  function flush(): Promise<void> {
+  function flush(): Promise<boolean> {
+    if (approved) return Promise.resolve(true);
     flushing ??= requestFlush()
-      .catch(() => undefined)
-      .then(() => {
-        flushed = true;
-        if (quitHeld) quit();
+      // A renderer that failed to answer has nothing we could ask about.
+      .catch(() => true)
+      .then((saved) => {
+        flushing = null;
+        approved = saved || confirmQuitUnsaved();
+        return approved;
       });
     return flushing;
   }
 
   return {
     beforeQuit() {
-      if (flushed) return true;
-      quitHeld = true;
-      void flush();
+      if (approved) return true;
+      if (!quitHeld) {
+        quitHeld = true;
+        void flush().then((go) => {
+          quitHeld = false;
+          if (go) quit();
+        });
+      }
       return false;
     },
     flush,
@@ -66,47 +80,53 @@ export function createQuitFlush(
  */
 export function createFlushRequests(timeoutMs: number) {
   let nextId = 0;
-  const waiting = new Map<number, () => void>();
+  const waiting = new Map<number, (saved: boolean) => void>();
 
   return {
     /**
      * Send a request to each renderer (`send` gets the id it must answer
-     * with) and resolve once all have answered or time runs out. A renderer
-     * that can't be reached counts as answered.
+     * with) and resolve once all have answered or time runs out: false if any
+     * answered that its edits aren't saved. A renderer that can't be reached,
+     * or doesn't answer in time, counts as saved — there's nothing to ask about.
      */
-    request(sends: ReadonlyArray<(id: number) => void>): Promise<void> {
-      if (sends.length === 0) return Promise.resolve();
-      return new Promise<void>((resolve) => {
+    request(sends: ReadonlyArray<(id: number) => void>): Promise<boolean> {
+      if (sends.length === 0) return Promise.resolve(true);
+      return new Promise<boolean>((resolve) => {
         const ids: number[] = [];
         let remaining = sends.length;
+        let allSaved = true;
         let settled = false;
         const finish = () => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
           for (const id of ids) waiting.delete(id);
-          resolve();
+          resolve(allSaved);
         };
         const timer = setTimeout(finish, timeoutMs);
         for (const send of sends) {
           const id = ++nextId;
           ids.push(id);
-          waiting.set(id, () => {
+          waiting.set(id, (saved) => {
             waiting.delete(id);
+            if (!saved) allSaved = false;
             remaining -= 1;
             if (remaining === 0) finish();
           });
           try {
             send(id);
           } catch {
-            waiting.get(id)?.();
+            waiting.get(id)?.(true);
           }
         }
       });
     },
-    /** A renderer answered request `id`; anything else (or a late answer) is ignored. */
-    answer(id: unknown): void {
-      if (typeof id === "number") waiting.get(id)?.();
+    /**
+     * A renderer answered request `id`; anything else (or a late answer) is
+     * ignored. Only an explicit `saved === false` counts as unsaved edits.
+     */
+    answer(id: unknown, saved?: unknown): void {
+      if (typeof id === "number") waiting.get(id)?.(saved !== false);
     },
   };
 }

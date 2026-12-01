@@ -133,12 +133,14 @@ export function useDesktopMenu(openFilePicker: () => void, ready: boolean): void
         );
         await syncRecents();
       } finally {
-        // Settle the shell's "about to open" mark even when nothing changed
-        // here (failed, declined, or focused in another window).
+        // Settle the shell's "about to open" mark however this went (opened,
+        // failed, declined, or focused in another window), and re-report what
+        // this window shows now.
         const { projectId: current, videoFile: file } = useEditorStore.getState();
         window.rescriptDesktop?.setActiveProject?.(
           current && file ? { id: current, name: file.name } : null
         );
+        window.rescriptDesktop?.settleProjectOpen?.(id);
       }
     },
     [syncRecents, t]

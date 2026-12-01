@@ -42,4 +42,8 @@ export const zhTW: Record<DesktopMessageKey, string> = {
   updateTitle: "有可用的更新",
   updateMessage: "Rescript {version} 已準備好安裝。",
   updateDetail: "立即重新啟動以套用更新。",
+  quitUnsavedMessage: "部分編輯未能儲存。",
+  quitUnsavedDetail: "現在結束將遺失標示為「未儲存」的專案的最新變更。請釋放儲存空間後再試一次，或仍要結束。",
+  quitAnyway: "仍要結束",
+  cancel: "取消",
 };

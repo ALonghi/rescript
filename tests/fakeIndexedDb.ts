@@ -10,7 +10,7 @@
  */
 
 type Row = Record<string, unknown>;
-type Handler = (() => void) | null;
+type Handler = ((event?: { target: unknown }) => void) | null;
 
 export interface FakeIndexedDb {
   /** Install as `globalThis.indexedDB`. */
@@ -19,6 +19,12 @@ export interface FakeIndexedDb {
   rows(store: string): Map<string, Row>;
   /** Abort the next transaction that writes, with this error (e.g. a full disk). */
   failNextWrite(error: Error): void;
+  /**
+   * Fail the next `put` request itself with this error. As in a browser, the
+   * error reaches the transaction's onerror (event.target = the request)
+   * before the transaction aborts, so `tx.error` is still null there.
+   */
+  failNextPut(error: Error): void;
   /** How many transactions have been started, to tell whether anything was attempted. */
   transactions(): number;
 }
@@ -68,6 +74,8 @@ class FakeTransaction {
       count: (key?: string) => request(() => (key === undefined ? rows.size : rows.has(key) ? 1 : 0)),
       put: (value: Row) =>
         request(() => {
+          const failure = this.db.takePutFailure();
+          if (failure) throw failure;
           const key = String(value[keyPath]);
           write(key, { ...value });
           return key;
@@ -95,8 +103,11 @@ class FakeTransaction {
         req.onsuccess?.();
       } catch (err) {
         req.error = err as Error;
-        req.onerror?.();
-        this.abort(err as Error);
+        req.onerror?.({ target: req });
+        // The request's error event bubbles to the transaction first, while
+        // the transaction's own error is still unset; then it aborts.
+        if (!this.finished) this.onerror?.({ target: req });
+        this.abort(err as Error, { bubbled: true });
       }
       this.settleLater();
     }, 0);
@@ -117,13 +128,13 @@ class FakeTransaction {
     }, 0);
   }
 
-  private abort(error: Error) {
+  private abort(error: Error, { bubbled = false } = {}) {
     if (this.finished) return;
     this.finished = true;
     for (const undo of this.undo.reverse()) undo();
     this.error = error;
-    this.onerror?.();
-    this.onabort?.();
+    if (!bubbled) this.onerror?.({ target: this });
+    this.onabort?.({ target: this });
   }
 }
 
@@ -134,6 +145,7 @@ class FakeDatabase {
   transactionCount = 0;
   private readonly stores = new Map<string, { keyPath: string; rows: Map<string, Row> }>();
   private writeFailure: Error | null = null;
+  private putFailure: Error | null = null;
 
   readonly objectStoreNames = {
     contains: (name: string) => this.stores.has(name),
@@ -163,6 +175,16 @@ class FakeDatabase {
 
   failNextWrite(error: Error) {
     this.writeFailure = error;
+  }
+
+  failNextPut(error: Error) {
+    this.putFailure = error;
+  }
+
+  takePutFailure(): Error | null {
+    const failure = this.putFailure;
+    this.putFailure = null;
+    return failure;
   }
 
   takeWriteFailure(): Error | null {
@@ -196,6 +218,7 @@ export function createFakeIndexedDb(): FakeIndexedDb {
     },
     rows: (store) => db.rows(store),
     failNextWrite: (error) => db.failNextWrite(error),
+    failNextPut: (error) => db.failNextPut(error),
     transactions: () => db.transactionCount,
   };
 }
