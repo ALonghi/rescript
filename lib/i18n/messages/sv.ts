@@ -21,7 +21,7 @@ export const sv: Record<MessageKey, string> = {
   "settings.interfaceLanguage": "Gränssnittsspråk",
   "settings.privacy": "Integritet",
   "settings.helpImprove": "Hjälp till att förbättra appen",
-  "settings.telemetryHelp": "Skicka anonym användningsstatistik och kraschrapporter.",
+  "settings.telemetryHelp": "Skicka anonyma kraschrapporter.",
   "settings.support": "Support och feedback",
   "settings.reportIssue": "Rapportera ett problem",
   "settings.homepage": "Webbplats",

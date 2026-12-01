@@ -99,10 +99,11 @@ bundles Chromium via Electron and sets the same isolation headers on its
 
 ## Telemetry
 
-By default, Rescript reports anonymous usage stats and crash reports so we can
-tell how many people actually use it, which features are worth the maintenance,
-and what's breaking. You can turn both off in **Settings → Privacy → Help
-improve the app**, which stops them immediately and permanently on that install. Crash reports go to Sentry and carry a stack trace, the app version, and the platform.
+Rescript sends no usage statistics or analytics. The only thing it can report
+is crashes, to Sentry, and only in builds made with a Sentry DSN
+(`SENTRY_DSN`); a crash report carries a stack trace, the app version, and the
+platform. You can turn crash reports off in **Settings → Privacy → Help
+improve the app**, which stops them immediately and permanently on that install.
 
 ## License
 

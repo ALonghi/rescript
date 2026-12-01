@@ -22,7 +22,7 @@ export const pt: Record<MessageKey, string> = {
   "settings.interfaceLanguage": "Idioma da interface",
   "settings.privacy": "Privacidade",
   "settings.helpImprove": "Ajude a melhorar o app",
-  "settings.telemetryHelp": "Envia estatísticas anônimas de uso de recursos e relatórios de falhas.",
+  "settings.telemetryHelp": "Envia relatórios de falhas anônimos.",
   "settings.support": "Suporte / feedback",
   "settings.reportIssue": "Reportar um problema",
   "settings.homepage": "Página inicial",

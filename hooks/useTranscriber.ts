@@ -5,7 +5,6 @@ import { en } from "@/lib/i18n/messages/en";
 import { isModelId } from "@/lib/models";
 import { reportError } from "@/lib/sentry";
 import { useEditorStore } from "@/lib/store";
-import { trackEvent } from "@/lib/telemetry";
 import type { WorkerResponse } from "@/lib/types";
 
 let activeWorker: Worker | null = null;
@@ -61,12 +60,6 @@ export function useTranscriber() {
           s.setWords(msg.words);
           s.setStatus("ready");
           s.setPartialText("");
-          // Which model and language actually get used, to prioritise backends.
-          // Nothing about the media itself — not its length, not the text.
-          trackEvent("transcription_completed", {
-            model,
-            language: transcriptLanguage,
-          });
           // Drop the worker (and its ORT heaps) before the user exports.
           // Every transcribe() already starts a fresh worker, so keeping this
           // one alive only competes with ffmpeg.wasm for renderer memory —

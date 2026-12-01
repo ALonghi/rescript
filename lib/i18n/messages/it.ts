@@ -22,8 +22,7 @@ export const it: Record<MessageKey, string> = {
   "settings.interfaceLanguage": "Lingua dell'interfaccia",
   "settings.privacy": "Privacy",
   "settings.helpImprove": "Aiuta a migliorare l'app",
-  "settings.telemetryHelp":
-    "Invia statistiche anonime sull'uso delle funzioni e segnalazioni di arresti anomali.",
+  "settings.telemetryHelp": "Invia segnalazioni anonime di arresti anomali.",
   "settings.support": "Supporto / feedback",
   "settings.reportIssue": "Segnala un problema",
   "settings.homepage": "Pagina iniziale",
