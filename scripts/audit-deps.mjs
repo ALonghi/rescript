@@ -21,7 +21,9 @@ import { readFileSync } from "node:fs";
 
 const FAIL_AT = ["high", "critical"];
 const ALLOWLIST_PATH = "scripts/audit-allowlist.json";
-const TIMEOUT_MS = 60_000;
+// A healthy audit takes well under a second; on a network that drops packets
+// instead of refusing, this is how long a push waits before giving up.
+const TIMEOUT_MS = 15_000;
 const requireNetwork = process.argv.includes("--require-network");
 
 const NETWORK_ERROR =
@@ -43,12 +45,17 @@ function runAudit() {
     }
   }
   const timedOut = res.error?.code === "ETIMEDOUT" || res.signal === "SIGTERM";
-  return { error: stderr || "no output", network: timedOut || NETWORK_ERROR.test(stderr) };
+  return {
+    error: timedOut ? `no answer within ${TIMEOUT_MS / 1000}s` : stderr || "no output",
+    network: timedOut || NETWORK_ERROR.test(stderr),
+    timedOut,
+  };
 }
 
 let result = runAudit();
-// One retry: a dropped connection mid-request shouldn't block a push.
-if (result.error && result.network) result = runAudit();
+// One retry for a dropped connection, but not after a timeout: that would
+// double the wait on a network that isn't there.
+if (result.error && result.network && !result.timedOut) result = runAudit();
 
 if (result.error) {
   const reason = result.error.split("\n").slice(-3).join(" ").slice(0, 300);

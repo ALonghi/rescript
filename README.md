@@ -89,7 +89,7 @@ workflow, so nothing checks pull requests on GitHub: the hooks are the gate.
 | pre-commit | `bun run check:staged`: the staged files for secrets, key and `.env` files, and large or binary files; the supply-chain pins | < 0.5s |
 | | `bun run check`: lint (with the security rules), typecheck, tests | ~12s |
 | pre-push | secrets, key files and large/binary files in every commit being pushed | < 0.5s |
-| | `bun run check:audit`: `bun audit`, failing on high or critical advisories | < 0.5s (gives up after ~3s offline) |
+| | `bun run check:audit`: `bun audit`, failing on high or critical advisories | < 0.5s (offline: gives up in ~3s, or 15s if the network drops packets) |
 | | `bun run check:build`: web and Electron builds | ~10s |
 
 \* Warm caches on a recent Linux laptop; a cold first run of lint takes ~30s.

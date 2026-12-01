@@ -68,11 +68,15 @@ const read = (path) => readFileSync(path, "utf8");
   const start = lock.indexOf('"packages": {');
   let entries = 0;
   for (const line of lock.slice(start).split("\n")) {
-    const m = /^ {4}"([^"]+)": \["([^"]+)", "([^"]*)"/.exec(line);
+    // `"key": ["name@version", "", {deps}, "sha512-…"]` for a registry package.
+    // Git, GitHub and tarball sources put an object (not "") second, so match
+    // any entry and then insist on the registry shape.
+    const m = /^ {4}"([^"]+)": \["([^"]+)", (.)/.exec(line);
     if (!m) continue;
     entries++;
-    const [, key, resolved, registry] = m;
-    if (registry !== "" || /@(?:git\+|github:|https?:|file:|link:)/.test(resolved)) {
+    const [, key, resolved] = m;
+    const registry = line.startsWith(`"", `, m.index + m[0].length - 1);
+    if (!registry || /@(?:git\+|github:|https?:|file:|link:)/.test(resolved)) {
       fail(`bun.lock: ${key} resolves outside the npm registry (${resolved})`);
     } else if (!line.includes('"sha512-')) {
       fail(`bun.lock: ${key} has no sha512 integrity hash`);
@@ -99,12 +103,16 @@ const read = (path) => readFileSync(path, "utf8");
 
 // --- Download-and-run --------------------------------------------------------
 {
+  const filesIn = (dir) =>
+    readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => join(dir, entry.name));
   const files = [
     "Makefile",
     "package.json",
-    ...readdirSync(".githooks").map((f) => join(".githooks", f)),
-    ...readdirSync("scripts").map((f) => join("scripts", f)),
-    ...readdirSync(".github/workflows").map((f) => join(".github/workflows", f)),
+    ...filesIn(".githooks"),
+    ...filesIn("scripts"),
+    ...filesIn(".github/workflows"),
   ];
   for (const file of files) {
     read(file)

@@ -54,7 +54,8 @@ function git(args, input) {
     maxBuffer: 1024 * MiB,
   });
   if (res.status !== 0) {
-    throw new Error(`git ${args.join(" ")} failed: ${res.stderr.toString().trim()}`);
+    const why = res.error?.message ?? res.stderr?.toString().trim() ?? `exit ${res.status}`;
+    throw new Error(`git ${args[0]} failed: ${why}`);
   }
   return res.stdout;
 }
@@ -78,7 +79,10 @@ const CUSTOM_PATTERNS = JSON.parse(readFileSync(SECRETLINT_CONFIG, "utf8"))
 function describeFinding(message, sourceContent) {
   if (message.ruleId === "@secretlint/secretlint-rule-pattern") {
     const text = sourceContent.slice(message.range[0], message.range[1]);
-    const pattern = CUSTOM_PATTERNS.find(({ regexps }) => regexps.some((re) => re.test(text)));
+    // The pattern that matches the reported range itself, not one inside it.
+    const pattern = CUSTOM_PATTERNS.find(({ regexps }) =>
+      regexps.some((re) => re.exec(text)?.index === 0)
+    );
     return `a ${pattern?.name ?? "secret"}`;
   }
   const kind = message.ruleId.replace(/^@secretlint\/secretlint-rule-/, "");
@@ -90,27 +94,42 @@ const isFixture = (path) => FIXTURE_DIRS.some((dir) => path.startsWith(dir));
 /** NUL in the first 8000 bytes: git's own binary heuristic. */
 const isBinary = (buf) => buf.subarray(0, 8000).includes(0);
 
-/** `[{ path, blob }]` for regular files in the index. */
+/**
+ * What a commit (or the index) adds or changes, from `git diff --raw -z`
+ * output: ":<old mode> <new mode> <old blob> <new blob> <status>\0<path>\0".
+ * T (type change) counts: a symlink replaced by a regular file is new content.
+ */
+const CHANGED = "--diff-filter=ACMRT";
+
+function parseRawDiff(out, commit) {
+  const entries = [];
+  const parts = out.toString().split("\0");
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    if (!parts[i].startsWith(":")) break;
+    const [, newMode, , blob] = parts[i].slice(1).split(" ");
+    const path = parts[i + 1];
+    if (newMode === "160000") continue; // submodule
+    entries.push({ path, blob, symlink: newMode === "120000", commit });
+  }
+  return entries;
+}
+
+/** Staged additions and changes. The raw diff carries the blob ids, so no path
+ *  is ever passed back to git as an argument (no pathspec globbing, no
+ *  argument-length limit on huge commits). */
 function stagedEntries() {
-  const out = git(["diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"]).toString();
-  const paths = out.split("\0").filter(Boolean);
-  if (paths.length === 0) return [];
-  const listing = git(["ls-files", "-s", "-z", "--", ...paths]).toString();
-  return parseLsFiles(listing);
+  return parseRawDiff(git(["diff", "--cached", "--raw", "--no-abbrev", "--no-renames", CHANGED, "-z"]));
 }
 
 function allEntries() {
-  return parseLsFiles(git(["ls-files", "-s", "-z"]).toString());
-}
-
-function parseLsFiles(listing) {
   const entries = [];
-  for (const record of listing.split("\0").filter(Boolean)) {
-    // "<mode> <blob> <stage>\t<path>"
-    const [meta, path] = record.split("\t");
-    const [mode, blob] = meta.split(" ");
+  for (const record of git(["ls-files", "-s", "-z"]).toString().split("\0")) {
+    // "<mode> <blob> <stage>\t<path>"; the path itself may contain tabs.
+    const tab = record.indexOf("\t");
+    if (tab < 0) continue;
+    const [mode, blob] = record.slice(0, tab).split(" ");
     if (mode === "160000") continue; // submodule
-    entries.push({ path, blob, symlink: mode === "120000" });
+    entries.push({ path: record.slice(tab + 1), blob, symlink: mode === "120000" });
   }
   return entries;
 }
@@ -137,26 +156,24 @@ async function pushedEntries() {
   }
   if (tips.length === 0) return { entries: [], commits: 0 };
   // Whatever is already on some remote was checked when it was pushed.
-  const commits = git(["rev-list", ...tips, ...excludes, "--not", "--remotes"])
+  // "<commit> <parent>..." per line.
+  const commits = git(["rev-list", "--parents", ...tips, ...excludes, "--not", "--remotes"])
     .toString()
     .split("\n")
-    .filter(Boolean);
+    .filter(Boolean)
+    .map((line) => line.split(" "));
   const seen = new Set();
   const entries = [];
-  for (const commit of commits) {
-    const out = git([
-      "diff-tree", "-r", "--root", "--no-commit-id", "--diff-filter=ACMR", "-z", commit,
-    ]).toString();
-    // ":<old mode> <new mode> <old blob> <new blob> <status>\0<path>\0"
-    const parts = out.split("\0").filter(Boolean);
-    for (let i = 0; i + 1 < parts.length; i += 2) {
-      const [, newMode, , blob] = parts[i].slice(1).split(" ");
-      const path = parts[i + 1];
-      if (newMode === "160000") continue;
-      const key = `${blob}\0${path}`;
+  for (const [commit, firstParent] of commits) {
+    // Against the first parent, not `diff-tree <commit>`: for a merge that
+    // prints nothing, which would skip whatever the conflict resolution added.
+    const range = firstParent ? [firstParent, commit] : ["--root", commit];
+    const out = git(["diff-tree", "-r", "--no-abbrev", "--no-renames", CHANGED, "-z", ...range]);
+    for (const entry of parseRawDiff(out, commit)) {
+      const key = `${entry.blob}\0${entry.path}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      entries.push({ path, blob, symlink: newMode === "120000", commit });
+      entries.push(entry);
     }
   }
   return { entries, commits: commits.length };
@@ -237,7 +254,10 @@ async function main() {
     entries = stagedEntries();
     scope = "staged files";
   }
-  if (entries.length === 0) return;
+  if (entries.length === 0) {
+    console.log(`[check-files] No ${scope} to check.`);
+    return;
+  }
 
   const blobs = readBlobs(entries.map((entry) => entry.blob));
   const failures = [];
@@ -245,7 +265,9 @@ async function main() {
 
   const toScan = [];
   for (const entry of entries) {
-    const content = blobs.get(entry.blob) ?? Buffer.alloc(0);
+    const content = blobs.get(entry.blob);
+    // Never scan nothing and call it clean.
+    if (!content) throw new Error(`couldn't read ${entry.path} (${entry.blob}) from git`);
     for (const problem of fileProblems(entry, content)) failures.push(`${where(entry)} ${problem}`);
     if (!entry.symlink && !isFixture(entry.path) && !isBinary(content) && content.length <= MAX_BYTES) {
       toScan.push({ entry, content: content.toString("utf8") });
