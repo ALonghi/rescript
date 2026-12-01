@@ -104,10 +104,24 @@ const eslintConfig = defineConfig([
   },
   {
     // Every path these touch is built in the main process (userData, the
-    // session temp dir, ids it issued) — except media:register-path, which only
-    // accepts an absolute path to an existing file of the size the page claims,
-    // and only ever reads it. New Electron files still get the rule.
-    files: ["electron/main.ts", "electron/media.ts", "electron/sentry.ts"],
+    // session temp dir, ids it issued, the static export root) — except
+    // media:register-path, which only accepts an absolute path to an existing
+    // file of the size the page claims, and only ever reads it. New Electron
+    // files still get the rule.
+    files: [
+      "electron/main.ts",
+      "electron/media.ts",
+      "electron/sentry.ts",
+      "electron/appProtocol.ts",
+    ],
+    rules: { "security/detect-non-literal-fs-filename": "off" },
+  },
+  {
+    // Project bundle writer: it writes only to the path the user picked in the
+    // native Save dialog (plus a `.partial` beside it, renamed into place), and
+    // reads only media the page registered through media.ts. The page names
+    // neither: it refers to writes and media by ids issued here.
+    files: ["electron/bundle.ts"],
     rules: { "security/detect-non-literal-fs-filename": "off" },
   },
   {

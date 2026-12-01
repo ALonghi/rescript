@@ -119,6 +119,18 @@ body {
   }
 }
 
+/* Indeterminate progress (project bundle dialog): a segment two-fifths of the
+   track wide sweeps across it, entering and leaving off the ends. Reduced
+   motion swaps it for a full-width pulse (see BundleProgress). */
+@keyframes bundle-progress-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
 .tl-trim-handle:hover > div {
   transform: scaleX(1.4);
 }

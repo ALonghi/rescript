@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "electron";
+import { crc32Update } from "../lib/bundle/crc32";
 
 /** A DOM `File` handed over from the page (the electron tsconfig has no DOM lib). */
 type PageFile = Parameters<typeof webUtils.getPathForFile>[0] & {
@@ -99,6 +100,66 @@ const media = {
     ipcRenderer.invoke("export:reveal", outputId),
   discardExport: (outputId: string): Promise<MediaResult> =>
     ipcRenderer.invoke("export:discard", outputId),
+};
+
+/**
+ * Project bundle writer (electron/bundle.ts). The page lays out the ZIP; the
+ * main process writes it to the file picked in a Save dialog, referred to by
+ * an opaque write id.
+ */
+const bundle = {
+  begin: (defaultName: string, title: string): Promise<MediaResult> =>
+    ipcRenderer.invoke("bundle:begin", defaultName, title),
+  write: (writeId: string, bytes: Uint8Array): Promise<MediaResult> =>
+    ipcRenderer.invoke("bundle:write", writeId, bytes),
+  patch: (writeId: string, offset: number, bytes: Uint8Array): Promise<MediaResult> =>
+    ipcRenderer.invoke("bundle:patch", writeId, offset, bytes),
+  /**
+   * Append a File that has no usable disk path (media restored from
+   * IndexedDB), in chunks; resolves the CRC-32 of its bytes. Read here, like
+   * `media.stageFile`, so each chunk is cloned once instead of twice.
+   */
+  writeFile: async (
+    writeId: string,
+    file: PageFile,
+    onProgress?: (done: number) => void
+  ): Promise<MediaResult> => {
+    let crc = 0;
+    try {
+      for (let offset = 0; offset < file.size; offset += STAGE_CHUNK_BYTES) {
+        const chunk = new Uint8Array(
+          await file.slice(offset, offset + STAGE_CHUNK_BYTES).arrayBuffer()
+        );
+        crc = crc32Update(crc, chunk);
+        const res: MediaResult = await ipcRenderer.invoke("bundle:write", writeId, chunk);
+        if (!res.ok) return res;
+        onProgress?.(Math.min(file.size, offset + chunk.byteLength));
+      }
+    } catch (err) {
+      return { ok: false, code: "failed", detail: err instanceof Error ? err.message : String(err) };
+    }
+    return { ok: true, crc, size: file.size };
+  },
+  /** Append media registered with the media engine, copied file to file in the main process. */
+  writeMedia: async (
+    writeId: string,
+    mediaId: string,
+    size: number,
+    onProgress?: (done: number) => void
+  ): Promise<MediaResult> => {
+    const listener = (_event: IpcRendererEvent, data: { writeId?: unknown; done?: unknown }) => {
+      if (data?.writeId === writeId && typeof data.done === "number") onProgress?.(data.done);
+    };
+    ipcRenderer.on("bundle:progress", listener);
+    try {
+      return await ipcRenderer.invoke("bundle:write-media", writeId, mediaId, size);
+    } finally {
+      ipcRenderer.off("bundle:progress", listener);
+    }
+  },
+  end: (writeId: string, commit: boolean): Promise<MediaResult> =>
+    ipcRenderer.invoke("bundle:end", writeId, commit),
+  reveal: (savedId: string): Promise<MediaResult> => ipcRenderer.invoke("bundle:reveal", savedId),
 };
 
 /**
@@ -204,4 +265,5 @@ contextBridge.exposeInMainWorld("rescriptDesktop", {
     };
   },
   media,
+  bundle,
 });

@@ -9,6 +9,8 @@ export const ja: Record<DesktopMessageKey, string> = {
   deleteAllProjects: "すべてのプロジェクトを削除…",
   newWindow: "新規ウインドウ",
   showAllProjects: "すべてのプロジェクトを表示…",
+  importProject: "プロジェクトを読み込む…",
+  exportProject: "プロジェクトを書き出す…",
   edit: "編集",
   undo: "取り消す",
   redo: "やり直す",

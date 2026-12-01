@@ -9,6 +9,8 @@ export const es: Record<DesktopMessageKey, string> = {
   deleteAllProjects: "Eliminar todos los proyectos…",
   newWindow: "Nueva ventana",
   showAllProjects: "Mostrar todos los proyectos…",
+  importProject: "Importar proyecto…",
+  exportProject: "Exportar proyecto…",
   edit: "Edición",
   undo: "Deshacer",
   redo: "Rehacer",

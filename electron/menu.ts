@@ -18,7 +18,11 @@ export type MenuCommand =
   /** Leave the editor for the upload screen (a close request, intercepted). */
   | { type: "close-project" }
   /** File › Show All Projects: save, then go back to the projects home screen. */
-  | { type: "show-projects" };
+  | { type: "show-projects" }
+  /** File › Import Project…: pick a .rescript bundle (driven like open-file, see main.ts). */
+  | { type: "import-project" }
+  /** File › Export Project…: export the window's open project as a .rescript bundle. */
+  | { type: "export-project" };
 
 /** What the menu needs from main.ts. */
 export interface MenuHandlers {
@@ -27,6 +31,8 @@ export interface MenuHandlers {
   dispatch: (command: MenuCommand) => void;
   /** File › New Window. */
   newWindow: () => void;
+  /** Whether the focused window has a project open (File › Export Project… needs one). */
+  canExportProject: () => boolean;
 }
 
 /** The renderer owns the project list (it lives in IndexedDB); this is the last
@@ -38,7 +44,11 @@ let recents: RecentProject[] = [];
 const MAX_RECENT_ITEMS = 20;
 
 /** Set by main.ts on the first buildAppMenu call. */
-let handlers: MenuHandlers = { dispatch: () => {}, newWindow: () => {} };
+let handlers: MenuHandlers = {
+  dispatch: () => {},
+  newWindow: () => {},
+  canExportProject: () => false,
+};
 
 function send(command: MenuCommand): void {
   handlers.dispatch(command);
@@ -100,6 +110,16 @@ function fileMenu(): MenuItemConstructorOptions {
               ],
       },
       showAllProjectsItem(true),
+      { type: "separator" },
+      {
+        label: t("importProject"),
+        click: () => send({ type: "import-project" }),
+      },
+      {
+        label: t("exportProject"),
+        enabled: handlers.canExportProject(),
+        click: () => send({ type: "export-project" }),
+      },
       { type: "separator" },
       ...(isMac
         ? ([{ role: "close", label: t("close") }] satisfies MenuItemConstructorOptions[])

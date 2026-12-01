@@ -26,6 +26,8 @@ import { MODEL_ORDER } from "@/lib/models";
 import { useMediaEngineSupport } from "@/hooks/useMediaEngineSupport";
 import { detectMediaKind, MEDIA_ACCEPT } from "@/lib/media";
 import { isElectron } from "@/lib/platform";
+import { BUNDLE_ACCEPT, isProjectBundleFile } from "@/lib/projectBundle";
+import { useBundleRequests } from "@/lib/bundleRequests";
 import { useEditorStore } from "@/lib/store";
 import type { SpeakerInfo, Word } from "@/lib/types";
 import { useI18n } from "./I18nProvider";
@@ -113,6 +115,11 @@ export default function UploadScreen({
       if (!ready) return;
       const file = files?.[0];
       if (!file) return;
+      // A .rescript project file isn't media: it's imported as a new project.
+      if (isProjectBundleFile(file)) {
+        useBundleRequests.getState().requestImport(file);
+        return;
+      }
       if (!detectMediaKind(file)) {
         alert(t("editor.chooseMedia"));
         return;
@@ -289,12 +296,17 @@ export default function UploadScreen({
               id={inputId}
               ref={inputRef}
               type="file"
-              accept={MEDIA_ACCEPT}
+              // Project files too: picking one here imports it.
+              accept={`${MEDIA_ACCEPT},${BUNDLE_ACCEPT}`}
               disabled={!ready}
               // Visually hidden but present in the layout tree — display:none
               // breaks programmatic / label-activated pickers in some browsers.
               className="sr-only"
-              onChange={(e) => handleFiles(e.target.files)}
+              onChange={(e) => {
+                handleFiles(e.target.files);
+                // Picking the same file again (after closing the import) still fires.
+                e.target.value = "";
+              }}
             />
           </label>
 

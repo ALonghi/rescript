@@ -7,6 +7,8 @@ export const en = {
   deleteAllProjects: "Delete All Projects…",
   newWindow: "New Window",
   showAllProjects: "Show All Projects…",
+  importProject: "Import Project…",
+  exportProject: "Export Project…",
   edit: "Edit",
   undo: "Undo",
   redo: "Redo",

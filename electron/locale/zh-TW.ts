@@ -9,6 +9,8 @@ export const zhTW: Record<DesktopMessageKey, string> = {
   deleteAllProjects: "刪除所有專案…",
   newWindow: "新增視窗",
   showAllProjects: "顯示所有專案…",
+  importProject: "匯入專案…",
+  exportProject: "匯出專案…",
   edit: "編輯",
   undo: "還原",
   redo: "重做",

@@ -4,6 +4,8 @@ export const sv: Record<DesktopMessageKey, string> = {
   file: "Arkiv", openProject: "Öppna projekt…", reopenLast: "Öppna senaste projektet igen",
   recentProjects: "Senaste projekt", noRecent: "Inga senaste projekt", deleteAllProjects: "Radera alla projekt…",
   newWindow: "Nytt fönster", showAllProjects: "Visa alla projekt…",
+  importProject: "Importera projekt…",
+  exportProject: "Exportera projekt…",
   edit: "Redigera", undo: "Ångra", redo: "Gör om", cut: "Klipp ut", copy: "Kopiera", paste: "Klistra in",
   pasteMatch: "Klistra in och anpassa stil", delete: "Radera", selectAll: "Markera allt", view: "Visa",
   reload: "Läs in igen", forceReload: "Tvinga ominläsning", devTools: "Visa eller dölj utvecklarverktyg",

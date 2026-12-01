@@ -7,16 +7,14 @@ import {
   protocol,
   screen,
   shell,
-  net,
-  session,
   type WebContents,
 } from "electron";
-import { join, normalize, extname } from "node:path";
-import { pathToFileURL } from "node:url";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { initMainSentry, setMainTelemetryEnabled } from "./sentry";
 import { initAutoUpdater } from "./updater";
 import { registerMediaIpc } from "./media";
+import { registerBundleIpc } from "./bundle";
+import { clearCachesIfUpdated, registerAppProtocol } from "./appProtocol";
 import {
   buildAppMenu,
   setRecentProjects,
@@ -59,27 +57,6 @@ const TITLE_BAR_HEIGHT = 48;
 /** macOS traffic light buttons are 12px tall. */
 const TRAFFIC_LIGHT_HEIGHT = 12;
 
-/** MIME types for the custom app:// protocol that serves the Next static export. */
-const MIME: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".mjs": "text/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".wasm": "application/wasm",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".gif": "image/gif",
-  ".svg": "image/svg+xml",
-  ".ico": "image/x-icon",
-  ".woff": "font/woff",
-  ".woff2": "font/woff2",
-  ".ttf": "font/ttf",
-  ".map": "application/json",
-  ".txt": "text/plain; charset=utf-8",
-};
-
 // At module scope, before `app.whenReady()`: a crash while registering the
 // protocol or resolving the static root happens before any window exists, and
 // those are precisely the failures nothing else can report.
@@ -94,7 +71,7 @@ const MIME: Record<string, string> = {
 initMainSentry();
 
 // Register before app ready so the scheme can be privileged (fetch, workers,
-// SharedArrayBuffer via COOP/COEP headers we attach below).
+// SharedArrayBuffer via the COOP/COEP headers ./appProtocol.ts attaches).
 protocol.registerSchemesAsPrivileged([
   {
     scheme: "app",
@@ -107,97 +84,6 @@ protocol.registerSchemesAsPrivileged([
     },
   },
 ]);
-
-function staticRoot(): string {
-  // Packaged: next export lives next to the compiled main process under
-  // resources/app (asar) or we copy it beside electron-dist.
-  return join(__dirname, "..", "out");
-}
-
-function resolveStaticPath(urlPath: string): string | null {
-  const root = staticRoot();
-  let pathname = decodeURIComponent(urlPath);
-  if (pathname === "/" || pathname === "") pathname = "/index.html";
-  // Strip leading slash and normalize; reject path escape attempts.
-  const rel = normalize(pathname.replace(/^\/+/, ""));
-  if (rel.startsWith("..")) return null;
-  let filePath = join(root, rel);
-  if (existsSync(filePath) && statSync(filePath).isDirectory()) {
-    filePath = join(filePath, "index.html");
-  }
-  if (!existsSync(filePath) || !statSync(filePath).isFile()) return null;
-  return filePath;
-}
-
-function registerAppProtocol(): void {
-  protocol.handle("app", async (request) => {
-    const { pathname } = new URL(request.url);
-    const filePath = resolveStaticPath(pathname);
-    if (!filePath) {
-      return new Response("Not found", { status: 404, statusText: "Not Found" });
-    }
-    const fileUrl = pathToFileURL(filePath).toString();
-    const response = await net.fetch(fileUrl);
-    const headers = new Headers(response.headers);
-    // Enable SharedArrayBuffer for ffmpeg.wasm + onnxruntime (same as Next
-    // headers() in next.config.ts for the non-export server).
-    headers.set("Cross-Origin-Opener-Policy", "same-origin");
-    headers.set("Cross-Origin-Embedder-Policy", "require-corp");
-    // Never serve a stale asar/wasm body after an in-app update. Chromium can
-    // cache net.fetch(file://) responses across quitAndInstall; a mixed set of
-    // old ffmpeg-core + new JS is what made "add media" hang until a clean
-    // install wiped the HTTP cache.
-    headers.set("Cache-Control", "no-store");
-    const type = MIME[extname(filePath).toLowerCase()];
-    if (type) headers.set("Content-Type", type);
-    return new Response(response.body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
-  });
-}
-
-/**
- * Drop Chromium's HTTP / code caches when the app version changes.
- *
- * electron-updater replaces the asar but leaves userData (and the session
- * cache under it) alone. Without a bump check, a just-updated install can keep
- * serving last version's wasm/JS until the user wipes the app — which matches
- * "updater install hangs on add media; clean install of the same build works".
- * IndexedDB project saves and localStorage prefs live outside this cache and
- * are left alone.
- */
-async function clearCachesIfUpdated(): Promise<void> {
-  const markerPath = join(app.getPath("userData"), "cache-version");
-  const version = app.getVersion();
-  let previous = "";
-  try {
-    previous = readFileSync(markerPath, "utf8").trim();
-  } catch {
-    // First launch (or marker deleted) — still clear once so a partial update
-    // recovery doesn't depend on the file already existing.
-  }
-  if (previous === version) return;
-  try {
-    await session.defaultSession.clearCache();
-    // clearCodeCaches landed in Electron 24+; keep a soft check so older
-    // shells still get the HTTP-cache wipe.
-    const ses = session.defaultSession as Electron.Session & {
-      clearCodeCaches?: (options: Record<string, never>) => Promise<void>;
-    };
-    if (typeof ses.clearCodeCaches === "function") {
-      await ses.clearCodeCaches({});
-    }
-  } catch (err) {
-    console.warn("Failed to clear session caches after update.", err);
-  }
-  try {
-    writeFileSync(markerPath, version, "utf8");
-  } catch (err) {
-    console.warn("Failed to write cache-version marker.", err);
-  }
-}
 
 /** Tracks each window's current mode so repeated requests are no-ops. */
 const windowModes = new WeakMap<BrowserWindow, WindowMode>();
@@ -330,6 +216,24 @@ function setActiveProject(win: BrowserWindow, project: ActiveProject | null): vo
     pendingProjects.delete(contents);
   }
   win.setTitle(windowTitle(project ?? undefined));
+  // File › Export Project… follows whether the focused window has a project.
+  refreshProjectMenu();
+}
+
+/** Whether the focused window has a project open, for File › Export Project…. */
+function focusedWindowHasProject(): boolean {
+  const win = preferredWindow();
+  return win !== undefined && activeProjects.has(win.webContents);
+}
+
+/**
+ * Redraw the menu for the focused window's project. Always rebuilt rather than
+ * diffed against a cache: other rebuilds (recent projects, locale) also read
+ * the current state, so a cache could disagree with what's on screen. Cheap,
+ * and only runs on focus and project changes.
+ */
+function refreshProjectMenu(): void {
+  buildAppMenu();
 }
 
 /** Validate an `{ id, name }` the renderer sent. Names become window titles,
@@ -349,13 +253,16 @@ function isProjectId(value: unknown): value is string {
 }
 
 function deliverMenuCommand(contents: WebContents, command: MenuCommand): void {
-  if (command.type === "open-file") {
+  if (command.type === "open-file" || command.type === "import-project") {
     // Chromium only opens a file chooser under user activation, which an IPC
     // message doesn't carry — the click() is silently dropped. executeJavaScript
     // can grant one, so the picker is driven that way instead.
-    void contents
-      .executeJavaScript("window.rescriptOpenFilePicker?.()", true)
-      .catch((err: unknown) => console.error("Failed to open the file picker.", err));
+    // Literal scripts only (see eslint.config.mjs): one call per picker.
+    const opened =
+      command.type === "open-file"
+        ? contents.executeJavaScript("window.rescriptOpenFilePicker?.()", true)
+        : contents.executeJavaScript("window.rescriptOpenBundlePicker?.()", true);
+    void opened.catch((err: unknown) => console.error("Failed to open the file picker.", err));
     return;
   }
   contents.send("menu:command", command);
@@ -538,6 +445,7 @@ function createWindow(cascadeFrom?: BrowserWindow): BrowserWindow {
   });
   contents.once("destroyed", () => {
     activeProjects.delete(contents);
+    refreshProjectMenu();
     pendingProjects.delete(contents);
     flushReadyRenderers.delete(contents);
   });
@@ -554,6 +462,7 @@ function createWindow(cascadeFrom?: BrowserWindow): BrowserWindow {
     readyRenderers.delete(contents);
     flushReadyRenderers.delete(contents);
     activeProjects.delete(contents);
+    refreshProjectMenu();
     if (!win.isDestroyed()) win.setTitle(APP_TITLE);
   });
 
@@ -693,6 +602,8 @@ if (!gotLock) {
   });
   // Native ffmpeg for audio extraction and export (see ./media.ts).
   registerMediaIpc();
+  // Writing project bundles (.rescript) to disk (see ./bundle.ts).
+  registerBundleIpc();
 
   // The first quit (⌘Q, File › Quit, the last window closing elsewhere than
   // macOS) waits — at most QUIT_FLUSH_TIMEOUT_MS — for every window to save
@@ -723,7 +634,9 @@ if (!gotLock) {
     buildAppMenu({
       dispatch: dispatchMenuCommand,
       newWindow: () => openWindow(null),
+      canExportProject: focusedWindowHasProject,
     });
+    app.on("browser-window-focus", refreshProjectMenu);
     createWindow();
     // Installing quits the app itself (and on macOS closes the windows before
     // before-quit can hold anything), so the windows save first.

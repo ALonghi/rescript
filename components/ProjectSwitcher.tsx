@@ -16,6 +16,8 @@ import {
   ChevronDown,
   ExternalLink,
   Film,
+  FolderInput,
+  FolderOutput,
   LayoutGrid,
   Loader2,
   Plus,
@@ -33,6 +35,8 @@ import {
   projectBusyTask,
 } from "@/lib/projectNavigation";
 import { isElectron } from "@/lib/platform";
+import { pickProjectBundle } from "@/lib/projectBundle";
+import { useBundleRequests } from "@/lib/bundleRequests";
 import { formatRelativeTime, localizeRuntimeMessage } from "@/lib/i18n";
 import type { MediaKind } from "@/lib/media";
 
@@ -67,6 +71,10 @@ const ACTION_ITEM =
  * exporting): leaving would throw that work away. Opening another window
  * doesn't disturb it, so that stays available. "Busy" is the same test
  * `canLeaveProject` asks about elsewhere; here the items explain and wait.
+ *
+ * It also exports the open project as a .rescript file — once it's saved and
+ * nothing is still running on it — and imports one as a new project (the
+ * work happens in ProjectBundleDialog).
  */
 export default function ProjectSwitcher() {
   const { locale, t } = useI18n();
@@ -75,6 +83,7 @@ export default function ProjectSwitcher() {
   const menuId = `${baseId}-menu`;
   const recentLabelId = `${baseId}-recent`;
   const busyId = `${baseId}-busy`;
+  const exportReasonId = `${baseId}-export-reason`;
 
   const [open, setOpen] = useState(false);
   const [projects, setProjects] = useState<ProjectMeta[] | null>(null);
@@ -141,15 +150,25 @@ export default function ProjectSwitcher() {
   }, [open]);
 
   const canLeave = projectBusyTask(status) === null && !navigating;
-  const busyLabel = canLeave
+  /** What's running, when something is. */
+  const runningLabel = canLeave
     ? null
     : navigating
       ? t("switcher.saving")
-      : `${
-          status === "exporting"
-            ? t("export.renderingNative")
-            : localizeRuntimeMessage(progressMessage, t) || t("common.loading")
-        } · ${t("switcher.busy")}`;
+      : status === "exporting"
+        ? t("export.renderingNative")
+        : localizeRuntimeMessage(progressMessage, t) || t("common.loading");
+  const busyLabel =
+    runningLabel && (navigating ? runningLabel : `${runningLabel} · ${t("switcher.busy")}`);
+  // The same wait for exporting it as a .rescript file, which also needs a
+  // saved project (one with nothing in it never is).
+  const exportReason = runningLabel
+    ? navigating
+      ? runningLabel
+      : `${runningLabel} · ${t("bundle.exportBusy")}`
+    : projectId === null
+      ? t("bundle.exportUnsaved")
+      : null;
 
   const goHome = useCallback(async () => {
     setMenuOpen(false);
@@ -338,6 +357,34 @@ export default function ProjectSwitcher() {
                   icon={AppWindow}
                   label={t(isElectron ? "switcher.newWindow" : "switcher.newTab")}
                   onSelect={() => openAlongside()}
+                />
+              </div>
+
+              <div className="border-t border-zinc-100 p-1.5 dark:border-zinc-800">
+                {exportReason && (
+                  <span id={exportReasonId} className="sr-only">
+                    {exportReason}
+                  </span>
+                )}
+                <ActionItem
+                  icon={FolderOutput}
+                  label={t("bundle.exportProject")}
+                  disabledReason={exportReason}
+                  describedBy={exportReasonId}
+                  onSelect={() => {
+                    // Focus goes back to the trigger, and from the dialog back there.
+                    setMenuOpen(false);
+                    useBundleRequests.getState().requestExport(null);
+                  }}
+                />
+                <ActionItem
+                  icon={FolderInput}
+                  label={t("bundle.importProject")}
+                  onSelect={() => {
+                    setMenuOpen(false);
+                    // Still inside the click, as a file picker requires.
+                    pickProjectBundle(useBundleRequests.getState().requestImport);
+                  }}
                 />
               </div>
 

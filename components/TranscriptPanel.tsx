@@ -42,7 +42,7 @@ import { useTranscriptPlayheadFollow } from "@/hooks/useTranscriptPlayheadFollow
 import { useWordAnchorFloating } from "@/hooks/useWordAnchorFloating";
 import { useCutRanges } from "@/hooks/useCutRanges";
 import { findActiveWordId, groupWordsBySpeaker } from "@/lib/transcript";
-import { isTypingTarget } from "@/lib/keyboard";
+import { isInModalDialog, isTypingTarget } from "@/lib/keyboard";
 import { useI18n } from "./I18nProvider";
 import { localizeRuntimeMessage } from "@/lib/i18n";
 
@@ -223,8 +223,7 @@ export default function TranscriptPanel() {
 
   const deletedCount = useMemo(() => cutOutIds.size, [cutOutIds]);
   const handleImportTranscript = useCallback(
-    async (files: FileList | null) => {
-      const file = files?.[0];
+    async (file: File | undefined) => {
       if (!file) return;
       if (!isTranscriptFile(file)) {
         alert(t("transcript.invalidFile"));
@@ -330,7 +329,7 @@ export default function TranscriptPanel() {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (isTypingTarget(e.target)) return;
+      if (isTypingTarget(e.target) || isInModalDialog(e.target)) return;
       if (selectedWordIds.length === 0) return;
       e.preventDefault();
       clearSelection();
@@ -343,7 +342,7 @@ export default function TranscriptPanel() {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.key !== "@" || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (isTypingTarget(e.target)) return;
+      if (isTypingTarget(e.target) || isInModalDialog(e.target)) return;
       if (!selection || assigningSpeaker || correcting) return;
       e.preventDefault();
       openSpeakerAssign();
@@ -391,9 +390,11 @@ export default function TranscriptPanel() {
                   // Keep in the layout tree — display:none can block the OS picker.
                   className="sr-only"
                   onChange={(e) => {
-                    const files = e.target.files;
+                    // Take the File itself before clearing the input: in
+                    // Chromium, clearing empties the FileList object in place.
+                    const file = e.target.files?.[0];
                     e.target.value = "";
-                    void handleImportTranscript(files);
+                    void handleImportTranscript(file);
                   }}
                 />
               </label>

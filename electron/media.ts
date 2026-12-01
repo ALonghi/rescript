@@ -292,6 +292,16 @@ function ownedMedia(event: IpcMainInvokeEvent, id: unknown): MediaEntry | null {
   return entry && entry.owner === event.sender.id ? entry : null;
 }
 
+/**
+ * Disk path of media `id` if renderer `owner` registered it (a path it picked,
+ * or a staged copy). For other main-process modules, e.g. ./bundle.ts.
+ */
+export function ownedMediaPath(owner: number, id: unknown): string | null {
+  if (typeof id !== "string") return null;
+  const entry = media.get(id);
+  return entry && entry.owner === owner ? entry.path : null;
+}
+
 function ownedOutput(event: IpcMainInvokeEvent, id: unknown): OutputEntry | null {
   if (typeof id !== "string") return null;
   const entry = outputs.get(id);

@@ -12,3 +12,12 @@ export function isTypingTarget(target: EventTarget | null): boolean {
   if (el.tagName === "TEXTAREA") return true;
   return el.tagName === "INPUT" && (el as HTMLInputElement).type !== "file";
 }
+
+/**
+ * Whether a key event happened inside a modal dialog (`aria-modal="true"`,
+ * e.g. the project bundle dialog). Such a dialog owns the keyboard: the
+ * editor's document-level shortcuts must not act on the project behind it.
+ */
+export function isInModalDialog(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest('[aria-modal="true"]') !== null;
+}
