@@ -12,7 +12,6 @@ import {
 } from "lucide-react";
 import { useEditorStore, type ExportResult } from "@/lib/store";
 import { reportError } from "@/lib/sentry";
-import { trackEvent } from "@/lib/telemetry";
 import { formatTime, getCutRanges, getEditedDuration, getKeepRanges } from "@/lib/edits";
 import {
   defaultExportResolution,
@@ -289,18 +288,6 @@ export default function ExportDialog() {
           ? { kind: "file", outputId: result.outputId, size: result.size }
           : { kind: "blob", url: URL.createObjectURL(result.blob) };
       setExportResult(next);
-      trackEvent("export_completed", {
-        kind: activeTab,
-        format: activeTab === "audio" ? audioFormat : videoFormat,
-        engine: result.engine,
-        ...(activeTab === "audio" ? {} : { resolution }),
-        ...(result.engine === "native" && activeTab !== "audio"
-          ? {
-              hardwareDecode: result.hardwareDecode,
-              hardwareEncode: result.hardwareEncode,
-            }
-          : {}),
-      });
     } catch (err) {
       if (!stillCurrent()) return;
       // The message we show is friendly and lossy — "Export failed while
@@ -370,13 +357,6 @@ export default function ExportDialog() {
         ...(textSupportsSpeakerLabels ? { speakerLabels } : {}),
       });
       setError(null);
-      trackEvent("export_completed", {
-        kind: "transcript",
-        format: textFormat,
-        ...(textSupportsTimestamps ? { timestamps: includeTimestamps } : {}),
-        ...(textSupportsShortCues ? { shortCues } : {}),
-        ...(textSupportsSpeakerLabels ? { speakerLabels } : {}),
-      });
     } catch (err) {
       setError(err instanceof Error ? err.message : en["error.export"]);
     }
@@ -418,7 +398,6 @@ export default function ExportDialog() {
         height,
         sourceFrameRate,
       });
-      trackEvent("export_completed", { kind: "timeline", format: timelineFormat });
     } catch (err) {
       setError(err instanceof Error ? err.message : en["error.timelineExport"]);
     } finally {

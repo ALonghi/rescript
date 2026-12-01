@@ -10,7 +10,7 @@ import { VAD_SAMPLE_RATE } from "@/lib/vad";
 import { isNetworkError } from "@/lib/network";
 import { isElectron } from "@/lib/platform";
 import { reportError } from "@/lib/sentry";
-import { startSessionReporting } from "@/lib/telemetry";
+import { syncTelemetryPref } from "@/lib/telemetry";
 import { useMediaEngineSupport } from "@/hooks/useMediaEngineSupport";
 import { useDesktopMenu } from "@/hooks/useDesktopMenu";
 import { useProjectSession } from "@/hooks/useProjectSession";
@@ -225,9 +225,8 @@ export default function Editor() {
     [engineReady, startMenuFile, t]
   );
 
-  // Daily-active signal: reports the launch, then again on each day rollover so
-  // a long-running window doesn't look churned.
-  useEffect(() => startSessionReporting(), []);
+  // Keeps the desktop shell's copy of the crash-report preference in sync.
+  useEffect(() => syncTelemetryPref(), []);
 
   // Processing pipeline: load ffmpeg -> extract audio -> (maybe) transcribe.
   // Restored projects already have words; they only need PCM for the waveform.

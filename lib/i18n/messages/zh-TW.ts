@@ -22,7 +22,7 @@ export const zhTW: Record<MessageKey, string> = {
   "settings.interfaceLanguage": "介面語言",
   "settings.privacy": "隱私",
   "settings.helpImprove": "協助改善應用程式",
-  "settings.telemetryHelp": "傳送匿名功能使用統計與當機報告。",
+  "settings.telemetryHelp": "傳送匿名當機報告。",
   "settings.support": "支援 / 意見回饋",
   "settings.reportIssue": "回報問題",
   "settings.homepage": "首頁",

@@ -22,7 +22,7 @@ export const zhCN: Record<MessageKey, string> = {
   "settings.interfaceLanguage": "界面语言",
   "settings.privacy": "隐私",
   "settings.helpImprove": "帮助改进应用",
-  "settings.telemetryHelp": "发送匿名功能使用统计和崩溃报告。",
+  "settings.telemetryHelp": "发送匿名崩溃报告。",
   "settings.support": "支持与反馈",
   "settings.reportIssue": "报告问题",
   "settings.homepage": "主页",

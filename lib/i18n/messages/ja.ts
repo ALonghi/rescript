@@ -22,7 +22,7 @@ export const ja: Record<MessageKey, string> = {
   "settings.interfaceLanguage": "表示言語",
   "settings.privacy": "プライバシー",
   "settings.helpImprove": "アプリの改善に協力",
-  "settings.telemetryHelp": "匿名の機能利用統計とクラッシュレポートを送信します。",
+  "settings.telemetryHelp": "匿名のクラッシュレポートを送信します。",
   "settings.support": "サポート / フィードバック",
   "settings.reportIssue": "問題を報告",
   "settings.homepage": "ホームページ",

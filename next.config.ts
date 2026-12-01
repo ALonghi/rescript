@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import type { NextConfig } from "next";
 
-// Telemetry reports which version is in use, so the client needs the version at
-// build time. Read from package.json rather than duplicated in a constant that
+// Crash reports carry the app version, so the client needs it at build time.
+// Read from package.json rather than duplicated in a constant that
 // `npm version` would silently leave stale.
 const { version } = JSON.parse(
   readFileSync(new URL("./package.json", import.meta.url), "utf8")
@@ -38,10 +38,8 @@ const nextConfig: NextConfig = {
         // cross-origin-isolated contexts. It has to be "require-corp" rather
         // than the laxer "credentialless": WebKit never shipped credentialless
         // and treats it as unsafe-none, which left every Safari user staring at
-        // "This browser can't run the editor". Every cross-origin subresource
-        // we load opts in — gtag.js and the analytics proxy on
-        // www.getrescript.com both send Cross-Origin-Resource-Policy, and model
-        // downloads are CORS-mode fetches, which COEP allows regardless.
+        // "This browser can't run the editor". Model downloads are CORS-mode
+        // fetches, which COEP allows regardless.
         async headers() {
           return [
             {

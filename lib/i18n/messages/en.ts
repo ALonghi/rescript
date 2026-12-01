@@ -21,7 +21,7 @@ export const en = {
   "settings.interfaceLanguage": "Interface language",
   "settings.privacy": "Privacy",
   "settings.helpImprove": "Help improve the app",
-  "settings.telemetryHelp": "Send anonymous feature usage statistics and crash reports.",
+  "settings.telemetryHelp": "Send anonymous crash reports.",
   "settings.support": "Support / feedback",
   "settings.reportIssue": "Report an issue",
   "settings.homepage": "Homepage",

@@ -22,7 +22,7 @@ export const ko: Record<MessageKey, string> = {
   "settings.interfaceLanguage": "인터페이스 언어",
   "settings.privacy": "개인정보",
   "settings.helpImprove": "앱 개선에 참여",
-  "settings.telemetryHelp": "익명의 기능 사용 통계와 충돌 보고서를 보냅니다.",
+  "settings.telemetryHelp": "익명의 충돌 보고서를 보냅니다.",
   "settings.support": "지원 / 피드백",
   "settings.reportIssue": "문제 신고",
   "settings.homepage": "홈페이지",
