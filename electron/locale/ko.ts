@@ -9,6 +9,8 @@ export const ko: Record<DesktopMessageKey, string> = {
   deleteAllProjects: "모든 프로젝트 삭제…",
   newWindow: "새로운 윈도우",
   showAllProjects: "모든 프로젝트 보기…",
+  importProject: "프로젝트 가져오기…",
+  exportProject: "프로젝트 내보내기…",
   edit: "편집",
   undo: "실행 취소",
   redo: "다시 실행",

@@ -14,7 +14,9 @@ export type MenuCommand =
   /** Leave the editor for the upload screen (an intercepted window close). */
   | { type: "close-project" }
   /** File › Show All Projects: save, then go back to the projects home screen. */
-  | { type: "show-projects" };
+  | { type: "show-projects" }
+  /** File › Export Project…: export the project open in this window as a .rescript bundle. */
+  | { type: "export-project" };
 
 /** Why a native media call didn't succeed (mirrors `MediaFailure` in electron/media.ts). */
 export type NativeMediaFailure =
@@ -87,6 +89,46 @@ export interface RescriptDesktopMedia {
   discardExport: (outputId: string) => Promise<NativeMediaResult>;
 }
 
+/** Why a bundle write didn't succeed (mirrors `Fail` in electron/bundle.ts). */
+export type NativeBundleFailure = "invalid" | "cancelled" | "failed" | "no-space";
+
+export type NativeBundleResult<T = object> =
+  | ({ ok: true } & T)
+  | { ok: false; code: NativeBundleFailure; detail?: string };
+
+/** Writes .rescript bundles to disk from the main process (electron/bundle.ts via preload). */
+export interface RescriptDesktopBundle {
+  /** Native Save dialog, then open `<chosen>.partial` for writing. `cancelled` if dismissed. */
+  begin: (
+    defaultName: string,
+    title: string
+  ) => Promise<NativeBundleResult<{ writeId: string; name: string }>>;
+  /** Append bytes (at most 64 MiB per call). */
+  write: (writeId: string, bytes: Uint8Array) => Promise<NativeBundleResult>;
+  /** Rewrite a few bytes already written (a header's CRC). */
+  patch: (writeId: string, offset: number, bytes: Uint8Array) => Promise<NativeBundleResult>;
+  /** Append a path-less File in chunks; resolves the CRC-32 of its bytes. */
+  writeFile: (
+    writeId: string,
+    file: File,
+    onProgress?: (done: number) => void
+  ) => Promise<NativeBundleResult<{ crc: number; size: number }>>;
+  /** Append media registered with the media engine (copied file to file); resolves its CRC-32. */
+  writeMedia: (
+    writeId: string,
+    mediaId: string,
+    size: number,
+    onProgress?: (done: number) => void
+  ) => Promise<NativeBundleResult<{ crc: number; size: number }>>;
+  /** Commit (rename into place) or discard. */
+  end: (
+    writeId: string,
+    commit: boolean
+  ) => Promise<NativeBundleResult<{ savedId: string; name: string; size: number }>>;
+  /** Show a committed bundle in the file manager. */
+  reveal: (savedId: string) => Promise<NativeBundleResult>;
+}
+
 /** Desktop bridge exposed by electron/preload.ts when running inside Electron. */
 export interface RescriptDesktop {
   platform: NodeJS.Platform;
@@ -135,6 +177,8 @@ export interface RescriptDesktop {
   onFullScreenChange: (callback: (value: boolean) => void) => () => void;
   /** Native media engine. Absent in desktop builds that predate it. */
   media?: RescriptDesktopMedia;
+  /** Project bundle writer. Absent in desktop builds that predate it. */
+  bundle?: RescriptDesktopBundle;
 }
 
 declare global {
@@ -143,6 +187,8 @@ declare global {
     /** Opens the media picker. Set by the renderer, called by the main process
      *  through executeJavaScript so the dialog gets a user activation. */
     rescriptOpenFilePicker?: () => void;
+    /** Opens the .rescript bundle picker (File › Import Project…), the same way. */
+    rescriptOpenBundlePicker?: () => void;
   }
 }
 

@@ -17,6 +17,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { initMainSentry, setMainTelemetryEnabled } from "./sentry";
 import { initAutoUpdater } from "./updater";
 import { registerMediaIpc } from "./media";
+import { registerBundleIpc } from "./bundle";
 import {
   buildAppMenu,
   setRecentProjects,
@@ -330,6 +331,24 @@ function setActiveProject(win: BrowserWindow, project: ActiveProject | null): vo
     pendingProjects.delete(contents);
   }
   win.setTitle(windowTitle(project ?? undefined));
+  // File › Export Project… follows whether the focused window has a project.
+  refreshMenuIfChanged();
+}
+
+/** Whether the focused window has a project open, for File › Export Project…. */
+function focusedWindowHasProject(): boolean {
+  const win = preferredWindow();
+  return win !== undefined && activeProjects.has(win.webContents);
+}
+
+let menuExportEnabled = false;
+
+/** Rebuild the menu when the Export item's enabled state would change. */
+function refreshMenuIfChanged(): void {
+  const next = focusedWindowHasProject();
+  if (next === menuExportEnabled) return;
+  menuExportEnabled = next;
+  buildAppMenu();
 }
 
 /** Validate an `{ id, name }` the renderer sent. Names become window titles,
@@ -349,12 +368,14 @@ function isProjectId(value: unknown): value is string {
 }
 
 function deliverMenuCommand(contents: WebContents, command: MenuCommand): void {
-  if (command.type === "open-file") {
+  if (command.type === "open-file" || command.type === "import-project") {
     // Chromium only opens a file chooser under user activation, which an IPC
     // message doesn't carry — the click() is silently dropped. executeJavaScript
     // can grant one, so the picker is driven that way instead.
+    const picker =
+      command.type === "open-file" ? "rescriptOpenFilePicker" : "rescriptOpenBundlePicker";
     void contents
-      .executeJavaScript("window.rescriptOpenFilePicker?.()", true)
+      .executeJavaScript(`window.${picker}?.()`, true)
       .catch((err: unknown) => console.error("Failed to open the file picker.", err));
     return;
   }
@@ -693,6 +714,8 @@ if (!gotLock) {
   });
   // Native ffmpeg for audio extraction and export (see ./media.ts).
   registerMediaIpc();
+  // Writing project bundles (.rescript) to disk (see ./bundle.ts).
+  registerBundleIpc();
 
   // The first quit (⌘Q, File › Quit, the last window closing elsewhere than
   // macOS) waits — at most QUIT_FLUSH_TIMEOUT_MS — for every window to save
@@ -723,7 +746,9 @@ if (!gotLock) {
     buildAppMenu({
       dispatch: dispatchMenuCommand,
       newWindow: () => openWindow(null),
+      canExportProject: focusedWindowHasProject,
     });
+    app.on("browser-window-focus", refreshMenuIfChanged);
     createWindow();
     // Installing quits the app itself (and on macOS closes the windows before
     // before-quit can hold anything), so the windows save first.

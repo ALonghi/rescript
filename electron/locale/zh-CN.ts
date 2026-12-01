@@ -9,6 +9,8 @@ export const zhCN: Record<DesktopMessageKey, string> = {
   deleteAllProjects: "删除所有项目…",
   newWindow: "新建窗口",
   showAllProjects: "显示所有项目…",
+  importProject: "导入项目…",
+  exportProject: "导出项目…",
   edit: "编辑",
   undo: "撤销",
   redo: "重做",

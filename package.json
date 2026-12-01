@@ -33,7 +33,7 @@
     "test:tooling": "bun tests/file-length-test.ts",
     "test:transcription": "bun tests/asr-words-test.ts && bun tests/align-test.ts && bun tests/forced-align-test.ts && bun tests/diarize-test.ts && bun tests/vad-test.ts && bun tests/vad-regression-test.ts",
     "test:i18n": "bun tests/i18n-test.ts",
-    "test:projects": "bun tests/projects-test.ts && bun tests/project-library-test.ts && bun tests/project-save-test.ts && bun tests/quit-flush-test.ts",
+    "test:projects": "bun tests/projects-test.ts && bun tests/project-library-test.ts && bun tests/project-save-test.ts && bun tests/quit-flush-test.ts && bun tests/bundle-zip-test.ts && bun tests/project-bundle-test.ts",
     "test:timeline": "bun tests/serialize-timeline-test.ts && bun tests/blend-test.ts && bun tests/playback-rate-test.ts",
     "test:ffmpeg": "bun tests/ffmpeg-watchdog-test.ts && bun tests/ffmpeg-core-test.ts && bun tests/export-args-test.ts && bun tests/native-ffmpeg-test.ts",
     "test:security": "bun tests/parse-transcript-test.ts && bun tests/sentry-scrub-test.ts && bun tests/electron-security-test.ts",

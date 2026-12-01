@@ -5,6 +5,7 @@ import { isElectron } from "@/lib/platform";
 import { deleteProjects, listProjects } from "@/lib/projects";
 import { goToProjects, openProjectHere } from "@/lib/projectNavigation";
 import { onProjectsChanged } from "@/lib/projectSync";
+import { pickProjectBundle } from "@/lib/projectBundle";
 import { useEditorStore } from "@/lib/store";
 import type { MenuCommand } from "@/types/rescript-desktop";
 import { useI18n } from "@/components/I18nProvider";
@@ -146,13 +147,17 @@ export function useDesktopMenu(openFilePicker: () => void, ready: boolean): void
     [syncRecents, t]
   );
 
-  // File › Open Project… reaches the picker here rather than over the command
-  // channel; see the note on the parameter.
+  // File › Open Project… and File › Import Project… reach their pickers here
+  // rather than over the command channel; see the note on the parameter. A
+  // picked bundle goes to the bundle UI as a request.
   useEffect(() => {
     if (!isElectron) return;
     window.rescriptOpenFilePicker = openFilePicker;
+    window.rescriptOpenBundlePicker = () =>
+      pickProjectBundle((file) => useEditorStore.getState().requestBundleImport(file));
     return () => {
       delete window.rescriptOpenFilePicker;
+      delete window.rescriptOpenBundlePicker;
     };
   }, [openFilePicker]);
 
@@ -170,6 +175,12 @@ export function useDesktopMenu(openFilePicker: () => void, ready: boolean): void
         case "close-project":
         case "show-projects":
           void showProjects();
+          return;
+        // File › Export Project… (only enabled while a project is open here).
+        case "export-project":
+          if (useEditorStore.getState().videoFile) {
+            useEditorStore.getState().requestBundleExport(null);
+          }
           return;
       }
     },
