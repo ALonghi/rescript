@@ -318,16 +318,22 @@ export default function Editor() {
   // The desktop shell opens as a small upload window and grows once the
   // three-pane editor takes over (and shrinks back on "start over").
   // Cover the swap with a brief overlay so the layout reflow isn't visible
-  // while the window animates between sizes.
+  // while the window animates between sizes. The overlay's own effect hides
+  // it, so nothing else re-running (a status change mid-swap — preparing →
+  // transcribing → error can all land within those few hundred ms — or a
+  // StrictMode remount) can cancel that timer and leave it up for good.
+  const idle = status === "idle";
   useEffect(() => {
-    const idle = status === "idle";
     window.rescriptDesktop?.setWindowMode(idle ? "compact" : "expanded");
     if (!isElectron || wasIdle.current === idle) return;
     wasIdle.current = idle;
     setModeTransitioning(true);
+  }, [idle]);
+  useEffect(() => {
+    if (!modeTransitioning) return;
     const timer = window.setTimeout(() => setModeTransitioning(false), WINDOW_MODE_OVERLAY_MS);
     return () => window.clearTimeout(timer);
-  }, [status]);
+  }, [modeTransitioning]);
 
   // Global shortcuts: space = play/pause, < / > = slower / faster,
   // ⌘Z / ⇧⌘Z = undo / redo, S = split,
@@ -347,6 +353,9 @@ export default function Editor() {
       // A modal dialog owns the keyboard: Space presses its buttons, and the
       // project behind it can't be edited (or undone) from there.
       if (isInModalDialog(e.target)) return;
+      // A panel of controls (the caption panel) keeps Space for the focused
+      // button / radio / switch, as a keyboard user expects.
+      if (e.code === "Space" && popup?.hasAttribute("data-own-space")) return;
       // A popup panel (e.g. the speed control) keeps transport keys — Space,
       // < / > — but must not edit the transcript behind it either.
       const inPopup = popup != null;

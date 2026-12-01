@@ -441,6 +441,7 @@ export const fr: Record<MessageKey, string> = {
   "captions.sample": "Dites-le très fort",
   "captions.note": "Incrustés dans les exports vidéo. Pour changer les mots, modifiez la transcription.",
   "captions.noWords": "Il n’y a pas encore de mots à sous-titrer.",
+  "captions.unsupportedChars": "Certains caractères ne peuvent pas être affichés avec les polices des sous-titres et apparaîtront comme des carrés : {chars}",
   "export.captions": "Sous-titres",
   "export.captionsBurnIn": "Incruster les sous-titres",
   "export.captionsModified": "{preset}, modifié",

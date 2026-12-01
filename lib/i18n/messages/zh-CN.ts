@@ -447,6 +447,7 @@ export const zhCN: Record<MessageKey, string> = {
   "captions.sample": "大声 说 出来",
   "captions.note": "字幕会烧录进导出的视频。要修改文字，请编辑转录文本。",
   "captions.noWords": "还没有可以做成字幕的词。",
+  "captions.unsupportedChars": "部分字符无法用字幕字体显示，将显示为方框：{chars}",
   "export.captions": "字幕",
   "export.captionsBurnIn": "烧录字幕",
   "export.captionsModified": "{preset}（已修改）",

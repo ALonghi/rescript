@@ -133,7 +133,7 @@ const captionFontsSrc = join(root, "assets/caption-fonts");
 const captionFontsDst = join(root, "public/vendor/caption-fonts");
 mkdirSync(captionFontsDst, { recursive: true });
 for (const f of readdirSync(captionFontsSrc)) {
-  if (/\.(ttf|txt)$/.test(f)) cpSync(join(captionFontsSrc, f), join(captionFontsDst, f));
+  if (/\.(ttf|ttc|txt)$/.test(f)) cpSync(join(captionFontsSrc, f), join(captionFontsDst, f));
 }
 
 console.log(

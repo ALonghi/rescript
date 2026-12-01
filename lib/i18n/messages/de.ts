@@ -441,6 +441,7 @@ export const de: Record<MessageKey, string> = {
   "captions.sample": "Sag es laut",
   "captions.note": "Wird in Videoexporte eingebrannt. Um den Wortlaut zu ändern, bearbeite das Transkript.",
   "captions.noWords": "Es gibt noch keine Wörter für Untertitel.",
+  "captions.unsupportedChars": "Einige Zeichen kann keine der Untertitelschriften darstellen; sie erscheinen als Kästchen: {chars}",
   "export.captions": "Untertitel",
   "export.captionsBurnIn": "Untertitel einbrennen",
   "export.captionsModified": "{preset}, geändert",

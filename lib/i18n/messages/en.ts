@@ -448,6 +448,7 @@ export const en = {
   "captions.sample": "Say it loud",
   "captions.note": "Burned into video exports. To change the words, edit the transcript.",
   "captions.noWords": "There are no words to caption yet.",
+  "captions.unsupportedChars": "Some characters can't be drawn with the caption fonts and will show as boxes: {chars}",
   "export.captions": "Captions",
   "export.captionsBurnIn": "Burn in captions",
   "export.captionsModified": "{preset}, modified",

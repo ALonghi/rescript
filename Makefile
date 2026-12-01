@@ -46,6 +46,7 @@ node-check:
 
 setup: node-check ## Install dependencies (clean, from the lockfile)
 	bun install --frozen-lockfile
+	bun run fetch:fonts --optional
 
 update: ## Pull the current branch and reinstall dependencies
 	git pull --ff-only

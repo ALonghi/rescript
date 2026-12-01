@@ -18,8 +18,11 @@ export interface CaptionsSlice {
   captions: CaptionSettings;
   /** Turn burned-in captions (and the preview overlay) on or off. */
   setCaptionsEnabled: (enabled: boolean) => void;
-  /** Switch to a preset's style, discarding tweaks. */
-  applyCaptionPreset: (preset: CaptionPresetId) => void;
+  /**
+   * Switch to a preset: its own style, or `style` (that preset's earlier
+   * tweaks) when given — one change, one save.
+   */
+  applyCaptionPreset: (preset: CaptionPresetId, style?: CaptionStyle) => void;
   /** Change some style fields, keeping the preset it started from. */
   updateCaptionStyle: (patch: Partial<CaptionStyle>) => void;
 }
@@ -38,8 +41,10 @@ export function createCaptionsSlice(
       set((s) => ({ captions: { ...s.captions, enabled } }));
       onChange();
     },
-    applyCaptionPreset: (preset) => {
-      set((s) => ({ captions: { ...s.captions, preset, style: CAPTION_PRESETS[preset] } }));
+    applyCaptionPreset: (preset, style) => {
+      set((s) => ({
+        captions: { ...s.captions, preset, style: style ?? CAPTION_PRESETS[preset] },
+      }));
       onChange();
     },
     updateCaptionStyle: (patch) => {

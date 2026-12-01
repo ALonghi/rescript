@@ -14,9 +14,20 @@
  * concatenated (see `buildVideoExport`), so each caption stays on exactly the
  * frames it was spoken over however the cuts round to frame boundaries.
  */
+import { wordSeparator } from "./captionCues";
+import {
+  CJK_FONT,
+  CJK_REGIONS,
+  captionRuns,
+  cjkFamily,
+  runFontMetrics,
+  type CjkRegion,
+  type RunFont,
+} from "./captionFonts";
 import {
   CAPTION_FONTS,
   captionMetrics,
+  emPerAssUnit,
   parseCaptionStyle,
   type CaptionStyle,
   type FrameSize,
@@ -44,6 +55,11 @@ export interface CaptionTrack {
   frame: FrameSize;
   /** Sorted by time and non-overlapping. */
   cues: CaptionTrackCue[];
+  /**
+   * The Noto Sans CJK face Chinese / Japanese / Korean text falls back to;
+   * absent when no text needs it.
+   */
+  cjk?: CjkRegion;
 }
 
 /** Everything an export needs to burn captions in. */
@@ -158,10 +174,52 @@ function fixed(n: number): string {
   return String(Math.round(n * 100) / 100);
 }
 
+/** The font files `burnIn` draws with: the style's, plus any fallback its text needs. */
+export function captionFontFiles({ style, track }: CaptionBurnIn): string[] {
+  const used = new Set<RunFont>(["primary"]);
+  for (const cue of track.cues) {
+    for (const line of cue.lines) {
+      for (const word of line) for (const run of captionRuns(word.text, style.font)) used.add(run.font);
+    }
+  }
+  const files = [CAPTION_FONTS[style.font].file];
+  if (used.has("inter")) files.push(CAPTION_FONTS.inter.file);
+  if (used.has("cjk")) files.push(CJK_FONT.file);
+  return [...new Set(files)];
+}
+
+/**
+ * A word as ASS text: escaped, with each run another font has to draw
+ * wrapped in `\fn` / `\fs` / `\b` overrides (sized so its em matches the
+ * style font's) and the style font restored after it.
+ */
+function wordAss(text: string, style: CaptionStyle, emPx: number, cjk: CjkRegion): string {
+  const primary = CAPTION_FONTS[style.font];
+  const fontTag = (family: string, size: number, weight: number) =>
+    `{\\fn${family}\\fs${fixed(size)}\\b${weight}}`;
+  let out = "";
+  for (const run of captionRuns(text, style.font)) {
+    const escaped = escapeAssText(run.text);
+    if (run.font === "primary" || run.font === "missing") {
+      out += escaped;
+      continue;
+    }
+    const metrics = runFontMetrics(style.font, run.font);
+    const family = run.font === "cjk" ? cjkFamily(cjk) : CAPTION_FONTS.inter.assFamily;
+    const weight = run.font === "cjk" ? CJK_FONT.weight : CAPTION_FONTS.inter.weight;
+    out +=
+      fontTag(family, emPx / emPerAssUnit(metrics), weight) +
+      escaped +
+      fontTag(primary.assFamily, emPx / primary.emPerAssUnit, primary.weight);
+  }
+  return out;
+}
+
 /** The ASS script for `burnIn`: one style, one dialogue line per {@link captionEvents} entry. */
 export function buildCaptionAss({ style, track }: CaptionBurnIn): string {
   const font = CAPTION_FONTS[style.font];
   const m = captionMetrics(style, track.frame);
+  const cjk = track.cjk ?? "sc";
   const width = Math.round(track.frame.width);
   const height = Math.round(track.frame.height);
   const primary = assColor(style.color);
@@ -196,22 +254,29 @@ export function buildCaptionAss({ style, track }: CaptionBurnIn): string {
     "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
   ];
 
+  // Each cue's words as ASS, built once and reused by its per-word events.
+  let cached = -1;
+  let words: string[][] = [];
   const dialogue: string[] = [];
   for (const event of captionEvents(track, style)) {
     const start = assTime(event.start);
     const end = assTime(event.end);
     if (start === end) continue;
     const cue = track.cues[event.cue];
+    if (cached !== event.cue) {
+      cached = event.cue;
+      words = cue.lines.map((line) => line.map((w) => wordAss(w.text, style, m.emPx, cjk)));
+    }
     let index = 0;
     const text = cue.lines
-      .map((line) =>
+      .map((line, li) =>
         line
-          .map((word) => {
-            const escaped = escapeAssText(word.text);
+          .map((word, wi) => {
+            const sep = wi > 0 ? wordSeparator(line[wi - 1].text, word.text) : "";
             const on = captionWordLit(style, event, index++);
-            return on ? `${litTag}${escaped}${unlitTag}` : escaped;
+            return sep + (on ? `${litTag}${words[li][wi]}${unlitTag}` : words[li][wi]);
           })
-          .join(" ")
+          .join("")
       )
       .join("\\N");
     dialogue.push(`Dialogue: 0,${start},${end},Caption,,0,0,0,,${text}`);
@@ -278,5 +343,14 @@ export function parseCaptionBurnIn(value: unknown): CaptionBurnIn | null {
     }
     parsed.push({ start, end, lines: outLines });
   }
-  return { style, track: { frame: { width: w, height: h }, cues: parsed } };
+  const { cjk } = rawTrack as Record<string, unknown>;
+  if (cjk !== undefined && !CJK_REGIONS.includes(cjk as CjkRegion)) return null;
+  return {
+    style,
+    track: {
+      frame: { width: w, height: h },
+      cues: parsed,
+      ...(cjk !== undefined ? { cjk: cjk as CjkRegion } : {}),
+    },
+  };
 }

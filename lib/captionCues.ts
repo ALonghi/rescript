@@ -79,7 +79,7 @@ export function buildCues<W extends CueWord>(
     const cue: Cue<W> = {
       start: batch[0].start,
       end: Math.max(batch[batch.length - 1].end, batch[0].start + 0.02),
-      text: joinWords(batch),
+      text: joinCueWords(batch),
       speaker: batch[0].speaker,
       words: batch,
     };
@@ -95,13 +95,13 @@ export function buildCues<W extends CueWord>(
       !endsSentence(prev.text) &&
       cue.start - prev.end <= gap &&
       cue.end - cue.start < 1.25 &&
-      cue.text.length <= 24 &&
+      displayWidth(cue.text) <= 24 &&
       cue.end - prev.start <= maxDuration &&
-      wrapCueLines(`${prev.text} ${cue.text}`, lineChars).length <= maxLines
+      wrapCueLines(joinCueWords([...prev.words, ...cue.words]), lineChars).length <= maxLines
     ) {
       prev.end = cue.end;
-      prev.text = `${prev.text} ${cue.text}`;
       prev.words = [...prev.words, ...cue.words];
+      prev.text = joinCueWords(prev.words);
       return;
     }
     cues.push(cue);
@@ -109,7 +109,7 @@ export function buildCues<W extends CueWord>(
 
   const wouldOverflow = (next: W): boolean => {
     if (!shortCues || batch.length === 0) return false;
-    const text = `${joinWords(batch)} ${next.text}`;
+    const text = joinCueWords([...batch, next]);
     const duration = next.end - batch[0].start;
     if (duration > maxDuration) return true;
     // Let a short lowercase sentence-final token finish the current cue
@@ -117,12 +117,12 @@ export function buildCues<W extends CueWord>(
     if (
       layout.absorbOrphans &&
       endsSentence(next.text) &&
-      next.text.length <= 24 &&
+      displayWidth(next.text) <= 24 &&
       !/^\p{Lu}/u.test(next.text)
     ) {
       return false;
     }
-    return wrapCueLines(text, lineChars).length > maxLines || text.length > maxChars;
+    return wrapCueLines(text, lineChars).length > maxLines || displayWidth(text) > maxChars;
   };
 
   for (const w of words) {
@@ -139,8 +139,62 @@ export function buildCues<W extends CueWord>(
   return cues;
 }
 
-function joinWords(words: CueWord[]): string {
-  return words.map((w) => w.text).join(" ");
+/**
+ * Scripts written without spaces between words. ASR emits them as separate
+ * tokens (often one per character), which must not be spaced out when joined.
+ */
+const NO_SPACE_SCRIPT =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Bopomofo}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}\u3000-\u303f\uff00-\uffef]/u;
+
+/** What goes between two words: nothing where either side's script has no spaces. */
+export function wordSeparator(before: string, after: string): string {
+  const last = [...before].pop() ?? "";
+  const first = [...after][0] ?? "";
+  return NO_SPACE_SCRIPT.test(last) || NO_SPACE_SCRIPT.test(first) ? "" : " ";
+}
+
+/** Join words with {@link wordSeparator}: "the quick fox", "今日は晴れ", "我用 iPhone" stays "我用iPhone". */
+export function joinCueWords(words: readonly { text: string }[]): string {
+  let out = "";
+  for (const w of words) out += out ? wordSeparator(out, w.text) + w.text : w.text;
+  return out;
+}
+
+/** East Asian Wide / Fullwidth characters (and emoji), which take two columns. */
+const WIDE =
+  /[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua000-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1f64f}\u{1f900}-\u{1f9ff}\u{20000}-\u{3fffd}]/u;
+const graphemeSegmenter =
+  typeof Intl !== "undefined" && "Segmenter" in Intl
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+    : null;
+
+/**
+ * User-perceived characters, so a break never splits an emoji sequence or a
+ * letter from its combining accent. Code points where Intl.Segmenter is missing.
+ */
+export function graphemes(text: string): string[] {
+  if (!graphemeSegmenter) return [...text];
+  return Array.from(graphemeSegmenter.segment(text), (s) => s.segment);
+}
+
+/** Whether `text` has any wide (two-column) character. */
+export function hasWideChars(text: string): boolean {
+  return WIDE.test(text);
+}
+
+/** Characters that take no column of their own. */
+const ZERO_WIDTH = /[\p{M}\u200b-\u200f\u2060\ufe00-\ufe0f]/u;
+
+/**
+ * Width in columns, the unit line lengths are counted in: one per character,
+ * two for a wide (CJK) one, none for combining marks and joiners — so a
+ * 42-column line holds 42 Latin letters or 21 Chinese characters. Equals
+ * `text.length` for ASCII.
+ */
+export function displayWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) width += WIDE.test(ch) ? 2 : ZERO_WIDTH.test(ch) ? 0 : 1;
+  return width;
 }
 
 /** True when a word looks like the end of a sentence (ASR usually keeps the mark). */
@@ -149,8 +203,9 @@ export function endsSentence(text: string): boolean {
 }
 
 /**
- * Wrap text to lines of at most `maxChars` characters, breaking at spaces.
- * A single word longer than a line is hard-broken.
+ * Wrap text to lines of at most `maxChars` columns ({@link displayWidth}),
+ * breaking at spaces. A run longer than a line — one over-long word, or
+ * unspaced CJK text — is broken between characters.
  */
 export function wrapCueLines(text: string, maxChars: number): string[] {
   const words = text.split(/\s+/).filter(Boolean);
@@ -159,19 +214,22 @@ export function wrapCueLines(text: string, maxChars: number): string[] {
   let current = "";
   for (const word of words) {
     const next = current ? `${current} ${word}` : word;
-    if (next.length <= maxChars) {
+    if (displayWidth(next) <= maxChars) {
       current = next;
       continue;
     }
     if (current) lines.push(current);
-    if (word.length <= maxChars) {
+    if (displayWidth(word) <= maxChars) {
       current = word;
-    } else {
-      for (let i = 0; i < word.length; i += maxChars) {
-        const chunk = word.slice(i, i + maxChars);
-        if (i + maxChars < word.length) lines.push(chunk);
-        else current = chunk;
+      continue;
+    }
+    current = "";
+    for (const ch of graphemes(word)) {
+      if (current && displayWidth(current + ch) > maxChars) {
+        lines.push(current);
+        current = "";
       }
+      current += ch;
     }
   }
   if (current) lines.push(current);
@@ -179,7 +237,7 @@ export function wrapCueLines(text: string, maxChars: number): string[] {
 }
 
 /**
- * Split a cue's words into display lines of at most `maxChars` characters,
+ * Split a cue's words into display lines of at most `maxChars` columns,
  * keeping words whole (an over-long word gets a line to itself). Balanced:
  * when the words need N lines, the break points are chosen so the lines come
  * out as even as possible rather than leaving a stub on the last one —
@@ -193,7 +251,7 @@ export function splitCueLines<W extends { text: string }>(words: W[], maxChars: 
   // Narrow the width as far as it goes without needing another line.
   let lo = 1;
   let hi = maxChars;
-  for (const w of words) lo = Math.max(lo, w.text.length);
+  for (const w of words) lo = Math.max(lo, displayWidth(w.text));
   lo = Math.min(lo, hi);
   while (lo < hi) {
     const mid = Math.floor((lo + hi) / 2);
@@ -206,16 +264,12 @@ export function splitCueLines<W extends { text: string }>(words: W[], maxChars: 
 function greedyLines<W extends { text: string }>(words: W[], maxChars: number): W[][] {
   const lines: W[][] = [];
   let line: W[] = [];
-  let length = 0;
   for (const w of words) {
-    const next = line.length === 0 ? w.text.length : length + 1 + w.text.length;
-    if (line.length > 0 && next > maxChars) {
+    if (line.length > 0 && displayWidth(joinCueWords([...line, w])) > maxChars) {
       lines.push(line);
       line = [w];
-      length = w.text.length;
     } else {
       line.push(w);
-      length = next;
     }
   }
   if (line.length > 0) lines.push(line);

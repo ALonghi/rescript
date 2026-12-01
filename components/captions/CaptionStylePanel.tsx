@@ -13,6 +13,7 @@ import { useCaptionPanel } from "@/hooks/useCaptionPanel";
 import { useI18n } from "../I18nProvider";
 import { CaptionOffSwatch, CaptionSwatch } from "./CaptionSwatch";
 import CaptionCustomize from "./CaptionCustomize";
+import CaptionGlyphWarning from "./CaptionGlyphWarning";
 import { FieldLabel, FOCUS_RING, useRovingRadios } from "./controls";
 import { captionPresetName, CAPTION_PRESET_DESCRIPTION_KEYS } from "./presetNames";
 
@@ -36,7 +37,6 @@ export default function CaptionStylePanel({
   const hasWords = useEditorStore((s) => s.words.length > 0);
   const setEnabled = useEditorStore((s) => s.setCaptionsEnabled);
   const applyPreset = useEditorStore((s) => s.applyCaptionPreset);
-  const updateStyle = useEditorStore((s) => s.updateCaptionStyle);
   const customizeOpen = useCaptionPanel((s) => s.customizeOpen);
   const setCustomizeOpen = useCaptionPanel((s) => s.setCustomizeOpen);
   const tweaks = useCaptionPanel((s) => s.tweaks);
@@ -61,8 +61,7 @@ export default function CaptionStylePanel({
     if (choice !== captions.preset) {
       const kept = tweaks[choice];
       rememberTweaks(captions.preset, modified ? captions.style : null);
-      applyPreset(choice);
-      if (kept) updateStyle(kept);
+      applyPreset(choice, kept);
     }
     setEnabled(true);
   };
@@ -188,6 +187,7 @@ export default function CaptionStylePanel({
         <p className="mt-2.5 min-h-8 text-[11px] leading-4 text-zinc-500 dark:text-zinc-400">
           {captions.enabled && !hasWords ? t("captions.noWords") : description}
         </p>
+        {captions.enabled && <CaptionGlyphWarning className="mt-1.5" />}
 
         {captions.enabled && (
           <div className="mt-2 border-t border-zinc-100 pt-1 dark:border-zinc-800">

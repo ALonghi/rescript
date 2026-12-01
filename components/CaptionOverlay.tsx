@@ -15,6 +15,8 @@ import {
   type CaptionStyle,
   type FrameSize,
 } from "@/lib/captionStyle";
+import { wordSeparator } from "@/lib/captionCues";
+import { captionFontStack, lineLayout, type CjkRegion } from "@/lib/captionFonts";
 import { buildCaptionTrack } from "@/lib/captionTrack";
 import { useEditorStore } from "@/lib/store";
 
@@ -82,10 +84,10 @@ export function CaptionPicture({
     display: "flex",
     flexDirection: "column",
     alignItems: "center",
-    fontFamily: `"${font.cssFamily}"`,
+    // The style font, then the same fallbacks the export routes characters to.
+    fontFamily: captionFontStack(style.font),
     fontWeight: font.weight,
     fontSize: px(m.emPx),
-    lineHeight: px(m.lineHeightPx),
     color: style.color,
     whiteSpace: "pre",
     fontKerning: "normal",
@@ -101,10 +103,7 @@ export function CaptionPicture({
 
   // libass draws its outline outside the glyph; a CSS stroke is centred on the
   // edge, so stroke twice as wide and paint it under the fill.
-  const text: CSSProperties = {
-    position: "relative",
-    top: `${font.baselineShiftEm}em`,
-  };
+  const text: CSSProperties = { display: "block", position: "relative", lineHeight: 0 };
   if (m.outlinePx > 0) {
     text.WebkitTextStroke = `${px(m.outlinePx * 2)} ${style.outlineColor}`;
     text.paintOrder = "stroke fill";
@@ -113,10 +112,7 @@ export function CaptionPicture({
     text.textShadow = `${px(m.shadowPx)} ${px(m.shadowPx)} 0 rgb(0 0 0 / 0.5)`;
   }
 
-  const line: CSSProperties = {
-    display: "block",
-    height: px(m.lineHeightPx),
-  };
+  const line: CSSProperties = { display: "block" };
   if (style.box) {
     // BorderStyle 3: one box per line, padded by the outline width.
     line.background = hexWithAlpha(style.boxColor, style.boxOpacity);
@@ -129,25 +125,38 @@ export function CaptionPicture({
   const cue = track.cues[event.cue];
   let index = 0;
   return (
-    <div style={block}>
-      {cue.lines.map((words, li) => (
-        <span key={li} style={line}>
-          <span style={text}>
-            {words.map((word, wi) => {
-              const lit = captionWordLit(style, event, index++);
-              return (
-                <span key={wi}>
-                  {wi > 0 ? " " : ""}
-                  <span style={lit ? { color: style.highlightColor } : undefined}>{word.text}</span>
-                </span>
-              );
-            })}
+    <div style={block} lang={track.cjk ? CJK_LANG[track.cjk] : undefined}>
+      {cue.lines.map((words, li) => {
+        // Each line as tall as libass makes it (the fonts it uses decide),
+        // with the baseline where libass puts it.
+        const layout = lineLayout(
+          words.map((w) => w.text),
+          style.font
+        );
+        return (
+          <span key={li} style={{ ...line, height: `${layout.ascent + layout.descent}em` }}>
+            <span style={{ ...text, top: `${layout.ascent - layout.cssBaseline}em` }}>
+              {words.map((word, wi) => {
+                const lit = captionWordLit(style, event, index++);
+                return (
+                  <span key={wi}>
+                    {wi > 0 ? wordSeparator(words[wi - 1].text, word.text) : ""}
+                    <span style={lit ? { color: style.highlightColor } : undefined}>
+                      {word.text}
+                    </span>
+                  </span>
+                );
+              })}
+            </span>
           </span>
-        </span>
-      ))}
+        );
+      })}
     </div>
   );
 }
+
+/** BCP 47 tags for the CJK faces, so a browser drawing the fallback picks matching forms. */
+const CJK_LANG: Record<CjkRegion, string> = { jp: "ja", kr: "ko", sc: "zh-Hans", tc: "zh-Hant" };
 
 function hexWithAlpha(hex: string, opacity: number): string {
   const r = parseInt(hex.slice(1, 3), 16);

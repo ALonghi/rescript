@@ -5,6 +5,7 @@ import { useEditorStore } from "@/lib/store";
 import { captionPresetModified } from "@/lib/captionStyle";
 import { useCaptionPanel } from "@/hooks/useCaptionPanel";
 import { useI18n } from "../I18nProvider";
+import CaptionGlyphWarning from "../captions/CaptionGlyphWarning";
 import { CaptionOffSwatch, CaptionSwatch } from "../captions/CaptionSwatch";
 import { FOCUS_RING, Switch } from "../captions/controls";
 import { captionPresetName } from "../captions/presetNames";
@@ -77,6 +78,7 @@ export default function CaptionOptions({ disabled }: { disabled: boolean }) {
           onChange={setEnabled}
         />
       </div>
+      {captions.enabled && <CaptionGlyphWarning className="mt-2 px-1" />}
     </div>
   );
 }

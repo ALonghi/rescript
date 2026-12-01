@@ -441,6 +441,7 @@ export const ko: Record<MessageKey, string> = {
   "captions.sample": "크게 말해 봐요",
   "captions.note": "내보낸 동영상에 입혀집니다. 문구를 바꾸려면 자막을 편집하세요.",
   "captions.noWords": "아직 화면 자막으로 넣을 단어가 없습니다.",
+  "captions.unsupportedChars": "일부 문자는 화면 자막 글꼴로 표시할 수 없어 네모로 나타납니다: {chars}",
   "export.captions": "화면 자막",
   "export.captionsBurnIn": "화면 자막 입히기",
   "export.captionsModified": "{preset}, 수정됨",

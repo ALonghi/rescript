@@ -165,6 +165,13 @@ export interface CaptionFiles {
   assPath: string;
   /** Directory holding the caption font files. */
   fontsDir: string;
+  /**
+   * The frame size the script was laid out for: the video's display size
+   * (`track.frame`). On non-square-pixel video that differs from the stored
+   * frame, and libass then squeezes glyphs by the pixel aspect so they come
+   * out round once the player stretches the picture back.
+   */
+  displaySize: { width: number; height: number };
 }
 
 /**
@@ -186,8 +193,12 @@ export function escapeFilterValue(value: string): string {
  * segment rounds up to whole frames (≈0.45 s over 80 cuts at 30 fps), and on
  * variable-frame-rate video can't be known up front.
  */
-export function captionFilter({ assPath, fontsDir }: CaptionFiles): string {
-  return `ass=filename=${escapeFilterValue(assPath)}:fontsdir=${escapeFilterValue(fontsDir)}`;
+export function captionFilter({ assPath, fontsDir, displaySize }: CaptionFiles): string {
+  const size = `${Math.round(displaySize.width)}x${Math.round(displaySize.height)}`;
+  return (
+    `ass=filename=${escapeFilterValue(assPath)}:fontsdir=${escapeFilterValue(fontsDir)}` +
+    `:original_size=${size}`
+  );
 }
 
 /**

@@ -440,6 +440,7 @@ export const zhTW: Record<MessageKey, string> = {
   "captions.sample": "大聲 說 出來",
   "captions.note": "字幕會燒錄到匯出的影片中。若要修改文字，請編輯逐字稿。",
   "captions.noWords": "還沒有可以做成字幕的字詞。",
+  "captions.unsupportedChars": "部分字元無法用字幕字型顯示，將顯示為方框：{chars}",
   "export.captions": "字幕",
   "export.captionsBurnIn": "燒錄字幕",
   "export.captionsModified": "{preset}（已修改）",

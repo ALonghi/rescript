@@ -1,6 +1,7 @@
 import { en } from "@/lib/i18n/messages/en";
 import {
   buildCues,
+  joinCueWords,
   SUBTITLE_CUE_LAYOUT,
   wrapCueLines,
   type Cue,
@@ -182,7 +183,7 @@ function buildDocumentTurns(
 
   return groupWordsBySpeaker(prepared).map((turn) => ({
     speaker: turn.speaker,
-    text: turn.words.map((w) => w.text).join(" "),
+    text: joinCueWords(turn.words),
     start: turn.words[0]?.start ?? 0,
   }));
 }

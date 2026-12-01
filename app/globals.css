@@ -48,6 +48,19 @@ body {
   font-weight: 400;
   font-display: block;
 }
+/*
+ * The CJK fallback (20 MB, scripts/fetch-caption-fonts.mjs). unicode-range
+ * keeps the browser from downloading it until a caption actually has CJK
+ * text in it. A collection: browsers use its first face (Japanese forms).
+ */
+@font-face {
+  font-family: "Rescript Caption CJK";
+  src: url("/vendor/caption-fonts/NotoSansCJK-Bold.ttc");
+  font-weight: 700;
+  font-display: swap;
+  unicode-range: U+1100-11FF, U+2E80-9FFF, U+A960-A97F, U+AC00-D7FF, U+F900-FAFF,
+    U+FE30-FE4F, U+FF00-FFEF, U+20000-3FFFF;
+}
 
 /*
  * Caption style swatches: a dim, video-like scene (sky, a warm light, a darker

@@ -7,8 +7,7 @@
 import { spawn } from "node:child_process";
 import { copyFile, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { buildCaptionAss, type CaptionBurnIn } from "../lib/captionAss";
-import { CAPTION_FONTS } from "../lib/captionStyle";
+import { buildCaptionAss, captionFontFiles, type CaptionBurnIn } from "../lib/captionAss";
 import { createProgressParser, type CaptionFiles, type ExportPlan } from "../lib/exportArgs";
 
 /**
@@ -135,8 +134,8 @@ function xmlEscape(text: string): string {
 
 /**
  * Lay out a caption export in `dir` (created; `dispose()` removes it): the ASS
- * script, the one font it uses, and a fontconfig file that knows only that
- * font. ffmpeg then runs with `dir` as its working directory, so the
+ * script, the fonts it uses, and a fontconfig file that knows only those.
+ * ffmpeg then runs with `dir` as its working directory, so the
  * filtergraph names the files by plain relative names whatever the temp path
  * looks like (`C:\Users\…` needs no escaping).
  *
@@ -166,10 +165,11 @@ async function layOutCaptionJob(
   fontsDir: string,
   dispose: () => Promise<void>
 ): Promise<CaptionJob> {
-  const font = CAPTION_FONTS[burnIn.style.font];
   const fonts = join(dir, "fonts");
   await mkdir(fonts, { recursive: true });
-  await copyFile(join(fontsDir, font.file), join(fonts, font.file));
+  for (const file of captionFontFiles(burnIn)) {
+    await copyFile(join(fontsDir, file), join(fonts, file));
+  }
   await writeFile(join(dir, "captions.ass"), buildCaptionAss(burnIn), "utf8");
   const config = join(dir, "fonts.conf");
   await writeFile(
@@ -186,7 +186,7 @@ async function layOutCaptionJob(
     "utf8"
   );
   return {
-    files: { assPath: "captions.ass", fontsDir: "fonts" },
+    files: { assPath: "captions.ass", fontsDir: "fonts", displaySize: burnIn.track.frame },
     cwd: dir,
     env: { FONTCONFIG_FILE: config },
     dispose,

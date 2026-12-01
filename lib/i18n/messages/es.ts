@@ -441,6 +441,7 @@ export const es: Record<MessageKey, string> = {
   "captions.sample": "Dilo bien alto",
   "captions.note": "Se incrustan en los vídeos exportados. Para cambiar las palabras, edita la transcripción.",
   "captions.noWords": "Aún no hay palabras para subtitular.",
+  "captions.unsupportedChars": "Algunos caracteres no se pueden dibujar con las fuentes de los subtítulos y se verán como cuadros: {chars}",
   "export.captions": "Subtítulos",
   "export.captionsBurnIn": "Incrustar subtítulos",
   "export.captionsModified": "{preset}, modificado",

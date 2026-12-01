@@ -11,6 +11,17 @@
 /** Fonts shipped in `assets/caption-fonts/` (all SIL OFL 1.1). */
 export type CaptionFontId = "inter" | "montserrat" | "anton" | "dm-serif";
 
+/** Vertical metrics from a font file's head / hhea / OS/2 tables, in font units. */
+export interface FontMetrics {
+  upem: number;
+  /** OS/2 usWinAscent / usWinDescent: what libass sizes and spaces lines by. */
+  winAscent: number;
+  winDescent: number;
+  /** hhea ascender / -descender: what browsers lay a line out by. */
+  hheaAscent: number;
+  hheaDescent: number;
+}
+
 export interface CaptionFont {
   id: CaptionFontId;
   /** Display name for pickers (a proper name; not translated). */
@@ -22,21 +33,20 @@ export interface CaptionFont {
   /** CSS `font-family` the preview registers the same file under. */
   cssFamily: string;
   weight: number;
+  metrics: FontMetrics;
   /**
-   * CSS em per libass font-size unit: `unitsPerEm / (winAscent + winDescent)`.
+   * CSS em per libass font-size unit: `upem / (winAscent + winDescent)`.
    * libass sizes a font by its Windows ascent + descent (GDI behaviour), CSS by
    * its em square, so the same nominal size renders at different scales.
    */
   emPerAssUnit: number;
-  /**
-   * How far below the CSS baseline libass puts its baseline, in em, for a line
-   * box whose height is the libass line height (`1 / emPerAssUnit` em).
-   * libass sets the baseline `winAscent` below the line top; browsers split the
-   * leading evenly around hhea ascent + descent.
-   */
-  baselineShiftEm: number;
   /** Mean advance of running English text, in em — for fitting lines to the frame. */
   avgCharEm: { lower: number; upper: number };
+}
+
+/** `upem / (winAscent + winDescent)`: see {@link CaptionFont.emPerAssUnit}. */
+export function emPerAssUnit(m: FontMetrics): number {
+  return m.upem / (m.winAscent + m.winDescent);
 }
 
 /**
@@ -51,8 +61,8 @@ export const CAPTION_FONTS: Record<CaptionFontId, CaptionFont> = {
     assFamily: "Inter",
     cssFamily: "Rescript Caption Inter",
     weight: 700,
+    metrics: { upem: 2048, winAscent: 1984, winDescent: 494, hheaAscent: 1984, hheaDescent: 494 },
     emPerAssUnit: 2048 / (1984 + 494),
-    baselineShiftEm: 0,
     avgCharEm: { lower: 0.483, upper: 0.594 },
   },
   montserrat: {
@@ -62,8 +72,8 @@ export const CAPTION_FONTS: Record<CaptionFontId, CaptionFont> = {
     assFamily: "Montserrat ExtraBold",
     cssFamily: "Rescript Caption Montserrat",
     weight: 800,
+    metrics: { upem: 1000, winAscent: 1109, winDescent: 453, hheaAscent: 968, hheaDescent: 251 },
     emPerAssUnit: 1000 / (1109 + 453),
-    baselineShiftEm: (1109 - ((1109 + 453 - (968 + 251)) / 2 + 968)) / 1000,
     avgCharEm: { lower: 0.536, upper: 0.636 },
   },
   anton: {
@@ -73,8 +83,8 @@ export const CAPTION_FONTS: Record<CaptionFontId, CaptionFont> = {
     assFamily: "Anton",
     cssFamily: "Rescript Caption Anton",
     weight: 400,
+    metrics: { upem: 2048, winAscent: 2876, winDescent: 674, hheaAscent: 2409, hheaDescent: 674 },
     emPerAssUnit: 2048 / (2876 + 674),
-    baselineShiftEm: (2876 - ((2876 + 674 - (2409 + 674)) / 2 + 2409)) / 2048,
     avgCharEm: { lower: 0.4, upper: 0.409 },
   },
   "dm-serif": {
@@ -84,8 +94,8 @@ export const CAPTION_FONTS: Record<CaptionFontId, CaptionFont> = {
     assFamily: "DM Serif Display",
     cssFamily: "Rescript Caption DM Serif Display",
     weight: 400,
+    metrics: { upem: 1000, winAscent: 1036, winDescent: 335, hheaAscent: 1036, hheaDescent: 335 },
     emPerAssUnit: 1000 / (1036 + 335),
-    baselineShiftEm: 0,
     avgCharEm: { lower: 0.444, upper: 0.532 },
   },
 };
@@ -346,7 +356,11 @@ export interface CaptionMetrics {
   assFontSize: number;
   /** The same size as CSS `font-size`. */
   emPx: number;
-  /** Distance between consecutive baselines (libass: ascent + descent). */
+  /**
+   * Height of a line set in the style's own font (libass: Windows ascent +
+   * descent). A line that falls back to another font can be taller; see
+   * `lineExtentEm` in lib/captionFonts.ts.
+   */
   lineHeightPx: number;
   /** Outline drawn outside the glyphs; 0 with a box. */
   outlinePx: number;
@@ -358,7 +372,7 @@ export interface CaptionMetrics {
   marginXPx: number;
   /** Bottom margin for `bottom`, top margin for `top`; unused for `middle`. */
   marginYPx: number;
-  /** Characters that fit on one line (what cue building wraps to). */
+  /** Columns that fit on one line (what cue building wraps to; see `displayWidth`). */
   lineChars: number;
 }
 
@@ -383,7 +397,16 @@ const MARGIN_Y_PORTRAIT = { bottom: 0.17, top: 0.12 };
 const MAX_LINE_CHARS: Record<1 | 2, number> = { 1: 22, 2: 42 };
 const MIN_LINE_CHARS = 8;
 
-export function captionMetrics(style: CaptionStyle, frame: FrameSize): CaptionMetrics {
+/**
+ * `wide`: the text includes East Asian wide characters, which are 1 em each
+ * (2 columns): a column is then never narrower than half an em, or a line of
+ * them would overflow in a narrow font like Anton.
+ */
+export function captionMetrics(
+  style: CaptionStyle,
+  frame: FrameSize,
+  { wide = false }: { wide?: boolean } = {}
+): CaptionMetrics {
   const font = CAPTION_FONTS[style.font];
   const width = Math.max(1, frame.width);
   const height = Math.max(1, frame.height);
@@ -397,8 +420,8 @@ export function captionMetrics(style: CaptionStyle, frame: FrameSize): CaptionMe
   const marginY = portrait ? MARGIN_Y_PORTRAIT : MARGIN_Y_LANDSCAPE;
   const marginYPx = (style.position === "top" ? marginY.top : marginY.bottom) * height;
   const usable = width - 2 * marginXPx - 2 * Math.max(outlinePx, boxPaddingPx);
-  const charPx =
-    emPx * (style.uppercase ? font.avgCharEm.upper : font.avgCharEm.lower) * 1.05;
+  const advance = style.uppercase ? font.avgCharEm.upper : font.avgCharEm.lower;
+  const charPx = emPx * (wide ? Math.max(advance, 0.5) : advance) * 1.05;
   const lineChars = Math.max(
     MIN_LINE_CHARS,
     Math.min(MAX_LINE_CHARS[style.lines], Math.floor(usable / charPx))

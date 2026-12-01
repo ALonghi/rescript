@@ -429,6 +429,7 @@ export const sv: Record<MessageKey, string> = {
   "captions.sample": "Säg det högt",
   "captions.note": "Bränns in i videoexporter. Redigera transkriptet för att ändra orden.",
   "captions.noWords": "Det finns inga ord att texta än.",
+  "captions.unsupportedChars": "Vissa tecken kan inte ritas med undertextens typsnitt och visas som rutor: {chars}",
   "export.captions": "Undertexter",
   "export.captionsBurnIn": "Bränn in undertexter",
   "export.captionsModified": "{preset}, ändrad",

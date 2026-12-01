@@ -193,11 +193,15 @@ function validationTests() {
 }
 
 function filterGraphTests() {
-  const files = { assPath: "captions.ass", fontsDir: "fonts" };
+  const files = {
+    assPath: "captions.ass",
+    fontsDir: "fonts",
+    displaySize: { width: 1920, height: 1080 },
+  };
   const one = buildVideoExport([{ start: 1, end: 2 }], { withAudio: false }, {}, files);
   eq(
     one.filter,
-    "[0:v]ass=filename=captions.ass:fontsdir=fonts[cap];[cap]trim=start=1.000:end=2.000,setpts=PTS-STARTPTS[v0];[v0]concat=n=1:v=1:a=0[outv]",
+    "[0:v]ass=filename=captions.ass:fontsdir=fonts:original_size=1920x1080[cap];[cap]trim=start=1.000:end=2.000,setpts=PTS-STARTPTS[v0];[v0]concat=n=1:v=1:a=0[outv]",
     "one range: captions on the source, no split"
   );
   const two = buildVideoExport(
@@ -211,7 +215,7 @@ function filterGraphTests() {
   );
   eq(
     two.filter,
-    "[0:v]ass=filename=captions.ass:fontsdir=fonts,split=2[cap0][cap1];" +
+    "[0:v]ass=filename=captions.ass:fontsdir=fonts:original_size=1920x1080,split=2[cap0][cap1];" +
       "[cap0]trim=start=0.000:end=1.500,setpts=PTS-STARTPTS[v0];[0:a]atrim=start=0.000:end=1.500,asetpts=PTS-STARTPTS[a0];" +
       "[cap1]trim=start=2.250:end=4.000,setpts=PTS-STARTPTS[v1];[0:a]atrim=start=2.250:end=4.000,asetpts=PTS-STARTPTS[a1];" +
       "[v0][a0][v1][a1]concat=n=2:v=1:a=1[outv][outa];" +
@@ -227,8 +231,15 @@ function filterGraphTests() {
   eq(escapeFilterValue("C:/x"), "C\\\\:/x", "colon escaped at both levels");
   eq(escapeFilterValue("a'b"), "a\\\\\\'b", "quote escaped at both levels");
   eq(escapeFilterValue("[x],y;z"), "\\[x\\]\\,y\\;z", "graph specials escaped");
-  eq(captionFilter({ assPath: "/captions.ass", fontsDir: "/caption-fonts" }),
-    "ass=filename=/captions.ass:fontsdir=/caption-fonts", "wasm paths need no escaping");
+  eq(
+    captionFilter({
+      assPath: "/captions.ass",
+      fontsDir: "/caption-fonts",
+      displaySize: { width: 1440.4, height: 1080 },
+    }),
+    "ass=filename=/captions.ass:fontsdir=/caption-fonts:original_size=1440x1080",
+    "wasm paths need no escaping; display size rounded"
+  );
   eq(
     resolveCaptionFontsDir({ packaged: true, resourcesPath: "/res", repoRoot: "/repo" }),
     join("/res", "caption-fonts"),
@@ -407,6 +418,7 @@ async function wasmRender(dir: string, grabber: string) {
   const plan = buildVideoExport(keeps, { withAudio: true }, {}, {
     assPath: "/captions.ass",
     fontsDir: "/caption-fonts",
+    displaySize: burnIn.track.frame,
   });
   const code = core.exec(
     "-i", "input_video", "-filter_complex", plan.filter, ...plan.streamArgs, ...plan.codecArgs,

@@ -122,6 +122,9 @@ export default function CaptionsMenu() {
           id={panelId}
           role="dialog"
           aria-labelledby={titleId}
+          // Its controls answer Space (press, pick, toggle) rather than the
+          // editor's play / pause; see Editor's shortcut handler.
+          data-own-space=""
           onKeyDown={onPanelKeyDown}
           // z-50: above the transcript's own popovers (word toolbar, speaker
           // menus), which it covers.

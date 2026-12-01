@@ -441,6 +441,7 @@ export const pt: Record<MessageKey, string> = {
   "captions.sample": "Fale bem alto",
   "captions.note": "Gravadas nos vídeos exportados. Para mudar as palavras, edite a transcrição.",
   "captions.noWords": "Ainda não há palavras para legendar.",
+  "captions.unsupportedChars": "Alguns caracteres não podem ser desenhados com as fontes das legendas e aparecerão como quadrados: {chars}",
   "export.captions": "Legendas",
   "export.captionsBurnIn": "Gravar legendas no vídeo",
   "export.captionsModified": "{preset}, modificado",

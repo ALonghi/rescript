@@ -10,7 +10,8 @@
  * the export (captions are drawn onto source frames before the cuts) and the
  * preview (which plays the source and skips the cuts) run on.
  */
-import { buildCues, splitCueLines, type CueLayout } from "./captionCues";
+import { buildCues, hasWideChars, splitCueLines, type CueLayout } from "./captionCues";
+import { captionRuns, detectCjkRegion, missingGlyphs, type RunFont } from "./captionFonts";
 import {
   MAX_CAPTION_LINES,
   type CaptionBurnIn,
@@ -25,6 +26,11 @@ import {
 } from "./captionStyle";
 import { isDisfluencyPlaceholder } from "./disfluencies";
 import type { TimeRange, Word } from "./types";
+
+/** Whether any of `text` falls back to `font` under `style`. */
+function fontNeeded(text: string, style: CaptionStyle, font: RunFont): boolean {
+  return captionRuns(text, style.font).some((r) => r.font === font);
+}
 
 /** A word that will appear in the captions. */
 export interface CaptionWord {
@@ -119,8 +125,12 @@ export function captionWords(
 }
 
 /** The cue layout burned-in captions use for `style` on a `frame`-sized video. */
-export function captionCueLayout(style: CaptionStyle, frame: FrameSize): CueLayout {
-  const { lineChars } = captionMetrics(style, frame);
+export function captionCueLayout(
+  style: CaptionStyle,
+  frame: FrameSize,
+  options: { wide?: boolean } = {}
+): CueLayout {
+  const { lineChars } = captionMetrics(style, frame, options);
   return {
     lineChars,
     maxLines: style.lines,
@@ -140,8 +150,10 @@ export function buildCaptionTrack(
   style: CaptionStyle,
   frame: FrameSize
 ): CaptionTrack {
-  const layout = captionCueLayout(style, frame);
-  const cues = buildCues(captionWords(words, cuts, style), layout);
+  const shown = captionWords(words, cuts, style);
+  const allText = shown.map((w) => w.text).join("");
+  const layout = captionCueLayout(style, frame, { wide: hasWideChars(allText) });
+  const cues = buildCues(shown, layout);
 
   const out: CaptionTrackCue[] = [];
   cues.forEach((cue, i) => {
@@ -176,7 +188,11 @@ export function buildCaptionTrack(
       ),
     });
   });
-  return { frame: { width: frame.width, height: frame.height }, cues: out };
+  return {
+    frame: { width: frame.width, height: frame.height },
+    cues: out,
+    ...(fontNeeded(allText, style, "cjk") ? { cjk: detectCjkRegion(allText) } : {}),
+  };
 }
 
 /**
@@ -211,4 +227,15 @@ export function exportCaptions(
     width: video.videoWidth,
     height: video.videoHeight,
   });
+}
+
+/**
+ * Characters in the captionable words that none of the caption fonts can
+ * draw (they'd burn in as boxes), in order of first appearance.
+ */
+export function unsupportedCaptionChars(words: Word[], style: CaptionStyle): string[] {
+  const text = captionWords(words, [], style)
+    .map((w) => w.text)
+    .join(" ");
+  return missingGlyphs(text, style.font);
 }

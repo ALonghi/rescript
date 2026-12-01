@@ -441,6 +441,7 @@ export const ja: Record<MessageKey, string> = {
   "captions.sample": "大きな 声で 話そう",
   "captions.note": "書き出した動画に焼き付けられます。文言を変えるには文字起こしを編集してください。",
   "captions.noWords": "字幕にする単語がまだありません。",
+  "captions.unsupportedChars": "一部の文字は字幕フォントで描画できないため、四角で表示されます：{chars}",
   "export.captions": "字幕",
   "export.captionsBurnIn": "字幕を焼き付ける",
   "export.captionsModified": "{preset}（変更あり）",
