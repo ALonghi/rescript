@@ -7,6 +7,7 @@
  *   - parakeet.js ORT  -> public/vendor/ort-parakeet/ (Parakeet TDT inference)
  *   - assets/aaf       -> public/vendor/aaf/        (Pro Tools / Logic AAF scaffold)
  *   - assets/blend     -> public/vendor/blend/      (Blender .blend scaffold)
+ *   - assets/caption-fonts -> public/vendor/caption-fonts/ (burned-in caption fonts)
  * Runs automatically on `bun install` (postinstall).
  */
 import {
@@ -126,6 +127,15 @@ const blendDst = join(root, "public/vendor/blend");
 mkdirSync(blendDst, { recursive: true });
 cpSync(join(root, "assets/blend/scaffold.blend"), join(blendDst, "scaffold.blend"));
 
+// OFL fonts for burned-in captions: written into ffmpeg.wasm's FS on export
+// and loaded by the preview overlay (lib/captionStyle.ts). Licenses go along.
+const captionFontsSrc = join(root, "assets/caption-fonts");
+const captionFontsDst = join(root, "public/vendor/caption-fonts");
+mkdirSync(captionFontsDst, { recursive: true });
+for (const f of readdirSync(captionFontsSrc)) {
+  if (/\.(ttf|txt)$/.test(f)) cpSync(join(captionFontsSrc, f), join(captionFontsDst, f));
+}
+
 console.log(
-  "[copy-assets] ffmpeg cores (mt+st) + onnxruntime wasm + aaf/blend scaffolds copied to public/"
+  "[copy-assets] ffmpeg cores (mt+st) + onnxruntime wasm + aaf/blend scaffolds + caption fonts copied to public/"
 );

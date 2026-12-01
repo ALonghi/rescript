@@ -70,6 +70,14 @@ type PopoverProps = {
   backdropZClassName?: string;
   /** Stop Escape from bubbling (nested flyouts). Default false. */
   escapeStopPropagation?: boolean;
+  /**
+   * Presses inside elements matching this selector don't dismiss the panel —
+   * e.g. the video a style panel is previewing on. Use without `backdrop`,
+   * which would catch those presses first.
+   */
+  keepOpenOn?: string;
+  /** See {@link usePopover}: cap the height to the room instead of flipping. */
+  shrinkToFit?: boolean;
   children: ReactNode;
 };
 
@@ -102,6 +110,8 @@ export default function Popover({
   backdrop = false,
   backdropZClassName = "z-20",
   escapeStopPropagation = false,
+  keepOpenOn,
+  shrinkToFit = false,
   children,
 }: PopoverProps) {
   const { refs, setReference, setFloating, floatingStyles } = usePopover({
@@ -110,6 +120,7 @@ export default function Popover({
     offsetMain,
     padding,
     flipAlignment,
+    shrinkToFit,
   });
 
   useEffect(() => {
@@ -118,6 +129,7 @@ export default function Popover({
       const target = e.target as Node;
       if (refs.domReference.current?.contains(target)) return;
       if (refs.floating.current?.contains(target)) return;
+      if (keepOpenOn && target instanceof Element && target.closest(keepOpenOn)) return;
       onOpenChange(false);
     };
     const onKey = (e: KeyboardEvent) => {
@@ -139,7 +151,7 @@ export default function Popover({
         escapeStopPropagation ? true : undefined
       );
     };
-  }, [open, onOpenChange, refs, escapeStopPropagation]);
+  }, [open, onOpenChange, refs, escapeStopPropagation, keepOpenOn]);
 
   // Portal the backdrop with the panel so both share the same stacking root
   // (document.body). An in-tree fixed backdrop can end up above the portaled

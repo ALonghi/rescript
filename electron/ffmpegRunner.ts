@@ -5,8 +5,11 @@
  * Node (tests/native-ffmpeg-test.ts). The IPC surface lives in ./media.ts.
  */
 import { spawn } from "node:child_process";
+import { copyFile, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createProgressParser, type ExportPlan } from "../lib/exportArgs";
+import { buildCaptionAss, type CaptionBurnIn } from "../lib/captionAss";
+import { CAPTION_FONTS } from "../lib/captionStyle";
+import { createProgressParser, type CaptionFiles, type ExportPlan } from "../lib/exportArgs";
 
 /**
  * Why a run didn't produce output.
@@ -30,6 +33,10 @@ export interface RunOptions {
   /** Each complete stderr line (ffmpeg's log). */
   onStderrLine?: (line: string) => void;
   signal?: AbortSignal;
+  /** Working directory; relative paths in the filtergraph resolve against it. */
+  cwd?: string;
+  /** Variables added to (or overriding) this process's environment. */
+  env?: Record<string, string>;
 }
 
 /** Encoders / filters the presets in lib/exportArgs.ts use — kept in step with scripts/fetch-ffmpeg.mjs. */
@@ -41,7 +48,7 @@ export const REQUIRED_ENCODERS = [
   "libmp3lame",
   "pcm_s16le",
 ];
-export const REQUIRED_FILTERS = ["trim", "atrim", "concat", "scale"];
+export const REQUIRED_FILTERS = ["trim", "atrim", "concat", "scale", "split", "ass"];
 
 const STDERR_TAIL_BYTES = 64 * 1024;
 
@@ -97,6 +104,95 @@ export function resolveBinary({
   return join(repoRoot, "build", "ffmpeg", `${os}-${arch}`, name);
 }
 
+/**
+ * Where the bundled caption fonts are: shipped beside ffmpeg as
+ * extraResources in a packaged app (an asar archive is no use to ffmpeg),
+ * straight from the repo in dev.
+ */
+export function resolveCaptionFontsDir({
+  packaged,
+  resourcesPath,
+  repoRoot,
+}: Pick<ResolveOptions, "packaged" | "resourcesPath" | "repoRoot">): string {
+  return packaged
+    ? join(resourcesPath, "caption-fonts")
+    : join(repoRoot, "assets", "caption-fonts");
+}
+
+/** What running a caption export needs beyond its argv. */
+export interface CaptionJob {
+  /** Paths for the filtergraph, relative to `cwd`. */
+  files: CaptionFiles;
+  cwd: string;
+  env: Record<string, string>;
+  /** Delete the job directory. */
+  dispose: () => Promise<void>;
+}
+
+function xmlEscape(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/**
+ * Lay out a caption export in `dir` (created; `dispose()` removes it): the ASS
+ * script, the one font it uses, and a fontconfig file that knows only that
+ * font. ffmpeg then runs with `dir` as its working directory, so the
+ * filtergraph names the files by plain relative names whatever the temp path
+ * looks like (`C:\Users\…` needs no escaping).
+ *
+ * The bundled builds link a static fontconfig, which otherwise reads the
+ * host's /etc/fonts (logging errors about syntax it predates) and on first
+ * use builds a cache of every system font — seconds to minutes. Pointing it
+ * at a private config keeps startup instant and the output identical to
+ * ffmpeg.wasm, which only ever sees the bundled fonts.
+ */
+export async function prepareCaptionJob(
+  dir: string,
+  burnIn: CaptionBurnIn,
+  fontsDir: string
+): Promise<CaptionJob> {
+  const dispose = () => rm(dir, { recursive: true, force: true }).catch(() => {});
+  try {
+    return await layOutCaptionJob(dir, burnIn, fontsDir, dispose);
+  } catch (err) {
+    await dispose();
+    throw err;
+  }
+}
+
+async function layOutCaptionJob(
+  dir: string,
+  burnIn: CaptionBurnIn,
+  fontsDir: string,
+  dispose: () => Promise<void>
+): Promise<CaptionJob> {
+  const font = CAPTION_FONTS[burnIn.style.font];
+  const fonts = join(dir, "fonts");
+  await mkdir(fonts, { recursive: true });
+  await copyFile(join(fontsDir, font.file), join(fonts, font.file));
+  await writeFile(join(dir, "captions.ass"), buildCaptionAss(burnIn), "utf8");
+  const config = join(dir, "fonts.conf");
+  await writeFile(
+    config,
+    [
+      `<?xml version="1.0"?>`,
+      `<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">`,
+      `<fontconfig>`,
+      `  <dir>${xmlEscape(fonts)}</dir>`,
+      `  <cachedir>${xmlEscape(join(dir, "fontconfig-cache"))}</cachedir>`,
+      `</fontconfig>`,
+      ``,
+    ].join("\n"),
+    "utf8"
+  );
+  return {
+    files: { assPath: "captions.ass", fontsDir: "fonts" },
+    cwd: dir,
+    env: { FONTCONFIG_FILE: config },
+    dispose,
+  };
+}
+
 /** Keeps only the last `limit` characters of everything appended. */
 class Tail {
   private text = "";
@@ -130,7 +226,7 @@ function lineSplitter(onLine: (line: string) => void): (chunk: string) => void {
 export function runFFmpeg(
   bin: string,
   args: string[],
-  { onProgress, onStderrLine, signal }: RunOptions = {}
+  { onProgress, onStderrLine, signal, cwd, env }: RunOptions = {}
 ): Promise<RunOutcome> {
   return new Promise((resolve) => {
     const stderr = new Tail(STDERR_TAIL_BYTES);
@@ -151,7 +247,12 @@ export function runFFmpeg(
     const child = spawn(
       bin,
       ["-hide_banner", "-nostdin", "-nostats", "-progress", "pipe:1", ...args],
-      { stdio: ["ignore", "pipe", "pipe"], windowsHide: true }
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+        ...(cwd ? { cwd } : {}),
+        ...(env ? { env: { ...process.env, ...env } } : {}),
+      }
     );
 
     const onAbort = () => {

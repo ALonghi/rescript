@@ -17,6 +17,8 @@ import {
   type VideoExportOptions,
 } from "./exportArgs";
 import { setVideoFrameRate } from "./media";
+import { buildCaptionAss, type CaptionBurnIn } from "./captionAss";
+import { CAPTION_FONTS, CAPTION_FONT_URL_BASE, type CaptionFontId } from "./captionStyle";
 
 export type {
   AudioExportFormat,
@@ -418,11 +420,58 @@ export async function extractAudio(file: File): Promise<Float32Array | null> {
   return new Float32Array(buf as ArrayBuffer);
 }
 
+const CAPTION_ASS_PATH = "/captions.ass";
+const CAPTION_FONTS_DIR = "/caption-fonts";
+const captionFontBytes = new Map<CaptionFontId, Promise<Uint8Array>>();
+
+/** A bundled caption font's bytes, fetched once per session (same origin, offline). */
+function loadCaptionFont(id: CaptionFontId): Promise<Uint8Array> {
+  let bytes = captionFontBytes.get(id);
+  if (!bytes) {
+    bytes = fetch(`${CAPTION_FONT_URL_BASE}/${CAPTION_FONTS[id].file}`).then(async (res) => {
+      if (!res.ok) throw new Error(`caption font ${id}: HTTP ${res.status}`);
+      return new Uint8Array(await res.arrayBuffer());
+    });
+    bytes.catch(() => captionFontBytes.delete(id));
+    captionFontBytes.set(id, bytes);
+  }
+  return bytes;
+}
+
+/**
+ * Put the caption script and its font into MEMFS for the `ass` filter. The
+ * wasm core has no fontconfig, so libass only knows the fonts in `fontsdir`.
+ */
+async function writeCaptionFiles(ffmpeg: FFmpeg, captions: CaptionBurnIn): Promise<void> {
+  const font = CAPTION_FONTS[captions.style.font];
+  const bytes = await loadCaptionFont(font.id);
+  try {
+    await ffmpeg.createDir(CAPTION_FONTS_DIR);
+  } catch {
+    // Left over from an earlier export.
+  }
+  // writeFile transfers the buffer to the worker; send a copy so the cache keeps its own.
+  await ffmpeg.writeFile(`${CAPTION_FONTS_DIR}/${font.file}`, bytes.slice());
+  await ffmpeg.writeFile(CAPTION_ASS_PATH, new TextEncoder().encode(buildCaptionAss(captions)));
+}
+
+async function removeCaptionFiles(ffmpeg: FFmpeg, captions: CaptionBurnIn): Promise<void> {
+  const font = CAPTION_FONTS[captions.style.font];
+  for (const path of [CAPTION_ASS_PATH, `${CAPTION_FONTS_DIR}/${font.file}`]) {
+    try {
+      await ffmpeg.deleteFile(path);
+    } catch {
+      // Never written (or the core was torn down by the watchdog).
+    }
+  }
+}
+
 /**
  * Render the edited video: keep only `keepRanges` of the original media and
  * concatenate them. Re-encodes so cuts land exactly on word boundaries
  * rather than keyframes. `withAudio: false` renders a silent source, whose
- * missing [0:a] would otherwise fail the whole filtergraph.
+ * missing [0:a] would otherwise fail the whole filtergraph. `captions` are
+ * burned in with libass.
  */
 export async function exportVideo(
   file: File,
@@ -433,7 +482,8 @@ export async function exportVideo(
     withAudio = true,
     format = "mp4",
     resolution = "original",
-  }: VideoExportOptions = {}
+  }: VideoExportOptions = {},
+  captions: CaptionBurnIn | null = null
 ): Promise<Blob> {
   if (keepRanges.length === 0) {
     throw new Error(en["error.nothingToExport"]);
@@ -442,8 +492,18 @@ export async function exportVideo(
   // exports (Discord: "ffmpeg not starting" in the desktop app; browser OK).
   const ffmpeg = await getFFmpeg(exportCoreKind());
   const input = await ensureInput(ffmpeg, file);
-  const plan = buildVideoExport(keepRanges, { withAudio, format, resolution });
-  return renderPlan(ffmpeg, input, plan, editedDuration, onProgress, "error.videoExport");
+  if (captions) await writeCaptionFiles(ffmpeg, captions);
+  const plan = buildVideoExport(
+    keepRanges,
+    { withAudio, format, resolution },
+    {},
+    captions ? { assPath: CAPTION_ASS_PATH, fontsDir: CAPTION_FONTS_DIR } : null
+  );
+  try {
+    return await renderPlan(ffmpeg, input, plan, editedDuration, onProgress, "error.videoExport");
+  } finally {
+    if (captions) await removeCaptionFiles(ffmpeg, captions);
+  }
 }
 
 /**

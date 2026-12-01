@@ -3,11 +3,12 @@
  * renderer (`lib/ffmpeg.ts`) and the bundled native binary the desktop app runs
  * from its main process (`electron/media.ts`).
  *
- * Kept free of imports (not even ./types, which pulls in browser-only modules)
- * so the Electron bundle can compile it unchanged — the main process builds its
- * own argv from a validated request rather than running whatever the renderer
- * sends.
+ * Imports only other dependency-free modules (not even ./types, which pulls in
+ * browser-only modules) so the Electron bundle can compile it unchanged — the
+ * main process builds its own argv from a validated request rather than
+ * running whatever the renderer sends.
  */
+import { parseCaptionBurnIn, type CaptionBurnIn } from "./captionAss";
 
 /** Same shape as `TimeRange` in ./types: [start, end) in original media seconds. */
 export interface TimeRange {
@@ -158,24 +159,65 @@ export function defaultExportResolution(
   return shortSide > 0 && shortSide <= SHORT_SIDE["1080"] ? "original" : "1080";
 }
 
+/** Where an engine put the caption files, as paths its ffmpeg can open. */
+export interface CaptionFiles {
+  /** The ASS script (`buildCaptionAss`). */
+  assPath: string;
+  /** Directory holding the caption font files. */
+  fontsDir: string;
+}
+
+/**
+ * Quote a value for use as a filter option inside a filtergraph. Two levels:
+ * the option parser treats `\`, `'` and `:` specially, and the graph parser
+ * `\`, `'`, `[`, `]`, `,` and `;`.
+ */
+export function escapeFilterValue(value: string): string {
+  const option = value.replace(/[\\':]/g, (c) => `\\${c}`);
+  return option.replace(/[\\'[\],;]/g, (c) => `\\${c}`);
+}
+
+/**
+ * The libass filter that burns `captions` in. It runs on the source frames,
+ * ahead of the trims: caption times are original-media times, and each
+ * caption then stays on exactly the frames it was spoken over. Burning in after
+ * the concat instead would need the edited timeline the concat actually
+ * produces — which runs long of the sum of the kept ranges, since every video
+ * segment rounds up to whole frames (≈0.45 s over 80 cuts at 30 fps), and on
+ * variable-frame-rate video can't be known up front.
+ */
+export function captionFilter({ assPath, fontsDir }: CaptionFiles): string {
+  return `ass=filename=${escapeFilterValue(assPath)}:fontsdir=${escapeFilterValue(fontsDir)}`;
+}
+
 /**
  * Keep only `keepRanges` of the original media and concatenate them.
  * Re-encodes so cuts land exactly on word boundaries rather than keyframes.
  * `withAudio: false` renders a silent source, whose missing [0:a] would
- * otherwise fail the whole filtergraph.
+ * otherwise fail the whole filtergraph. `captions` burns in a subtitle script
+ * (see {@link captionFilter}).
  */
 export function buildVideoExport(
   keepRanges: TimeRange[],
   { withAudio = true, format = "mp4", resolution = "original" }: VideoExportOptions = {},
-  { x264Preset = "ultrafast", h264Encoder = "libx264" }: EncoderTuning = {}
+  { x264Preset = "ultrafast", h264Encoder = "libx264" }: EncoderTuning = {},
+  captions: CaptionFiles | null = null
 ): ExportPlan {
   const scale = scaleFilter(resolution);
   const parts: string[] = [];
   const labels: string[] = [];
+  // Every trim reads the captioned source; more than one needs an explicit split.
+  const videoIn = (i: number) =>
+    !captions ? "[0:v]" : keepRanges.length === 1 ? "[cap]" : `[cap${i}]`;
+  if (captions) {
+    const n = keepRanges.length;
+    const outs = n === 1 ? "[cap]" : keepRanges.map((_, i) => `[cap${i}]`).join("");
+    parts.push(`[0:v]${captionFilter(captions)}${n === 1 ? "" : `,split=${n}`}${outs}`);
+  }
   keepRanges.forEach((r, i) => {
     const s = r.start.toFixed(3);
     const e = r.end.toFixed(3);
-    parts.push(`[0:v]trim=start=${s}:end=${e},setpts=PTS-STARTPTS[v${i}]`);
+    parts.push(`${videoIn(i)}trim=start=${s}:end=${e},setpts=PTS-STARTPTS[v${i}]`);
     labels.push(`[v${i}]`);
     if (withAudio) {
       parts.push(`[0:a]atrim=start=${s}:end=${e},asetpts=PTS-STARTPTS[a${i}]`);
@@ -273,6 +315,8 @@ export type ExportRequest =
       keepRanges: TimeRange[];
       editedDuration: number;
       options: Required<VideoExportOptions>;
+      /** Captions to burn in; absent for none. */
+      captions?: CaptionBurnIn;
     }
   | {
       kind: "audio";
@@ -323,6 +367,9 @@ export function parseExportRequest(value: unknown): ExportRequest | null {
     if (typeof withAudio !== "boolean") return null;
     if (!VIDEO_FORMATS.includes(format as VideoExportFormat)) return null;
     if (!VIDEO_RESOLUTIONS.includes(resolution as VideoExportResolution)) return null;
+    const rawCaptions = (value as Record<string, unknown>).captions;
+    const captions = rawCaptions === undefined ? undefined : parseCaptionBurnIn(rawCaptions);
+    if (captions === null) return null;
     return {
       kind,
       keepRanges: ranges,
@@ -332,6 +379,7 @@ export function parseExportRequest(value: unknown): ExportRequest | null {
         format: format as VideoExportFormat,
         resolution: resolution as VideoExportResolution,
       },
+      ...(captions ? { captions } : {}),
     };
   }
   if (!AUDIO_FORMATS.includes(opts.format as AudioExportFormat)) return null;

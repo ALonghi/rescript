@@ -47,6 +47,7 @@ import {
   parseVideoFrameRate,
   progressRatio,
   VIDEOTOOLBOX_QUALITY,
+  type CaptionFiles,
   type ExportPlan,
   type ExportRequest,
   type FrameRate,
@@ -54,13 +55,16 @@ import {
 import {
   isNoSpace,
   nativeExportArgs,
+  prepareCaptionJob,
   probeFFmpeg,
   probeHardwareEncoder,
   probeVideoStream,
   resolveBinary,
+  resolveCaptionFontsDir,
   runAttempts,
   runFFmpeg,
   wantsHardwareDecode,
+  type CaptionJob,
   type RunAttempt,
   type RunOutcome,
   type VideoStreamInfo,
@@ -123,6 +127,7 @@ const outputs = new Map<string, OutputEntry>();
 const jobs = new Map<string, { controller: AbortController; owner: number }>();
 
 let binary: string | null = null;
+let captionFontsDir: string | null = null;
 let probe: Promise<{ ok: true; version: string } | Fail> | null = null;
 let lastSaveDir: string | null = null;
 let hardwareEncoder: Promise<boolean> | null = null;
@@ -157,14 +162,20 @@ interface RenderConfig {
 async function renderConfigs(
   bin: string,
   entry: MediaEntry,
-  request: ExportRequest
+  request: ExportRequest,
+  captions: CaptionFiles | null
 ): Promise<RenderConfig[]> {
   if (request.kind === "audio") {
     const plan = buildAudioExport(request.keepRanges, request.options);
     return [{ plan, hardwareDecode: false, hardwareEncode: false }];
   }
   const software: RenderConfig = {
-    plan: buildVideoExport(request.keepRanges, request.options, { x264Preset: "veryfast" }),
+    plan: buildVideoExport(
+      request.keepRanges,
+      request.options,
+      { x264Preset: "veryfast" },
+      captions
+    ),
     hardwareDecode: false,
     hardwareEncode: false,
   };
@@ -176,9 +187,12 @@ async function renderConfigs(
   if (!hardwareDecode && !hardwareEncode) return [software];
   const fast: RenderConfig = {
     plan: hardwareEncode
-      ? buildVideoExport(request.keepRanges, request.options, {
-          h264Encoder: "h264_videotoolbox",
-        })
+      ? buildVideoExport(
+          request.keepRanges,
+          request.options,
+          { h264Encoder: "h264_videotoolbox" },
+          captions
+        )
       : software.plan,
     hardwareDecode,
     hardwareEncode,
@@ -360,6 +374,11 @@ function watchOwner(contents: WebContents): void {
 
 export function registerMediaIpc(): void {
   binary = resolveBinary({
+    packaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    repoRoot: app.getAppPath(),
+  });
+  captionFontsDir = resolveCaptionFontsDir({
     packaged: app.isPackaged,
     resourcesPath: process.resourcesPath,
     repoRoot: app.getAppPath(),
@@ -558,7 +577,18 @@ export function registerMediaIpc(): void {
       const available = await ensureAvailable();
       if (!available.ok || !binary) return available;
 
-      const configs = await renderConfigs(binary, entry, request);
+      // Captions get a directory of their own (script, font, fontconfig),
+      // which ffmpeg runs in.
+      let captionJob: CaptionJob | null = null;
+      if (request.kind === "video" && request.captions && captionFontsDir) {
+        try {
+          captionJob = await prepareCaptionJob(tempPath(""), request.captions, captionFontsDir);
+        } catch (err) {
+          return ioFail(err);
+        }
+      }
+
+      const configs = await renderConfigs(binary, entry, request, captionJob?.files ?? null);
       // Every config shares the filtergraph; only decode/encode flags differ.
       const { ext, filter } = configs[0].plan;
       const out = tempPath(`.${ext}`);
@@ -566,6 +596,7 @@ export function registerMediaIpc(): void {
       try {
         await writeFile(graphPath, filter, "utf8");
       } catch (err) {
+        await captionJob?.dispose();
         return ioFail(err);
       }
 
@@ -585,6 +616,7 @@ export function registerMediaIpc(): void {
       }));
       const { outcome, used, fallbacks } = await runAttempts(binary, attempts, {
         signal: controller.signal,
+        ...(captionJob ? { cwd: captionJob.cwd, env: captionJob.env } : {}),
         onProgress: (seconds) => {
           const ratio = progressRatio(seconds, request.editedDuration);
           // A few hundred updates per export is plenty for a progress bar.
@@ -599,6 +631,7 @@ export function registerMediaIpc(): void {
       });
       jobs.delete(jobId);
       await removeQuietly(graphPath);
+      await captionJob?.dispose();
       if (!outcome.ok) {
         await removeQuietly(out);
         return failFromRun(outcome);
