@@ -271,6 +271,7 @@ export interface OpenProjectState {
   manualCuts: NonNullable<ProjectRecord["manualCuts"]>;
   sceneBoundaries: NonNullable<ProjectRecord["sceneBoundaries"]>;
   speakers: NonNullable<ProjectRecord["speakers"]>;
+  captions?: ProjectRecord["captions"];
 }
 
 /**
@@ -303,6 +304,7 @@ export async function exportOpenProjectBundle(
       manualCuts: state.manualCuts,
       sceneBoundaries: state.sceneBoundaries,
       speakers: state.speakers,
+      ...(state.captions ? { captions: state.captions } : {}),
       thumbnail: meta?.thumbnail,
       media: videoFile,
       mediaType: videoFile.type,
@@ -531,6 +533,7 @@ export async function importProjectBundle(
         manualCuts: project.manualCuts,
         sceneBoundaries: project.sceneBoundaries,
         speakers: project.speakers,
+        ...(project.captions ? { captions: project.captions } : {}),
         media,
         mediaType: media.type || manifest.media.type,
         createdAt: project.createdAt,
