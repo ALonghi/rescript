@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useRef } from "react";
 import { isElectron } from "@/lib/platform";
-import { deleteProject, listProjects } from "@/lib/projects";
+import { deleteProjects, listProjects } from "@/lib/projects";
+import { goToProjects, openProjectHere } from "@/lib/projectNavigation";
+import { onProjectsChanged } from "@/lib/projectSync";
 import { useEditorStore } from "@/lib/store";
 import type { MenuCommand } from "@/types/rescript-desktop";
 import { useI18n } from "@/components/I18nProvider";
@@ -13,8 +15,13 @@ import { localizeRuntimeMessage } from "@/lib/i18n";
  *
  * The recent-project list lives in the renderer's IndexedDB, so the menu can't
  * read it directly: we push a snapshot up whenever it could have changed, and
- * handle the commands the menu sends back (open a file, open/clear recents,
- * leave the editor on an intercepted window close).
+ * handle the commands the menu sends back (open a file or a recent project,
+ * delete every project, show the projects home, leave the editor on an
+ * intercepted window close). Leaving goes through the same guard as the rest
+ * of the app, so it asks before cancelling work in progress or dropping
+ * unsaved edits.
+ * It also tells the shell which project this window has open, so the window
+ * can be titled and "open project X" can go to the window that already has X.
  *
  * @param openFilePicker Opens the media picker. Published on `window` because
  *   the main process has to invoke it through executeJavaScript to give the
@@ -25,14 +32,18 @@ import { localizeRuntimeMessage } from "@/lib/i18n";
  *   window from scratch, and it lands long before isolation settles.
  */
 export function useDesktopMenu(openFilePicker: () => void, ready: boolean): void {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const projectId = useEditorStore((s) => s.projectId);
   const status = useEditorStore((s) => s.status);
+  const videoFile = useEditorStore((s) => s.videoFile);
+  /** Names from the last snapshot, for the open-elsewhere prompt. */
+  const recentNames = useRef(new Map<string, string>());
 
   const syncRecents = useCallback(async () => {
     if (!window.rescriptDesktop) return;
     try {
       const projects = await listProjects();
+      recentNames.current = new Map(projects.map((p) => [p.id, p.name]));
       window.rescriptDesktop.setRecentProjects(
         projects.map(({ id, name }) => ({ id, name }))
       );
@@ -52,35 +63,88 @@ export function useDesktopMenu(openFilePicker: () => void, ready: boolean): void
     return () => window.removeEventListener("focus", onFocus);
   }, [syncRecents, projectId, status]);
 
-  const clearRecents = useCallback(async () => {
-    if (!confirm(t("confirm.clearRecent"))) return;
+  // Saves from any window (autosave fires every few edits) can reorder or
+  // rename the list; coalesce them into one menu rebuild.
+  useEffect(() => {
+    if (!isElectron) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const unsubscribe = onProjectsChanged(() => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        void syncRecents();
+      }, 1000);
+    });
+    return () => {
+      unsubscribe();
+      if (timer) clearTimeout(timer);
+    };
+  }, [syncRecents]);
+
+  // Which project this window is editing, for the window title, the Window
+  // menu and routing "open project X" to the window that already has it.
+  useEffect(() => {
+    window.rescriptDesktop?.setActiveProject?.(
+      projectId && videoFile ? { id: projectId, name: videoFile.name } : null
+    );
+  }, [projectId, videoFile]);
+
+  // The whole library, not just the menu's list: every project is "recent".
+  const deleteAllProjects = useCallback(async () => {
     try {
       const projects = await listProjects();
-      const active = useEditorStore.getState().projectId;
-      await Promise.all(projects.map((p) => deleteProject(p.id)));
-      if (active && projects.some((p) => p.id === active)) {
-        useEditorStore.getState().reset();
-      }
+      if (projects.length === 0) return;
+      const message =
+        projects.length === 1
+          ? t("confirm.deleteAllProjectsOne", { name: projects[0].name })
+          : t("confirm.deleteAllProjects", {
+              count: new Intl.NumberFormat(locale).format(projects.length),
+            });
+      if (!confirm(message)) return;
+      // Announced like any deletion: windows with one of them open — this one
+      // included — close it without saving it back.
+      await deleteProjects(projects.map((p) => p.id));
     } catch (err) {
       console.error(err);
-      alert(t("error.clearRecent"));
+      alert(t("error.deleteProjects"));
     } finally {
       await syncRecents();
     }
+  }, [locale, syncRecents, t]);
+
+  const showProjects = useCallback(async () => {
+    // The window stays; only the project goes — once it's saved, and after
+    // asking if that would cancel work in progress or lose unsaved edits.
+    if (await goToProjects(t)) await syncRecents();
   }, [syncRecents, t]);
 
-  const closeProject = useCallback(async () => {
-    // The window stays; only the project goes. Flush the debounced autosave
-    // first so the last edits survive the trip back to the upload screen.
-    try {
-      const { flushProjectAutosave } = await import("@/lib/autosave");
-      await flushProjectAutosave();
-    } catch (err) {
-      console.warn("Failed to save before closing the project.", err);
-    }
-    useEditorStore.getState().reset();
-    await syncRecents();
-  }, [syncRecents]);
+  const openProject = useCallback(
+    async (id: string) => {
+      try {
+        // Focuses the window that already has it open instead of opening it
+        // twice (both copies would autosave over each other).
+        await openProjectHere(id, { name: recentNames.current.get(id) ?? id, t });
+      } catch (err) {
+        console.error(err);
+        alert(
+          err instanceof Error
+            ? localizeRuntimeMessage(err.message, t)
+            : t("error.openProject")
+        );
+        await syncRecents();
+      } finally {
+        // Settle the shell's "about to open" mark however this went (opened,
+        // failed, declined, or focused in another window), and re-report what
+        // this window shows now.
+        const { projectId: current, videoFile: file } = useEditorStore.getState();
+        window.rescriptDesktop?.setActiveProject?.(
+          current && file ? { id: current, name: file.name } : null
+        );
+        window.rescriptDesktop?.settleProjectOpen?.(id);
+      }
+    },
+    [syncRecents, t]
+  );
 
   // File › Open Project… reaches the picker here rather than over the command
   // channel; see the note on the parameter.
@@ -96,27 +160,20 @@ export function useDesktopMenu(openFilePicker: () => void, ready: boolean): void
     (command: MenuCommand) => {
       switch (command.type) {
         case "open-project":
-          void useEditorStore
-            .getState()
-            .openProject(command.id)
-            .catch(async (err) => {
-              console.error(err);
-              alert(
-                err instanceof Error
-                  ? localizeRuntimeMessage(err.message, t)
-                  : t("error.openProject")
-              );
-              await syncRecents();
-            });
+          void openProject(command.id);
           return;
-        case "clear-recents":
-          void clearRecents();
+        case "delete-all-projects":
+          void deleteAllProjects();
           return;
+        // An intercepted window close and File › Show All Projects both leave
+        // the project for the home screen, keeping the window.
         case "close-project":
-          void closeProject();
+        case "show-projects":
+          void showProjects();
+          return;
       }
     },
-    [clearRecents, closeProject, syncRecents, t]
+    [deleteAllProjects, openProject, showProjects]
   );
 
   // Opening a project can't run before the page is cross-origin isolated; hold

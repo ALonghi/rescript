@@ -4,7 +4,9 @@ export const en = {
   reopenLast: "Reopen Last Project",
   recentProjects: "Recent Projects",
   noRecent: "No Recent Projects",
-  clearRecent: "Clear Recent Projects",
+  deleteAllProjects: "Delete All Projects…",
+  newWindow: "New Window",
+  showAllProjects: "Show All Projects…",
   edit: "Edit",
   undo: "Undo",
   redo: "Redo",
@@ -38,6 +40,10 @@ export const en = {
   updateTitle: "Update available",
   updateMessage: "Rescript {version} is ready to install.",
   updateDetail: "Restart now to apply the update.",
+  quitUnsavedMessage: "Some edits couldn't be saved.",
+  quitUnsavedDetail: "Quitting now loses the latest changes to projects marked “Not saved”. Free up storage and try again, or quit anyway.",
+  quitAnyway: "Quit Anyway",
+  cancel: "Cancel",
 } as const;
 
 export type DesktopMessageKey = keyof typeof en;

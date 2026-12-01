@@ -11,8 +11,16 @@ const CHECK_INTERVAL_MS = 60 * 60 * 1000; // hourly
  * manifests published alongside the installers — no separate update server.
  *
  * Only runs in packaged builds; dev launches never check for updates.
+ *
+ * @param beforeInstall Runs before "Restart" quits to install, so open
+ *   windows get to save first. Resolves false when edits couldn't be saved
+ *   and the user chose to stay; the install waits for the next "Restart".
  */
-export function initAutoUpdater(): void {
+export function initAutoUpdater({
+  beforeInstall,
+}: {
+  beforeInstall: () => Promise<boolean>;
+}): void {
   if (!app.isPackaged) return;
 
   autoUpdater.logger = log;
@@ -50,7 +58,15 @@ export function initAutoUpdater(): void {
     const win = BrowserWindow.getFocusedWindow();
     void (win ? dialog.showMessageBox(win, opts) : dialog.showMessageBox(opts)).then(
       ({ response }) => {
-        if (response === 0) autoUpdater.quitAndInstall();
+        if (response !== 0) return;
+        void beforeInstall()
+          .catch((err: unknown) => {
+            log.warn("[updater] saving before install failed", err);
+            return true;
+          })
+          .then((install) => {
+            if (install) autoUpdater.quitAndInstall();
+          });
       }
     );
   });

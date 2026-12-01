@@ -1,6 +1,8 @@
 import {
   app,
+  autoUpdater as nativeUpdater,
   BrowserWindow,
+  dialog,
   ipcMain,
   protocol,
   screen,
@@ -22,10 +24,12 @@ import {
   type RecentProject,
 } from "./menu";
 import {
+  desktopText,
   isDesktopLocale,
   resolveDesktopLocale,
   setDesktopLocale,
 } from "./locale";
+import { createFlushRequests, createQuitFlush } from "./quitFlush";
 
 const isDev = !app.isPackaged;
 const DEV_SERVER_URL = process.env.ELECTRON_START_URL ?? "http://localhost:3000";
@@ -33,13 +37,19 @@ const isMac = process.platform === "darwin";
 
 type WindowMode = "compact" | "expanded";
 
-/** The shell has two resting sizes: a small window for the upload screen, and a
- *  roomy one once the editor (transcript + preview + timeline) takes over. */
+/** The shell has two resting sizes: a smaller window for the projects home
+ *  screen, and a roomy one once the editor (transcript + preview + timeline)
+ *  takes over. */
 const WINDOW_SIZES: Record<WindowMode, { width: number; height: number }> = {
-  compact: { width: 560, height: 400 },
+  compact: { width: 860, height: 640 },
   expanded: { width: 1080, height: 740 },
 };
 const MIN_SIZE = { width: 560, height: 400 };
+
+/** How far each new window is offset from the one it was opened from. */
+const CASCADE_OFFSET = 28;
+
+const APP_TITLE = "Rescript";
 
 /** Height of the in-page drag strip (`h-12`), used to centre the traffic lights. */
 const TITLE_BAR_HEIGHT = 48;
@@ -194,6 +204,147 @@ const windowModes = new WeakMap<BrowserWindow, WindowMode>();
 const readyRenderers = new WeakSet<WebContents>();
 const pendingCommands = new WeakMap<WebContents, MenuCommand[]>();
 
+interface ActiveProject {
+  id: string;
+  name: string;
+}
+
+/** The project each window's renderer says it is editing (absent on the home
+ *  screen). Keyed by webContents and cleared whenever the page navigates. */
+const activeProjects = new WeakMap<WebContents, ActiveProject>();
+
+/** A project the shell has asked a window to open but the renderer hasn't
+ *  confirmed yet, so a second "open X" in the meantime doesn't open X twice.
+ *  Dropped once the renderer reports X open, or says the open of X is settled
+ *  (failed, declined, focused elsewhere), or after a grace period in case the
+ *  page never got to it. Other reports don't drop it: leaving the current
+ *  project first saves it, which can report a new id mid-open. */
+const pendingProjects = new WeakMap<WebContents, { id: string; since: number }>();
+const PENDING_PROJECT_TTL_MS = 30_000;
+
+/** Most recently focused window, for menu commands and second launches when no
+ *  window has focus (macOS keeps the menu bar with every window minimized). */
+let lastFocusedWindow: BrowserWindow | null = null;
+
+/** Windows past ready-to-show (an invisible one not in here is still loading). */
+const shownWindows = new WeakSet<BrowserWindow>();
+
+/** How long quitting waits for windows to save their projects. */
+const QUIT_FLUSH_TIMEOUT_MS = 2_000;
+
+/** Renderers that save on request (subscribed to "app:flush-before-quit"). A
+ *  loading or reloading page isn't one, so a quit doesn't wait on it. */
+const flushReadyRenderers = new WeakSet<WebContents>();
+const flushRequests = createFlushRequests(QUIT_FLUSH_TIMEOUT_MS);
+
+/** Holds the first quit until every window has saved (see ./quitFlush.ts). */
+const quitFlush = createQuitFlush(
+  () =>
+    flushRequests.request(
+      liveWindows()
+        .map((win) => win.webContents)
+        .filter((contents) => !contents.isDestroyed() && flushReadyRenderers.has(contents))
+        .map((contents) => (id: number) => contents.send("app:flush-before-quit", id))
+    ),
+  () => app.quit(),
+  confirmQuitUnsaved
+);
+
+/** Some window couldn't save its edits: quit anyway (true), or stay? */
+function confirmQuitUnsaved(): boolean {
+  const opts = {
+    type: "warning" as const,
+    buttons: [desktopText("quitAnyway"), desktopText("cancel")],
+    defaultId: 1,
+    cancelId: 1,
+    message: desktopText("quitUnsavedMessage"),
+    detail: desktopText("quitUnsavedDetail"),
+  };
+  const win = preferredWindow();
+  const response = win
+    ? dialog.showMessageBoxSync(win, opts)
+    : dialog.showMessageBoxSync(opts);
+  return response === 0;
+}
+
+function liveWindows(): BrowserWindow[] {
+  return BrowserWindow.getAllWindows().filter((win) => !win.isDestroyed());
+}
+
+function preferredWindow(): BrowserWindow | undefined {
+  const focused = BrowserWindow.getFocusedWindow();
+  if (focused && !focused.isDestroyed()) return focused;
+  if (lastFocusedWindow && !lastFocusedWindow.isDestroyed()) return lastFocusedWindow;
+  return liveWindows()[0];
+}
+
+function focusWindow(win: BrowserWindow): void {
+  if (win.isMinimized()) {
+    win.restore();
+  } else if (!win.isVisible()) {
+    // Still loading: ready-to-show shows (and focuses) it; showing it now
+    // would flash an empty frame. Otherwise it's hidden (⌘H) — bring it back.
+    if (!shownWindows.has(win)) return;
+    win.show();
+  }
+  win.focus();
+}
+
+function hasProject(contents: WebContents, projectId: string): boolean {
+  if (activeProjects.get(contents)?.id === projectId) return true;
+  const pending = pendingProjects.get(contents);
+  return (
+    pending !== undefined &&
+    pending.id === projectId &&
+    Date.now() - pending.since < PENDING_PROJECT_TTL_MS
+  );
+}
+
+/** The window that has (or is about to have) `projectId` open, if any. */
+function findProjectWindow(
+  projectId: string,
+  exclude?: WebContents
+): BrowserWindow | undefined {
+  return liveWindows().find(
+    (win) => win.webContents !== exclude && hasProject(win.webContents, projectId)
+  );
+}
+
+function windowTitle(project: ActiveProject | undefined): string {
+  return project ? `${project.name} — ${APP_TITLE}` : APP_TITLE;
+}
+
+function setActiveProject(win: BrowserWindow, project: ActiveProject | null): void {
+  const contents = win.webContents;
+  if (project) {
+    activeProjects.set(contents, project);
+  } else {
+    activeProjects.delete(contents);
+  }
+  // The project it was asked to open is open now. (An open that doesn't get
+  // there is settled with "window:open-settled" instead.)
+  if (project && pendingProjects.get(contents)?.id === project.id) {
+    pendingProjects.delete(contents);
+  }
+  win.setTitle(windowTitle(project ?? undefined));
+}
+
+/** Validate an `{ id, name }` the renderer sent. Names become window titles,
+ *  so control characters are stripped and the length is capped. */
+function parseActiveProject(value: unknown): ActiveProject | null | undefined {
+  if (value === null) return null;
+  if (!value || typeof value !== "object") return undefined;
+  const { id, name } = value as { id?: unknown; name?: unknown };
+  if (typeof id !== "string" || id.length === 0 || id.length > 256) return undefined;
+  if (typeof name !== "string") return undefined;
+  const clean = name.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 200);
+  return { id, name: clean || "Untitled" };
+}
+
+function isProjectId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 256;
+}
+
 function deliverMenuCommand(contents: WebContents, command: MenuCommand): void {
   if (command.type === "open-file") {
     // Chromium only opens a file chooser under user activation, which an IPC
@@ -213,12 +364,13 @@ function flushPendingCommands(contents: WebContents): void {
   for (const command of queued ?? []) deliverMenuCommand(contents, command);
 }
 
-/** Deliver a File-menu command, launching a window if the app is running
- *  window-less (macOS keeps the menu bar after the last window closes). */
-function dispatchMenuCommand(command: MenuCommand): void {
-  const win =
-    BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? createWindow();
+/** Deliver a command now if the renderer is listening, else queue it until it
+ *  announces itself. */
+function sendCommand(win: BrowserWindow, command: MenuCommand): void {
   const contents = win.webContents;
+  if (command.type === "open-project") {
+    pendingProjects.set(contents, { id: command.id, since: Date.now() });
+  }
   if (readyRenderers.has(contents)) {
     deliverMenuCommand(contents, command);
     return;
@@ -226,6 +378,38 @@ function dispatchMenuCommand(command: MenuCommand): void {
   const queued = pendingCommands.get(contents) ?? [];
   queued.push(command);
   pendingCommands.set(contents, queued);
+}
+
+/** Deliver a File-menu command, launching a window if the app is running
+ *  window-less (macOS keeps the menu bar after the last window closes). A
+ *  project that is already open somewhere is brought forward instead. */
+function dispatchMenuCommand(command: MenuCommand): void {
+  if (command.type === "open-project") {
+    const existing = findProjectWindow(command.id);
+    if (existing) {
+      focusWindow(existing);
+      return;
+    }
+  }
+  const win = preferredWindow() ?? createWindow();
+  // Every command acts on (or asks to confirm in) the window it lands in.
+  if (!win.isFocused()) focusWindow(win);
+  sendCommand(win, command);
+}
+
+/** Open another window, cascaded from `source`; with a project id, the new
+ *  window opens it — unless some window already has it, which is focused. */
+function openWindow(projectId: string | null, source?: BrowserWindow): BrowserWindow {
+  if (projectId) {
+    const existing = findProjectWindow(projectId);
+    if (existing) {
+      focusWindow(existing);
+      return existing;
+    }
+  }
+  const win = createWindow(source ?? preferredWindow());
+  if (projectId) sendCommand(win, { type: "open-project", id: projectId });
+  return win;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -271,14 +455,46 @@ function applyWindowMode(win: BrowserWindow, mode: WindowMode): void {
  *  doesn't swallow the quit. */
 let quitting = false;
 
-function createWindow(): BrowserWindow {
+/** Where a new window goes: offset from `source` (centre to centre, so a
+ *  window that later expands lands offset from an expanded source too), kept
+ *  on the source's display. No source: let the OS centre it. */
+function cascadeBounds(
+  source: BrowserWindow | undefined
+): { x: number; y: number; width: number; height: number } | { width: number; height: number } {
+  const size = WINDOW_SIZES.compact;
+  if (!source || source.isDestroyed()) return size;
+  const from = source.getBounds();
+  const { workArea } = screen.getDisplayMatching(from);
+  const width = Math.min(size.width, workArea.width);
+  const height = Math.min(size.height, workArea.height);
+  return {
+    width,
+    height,
+    x: Math.round(
+      clamp(
+        from.x + (from.width - width) / 2 + CASCADE_OFFSET,
+        workArea.x,
+        workArea.x + workArea.width - width
+      )
+    ),
+    y: Math.round(
+      clamp(
+        from.y + (from.height - height) / 2 + CASCADE_OFFSET,
+        workArea.y,
+        workArea.y + workArea.height - height
+      )
+    ),
+  };
+}
+
+function createWindow(cascadeFrom?: BrowserWindow): BrowserWindow {
   const win = new BrowserWindow({
-    ...WINDOW_SIZES.compact,
+    ...cascadeBounds(cascadeFrom),
     minWidth: MIN_SIZE.width,
     minHeight: MIN_SIZE.height,
     // Light by default — appearance is a user preference in the renderer.
     backgroundColor: "#fafafa",
-    title: "Rescript",
+    title: APP_TITLE,
     show: false,
     // macOS: drop the native title bar and let the page's top bar / upload drag
     // strip move the window instead. Windows and Linux keep their native frame
@@ -301,13 +517,38 @@ function createWindow(): BrowserWindow {
   });
   windowModes.set(win, "compact");
 
-  win.once("ready-to-show", () => win.show());
+  const contents = win.webContents;
 
-  // A reload tears down the listener the renderer registered; make it re-announce.
-  win.webContents.on("did-start-navigation", (event) => {
-    if (event.isSameDocument) return;
-    readyRenderers.delete(win.webContents);
-    pendingCommands.delete(win.webContents);
+  win.once("ready-to-show", () => {
+    shownWindows.add(win);
+    win.show();
+  });
+
+  win.on("focus", () => {
+    lastFocusedWindow = win;
+  });
+  win.on("closed", () => {
+    if (lastFocusedWindow === win) lastFocusedWindow = null;
+  });
+  contents.once("destroyed", () => {
+    activeProjects.delete(contents);
+    pendingProjects.delete(contents);
+    flushReadyRenderers.delete(contents);
+  });
+
+  // The shell owns the title (the open project's name, which macOS lists in the
+  // Window menu); ignore the page's <title>.
+  win.on("page-title-updated", (event) => event.preventDefault());
+
+  // A reload tears down the listener the renderer registered; make it re-announce,
+  // and forget the project until the new page reports one. Commands still queued
+  // for a page that never got to run them are kept for the next one.
+  contents.on("did-start-navigation", (event) => {
+    if (event.isSameDocument || !event.isMainFrame) return;
+    readyRenderers.delete(contents);
+    flushReadyRenderers.delete(contents);
+    activeProjects.delete(contents);
+    if (!win.isDestroyed()) win.setTitle(APP_TITLE);
   });
 
   // Closing while the editor is open drops the project rather than the window:
@@ -360,17 +601,16 @@ function createWindow(): BrowserWindow {
   return win;
 }
 
-// Ensure a single instance — second launches focus the existing window.
+// Ensure a single instance — second launches focus the most recently used
+// window (File › New Window is how to get another one).
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
   app.on("second-instance", () => {
-    const [win] = BrowserWindow.getAllWindows();
-    if (win) {
-      if (win.isMinimized()) win.restore();
-      win.focus();
-    }
+    const win = preferredWindow();
+    if (win) focusWindow(win);
+    else if (app.isReady()) createWindow();
   });
 
   ipcMain.on("window:set-mode", (event, mode: unknown) => {
@@ -405,18 +645,77 @@ if (!gotLock) {
     }
     setRecentProjects(recents);
   });
+  // Which project a window is editing (null on the home screen): titles the
+  // window and routes "open project X" to the window that already has X.
+  ipcMain.on("window:set-project", (event, value: unknown) => {
+    const project = parseActiveProject(value);
+    if (project === undefined) return;
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (win && !win.isDestroyed()) setActiveProject(win, project);
+  });
+  // The renderer is done trying to open a project it was sent (opened, failed,
+  // declined, or focused in another window): it's no longer about to have it.
+  ipcMain.on("window:open-settled", (event, value: unknown) => {
+    if (!isProjectId(value)) return;
+    if (pendingProjects.get(event.sender)?.id === value) {
+      pendingProjects.delete(event.sender);
+    }
+  });
+  // Another window, optionally opening a project (or focusing the window that
+  // already has it).
+  ipcMain.on("window:open", (event, value: unknown) => {
+    if (value !== null && value !== undefined && !isProjectId(value)) return;
+    const source = BrowserWindow.fromWebContents(event.sender) ?? undefined;
+    openWindow(isProjectId(value) ? value : null, source);
+  });
+  // Resolves true when a window other than the caller has the project and was
+  // brought forward; false tells the caller to open it itself.
+  ipcMain.handle("window:focus-project", (event, value: unknown) => {
+    if (!isProjectId(value)) return false;
+    const win = findProjectWindow(value, event.sender);
+    if (!win) return false;
+    focusWindow(win);
+    return true;
+  });
   // The renderer announces itself once it is listening for menu commands; until
   // then anything the menu fired at a just-opened window is held.
   ipcMain.on("menu:renderer-ready", (event) => {
     readyRenderers.add(event.sender);
     flushPendingCommands(event.sender);
   });
+  // Saving before quit: a renderer says it can, then answers each request.
+  ipcMain.on("app:flush-ready", (event) => {
+    flushReadyRenderers.add(event.sender);
+  });
+  ipcMain.on("app:flush-done", (_event, id: unknown, saved: unknown) => {
+    flushRequests.answer(id, saved);
+  });
+  // The page stopped listening (unmounted); don't wait on it at quit.
+  ipcMain.on("app:flush-unready", (event) => {
+    flushReadyRenderers.delete(event.sender);
+  });
   // Native ffmpeg for audio extraction and export (see ./media.ts).
   registerMediaIpc();
 
-  app.on("before-quit", () => {
+  // The first quit (⌘Q, File › Quit, the last window closing elsewhere than
+  // macOS) waits — at most QUIT_FLUSH_TIMEOUT_MS — for every window to save
+  // its project, then resumes; after that, quitting goes straight through.
+  app.on("before-quit", (event) => {
+    if (!quitFlush.beforeQuit()) {
+      event.preventDefault();
+      return;
+    }
     quitting = true;
   });
+  // On macOS, quitAndInstall closes every window *before* before-quit fires;
+  // without this an editor window would turn the close into "back to home"
+  // and the update would never install. (The updater saves the windows' work
+  // before it calls quitAndInstall, see initAutoUpdater below.)
+  if (isMac) {
+    nativeUpdater.on("before-quit-for-update", () => {
+      quitting = true;
+    });
+  }
 
   app.whenReady().then(async () => {
     setDesktopLocale(resolveDesktopLocale(app.getLocale()));
@@ -424,9 +723,14 @@ if (!gotLock) {
       await clearCachesIfUpdated();
       registerAppProtocol();
     }
-    buildAppMenu(dispatchMenuCommand);
+    buildAppMenu({
+      dispatch: dispatchMenuCommand,
+      newWindow: () => openWindow(null),
+    });
     createWindow();
-    initAutoUpdater();
+    // Installing quits the app itself (and on macOS closes the windows before
+    // before-quit can hold anything), so the windows save first.
+    initAutoUpdater({ beforeInstall: quitFlush.flush });
 
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();

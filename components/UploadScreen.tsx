@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useId, useRef, useState, type DragEvent } from "react";
 import Image from "next/image";
 import {
   AudioLines,
@@ -10,7 +10,6 @@ import {
   Music,
   Scissors,
   ShieldAlert,
-  Trash2,
   Type,
 } from "lucide-react";
 import logo from "@/assets/logo.png";
@@ -22,22 +21,14 @@ import ModelSelector, {
   ModelOptionSeparator,
 } from "./ModelSelector";
 import ImportTranscriptOption from "./ImportTranscriptOption";
+import ProjectLibrary from "./ProjectLibrary";
 import { MODEL_ORDER } from "@/lib/models";
 import { useMediaEngineSupport } from "@/hooks/useMediaEngineSupport";
 import { detectMediaKind, MEDIA_ACCEPT } from "@/lib/media";
-import { formatTime } from "@/lib/edits";
-import {
-  listProjects,
-  type ProjectMeta,
-} from "@/lib/projects";
 import { isElectron } from "@/lib/platform";
 import { useEditorStore } from "@/lib/store";
 import type { SpeakerInfo, Word } from "@/lib/types";
 import { useI18n } from "./I18nProvider";
-import {
-  formatRelativeTime,
-  localizeRuntimeMessage,
-} from "@/lib/i18n";
 
 // The three media cards that stand in for the upload icon. Each carries its
 // resting transform plus the fanned-out one, applied either on hover (via the
@@ -90,71 +81,9 @@ function MediaCards({ dragging }: { dragging: boolean }) {
   );
 }
 
-function RecentProjects({
-  projects,
-  busyId,
-  onOpen,
-  onRemove,
-}: {
-  projects: ProjectMeta[];
-  busyId: string | null;
-  onOpen: (id: string) => void;
-  onRemove: (id: string) => void;
-}) {
-  const { locale, t } = useI18n();
-  if (projects.length === 0) return null;
-  return (
-    <div className="mt-6">
-      <p className="mb-2 text-[11px] font-medium tracking-wide text-zinc-400 dark:text-zinc-500">
-        {t("upload.recentProjects")}
-      </p>
-      <ul className="divide-y divide-zinc-100 overflow-hidden rounded-xl border border-zinc-200 bg-white/80 dark:divide-zinc-800 dark:border-zinc-700 dark:bg-zinc-900/80">
-        {projects.map((p) => {
-          const KindIcon = p.mediaKind === "audio" ? AudioLines : Film;
-          const opening = busyId === p.id;
-          return (
-            <li key={p.id}>
-              <div className="flex items-center gap-1 pr-1">
-                <button
-                  type="button"
-                  disabled={busyId !== null}
-                  onClick={() => onOpen(p.id)}
-                  className="flex cursor-pointer min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-left transition hover:bg-zinc-50 disabled:opacity-60 dark:hover:bg-zinc-800/60"
-                >
-                  <KindIcon size={16} className="shrink-0 text-zinc-400 mx-2 dark:text-zinc-500" />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[13px] font-medium text-zinc-800 dark:text-zinc-100">
-                      {p.name}
-                    </span>
-                    <span className="mt-0.5 block text-[11px] text-zinc-400 dark:text-zinc-500">
-                      {formatRelativeTime(locale, p.updatedAt)}
-                      {p.duration > 0 ? ` · ${formatTime(p.duration)}` : ""}
-                      {` · ${p.mediaKind === "audio" ? t("export.audio") : t("export.video")}`}
-                    </span>
-                  </span>
-                  {opening && (
-                    <Loader2 size={14} className="shrink-0 animate-spin text-zinc-400" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  title={t("upload.removeRecent")}
-                  disabled={busyId !== null}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onRemove(p.id);
-                  }}
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-40 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-                >
-                  <Trash2 size={14} />
-                </button>
-              </div>
-            </li>
-          );
-        })}
-      </ul>
-    </div>
-  );
+/** A drag carrying files from the OS (not text, links or page elements). */
+function isFileDrag(event: DragEvent<HTMLElement>): boolean {
+  return Array.from(event.dataTransfer.types).includes("Files");
 }
 
 export default function UploadScreen({
@@ -168,8 +97,8 @@ export default function UploadScreen({
   const inputRef = useRef<HTMLInputElement>(null);
   const inputId = useId();
   const [dragging, setDragging] = useState(false);
-  const [projects, setProjects] = useState<ProjectMeta[]>([]);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  /** dragenter/dragleave fire for every child crossed; count to know when we left. */
+  const dragDepth = useRef(0);
   // Don't accept a file until the media engine is known to be usable —
   // transcription would fail immediately otherwise.
   const engine = useMediaEngineSupport();
@@ -177,34 +106,7 @@ export default function UploadScreen({
   const unsupported = engine === "no-isolation" || engine === "no-simd";
   const source = useEditorStore((s) => s.source);
   const pendingTranscript = useEditorStore((s) => s.pendingTranscript);
-  const openProject = useEditorStore((s) => s.openProject);
-  const removeProject = useEditorStore((s) => s.removeProject);
   const { t } = useI18n();
-
-  const refreshProjects = useCallback(async () => {
-    try {
-      setProjects(await listProjects());
-    } catch (err) {
-      console.warn("Failed to list saved projects.", err);
-      setProjects([]);
-    }
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    // IndexedDB is an external store; load once on mount for the recent list.
-    void listProjects()
-      .then((rows) => {
-        if (!cancelled) setProjects(rows);
-      })
-      .catch((err) => {
-        console.warn("Failed to list saved projects.", err);
-        if (!cancelled) setProjects([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const handleFiles = useCallback(
     (files: FileList | null) => {
@@ -229,46 +131,41 @@ export default function UploadScreen({
     [onFile, ready, t]
   );
 
-  const handleOpen = useCallback(
-    async (id: string) => {
-      if (!ready) return;
-      setBusyId(id);
-      try {
-        await openProject(id);
-      } catch (err) {
-        console.error(err);
-        alert(
-          err instanceof Error
-            ? localizeRuntimeMessage(err.message, t)
-            : t("error.openProject")
-        );
-        await refreshProjects();
-      } finally {
-        setBusyId(null);
-      }
-    },
-    [openProject, ready, refreshProjects, t]
-  );
-
-  const handleRemove = useCallback(
-    async (id: string) => {
-      try {
-        await removeProject(id);
-        await refreshProjects();
-      } catch (err) {
-        console.error(err);
-        alert(t("error.removeProject"));
-      }
-    },
-    [removeProject, refreshProjects, t]
-  );
-
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-gradient-to-b from-zinc-50 to-neutral-50/50 dark:from-zinc-950 dark:to-zinc-900/50">
-      {/* min-h-full + items-center centers when content fits; the outer
-          overflow-y-auto still lets short viewports (mobile) scroll the top. */}
-      <div className="flex min-h-full items-center justify-center p-6">
-        <div className="w-full max-w-xl">
+    // The whole screen takes a dropped file, not just the drop zone: with the
+    // project library below it, a drop easily lands on a card instead (and
+    // the browser would otherwise open the file in place of the app).
+    <div
+      onDragEnter={(e) => {
+        if (!isFileDrag(e)) return;
+        e.preventDefault();
+        dragDepth.current += 1;
+        if (ready) setDragging(true);
+      }}
+      onDragOver={(e) => {
+        if (!isFileDrag(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = ready ? "copy" : "none";
+      }}
+      onDragLeave={(e) => {
+        if (!isFileDrag(e)) return;
+        dragDepth.current = Math.max(0, dragDepth.current - 1);
+        if (dragDepth.current === 0) setDragging(false);
+      }}
+      onDrop={(e) => {
+        if (!isFileDrag(e)) return;
+        e.preventDefault();
+        dragDepth.current = 0;
+        setDragging(false);
+        handleFiles(e.dataTransfer.files);
+      }}
+      className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-gradient-to-b from-zinc-50 to-neutral-50/50 dark:from-zinc-950 dark:to-zinc-900/50"
+    >
+      {/* Top-aligned rather than centered: the project library below loads a
+          moment after the page and grows or shrinks as you search, which
+          would otherwise shift the drop zone up and down under the cursor. */}
+      <div className="px-4 pb-12 pt-6 sm:px-6 sm:pt-8">
+        <div className="mx-auto w-full max-w-4xl">
           {!isElectron && (
             <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <a href={WEBSITE_URL} className="hover:opacity-80 transition-opacity">
@@ -320,17 +217,9 @@ export default function UploadScreen({
                 inputRef.current?.click();
               }
             }}
-            onDragOver={(e) => {
-              e.preventDefault();
-              if (ready) setDragging(true);
-            }}
-            onDragLeave={() => setDragging(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setDragging(false);
-              handleFiles(e.dataTransfer.files);
-            }}
-            className={`group flex flex-col items-center justify-center rounded-2xl border-2 border-dashed bg-white/80 px-8 py-14 text-center transition dark:bg-zinc-900/40 ${!ready
+            // Shorter on short windows (the desktop home), so the project
+            // library below starts above the fold.
+            className={`group flex flex-col items-center justify-center rounded-2xl border-2 border-dashed bg-white/80 px-8 py-9 text-center transition [@media(min-height:820px)]:py-14 dark:bg-zinc-900/40 ${!ready
               ? "cursor-default border-zinc-200 dark:border-zinc-700"
               : dragging
                 ? "cursor-pointer border-neutral-500 bg-neutral-50/80 dark:border-neutral-600 dark:bg-zinc-900/60"
@@ -409,15 +298,7 @@ export default function UploadScreen({
             />
           </label>
 
-          {/* On desktop the recent list lives in the native File menu instead. */}
-          {ready && !isElectron && (
-            <RecentProjects
-              projects={projects}
-              busyId={busyId}
-              onOpen={handleOpen}
-              onRemove={handleRemove}
-            />
-          )}
+          {ready && <ProjectLibrary />}
 
           {!isElectron && <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-3">
             {[
