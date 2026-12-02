@@ -23,7 +23,7 @@ import {
 import { lineLayout } from "../lib/captionFonts";
 import { withLineWidths } from "../lib/captionMeasure";
 import { CAPTION_FONTS, CAPTION_PRESETS, captionMetrics, type CaptionStyle } from "../lib/captionStyle";
-import { captionSampleWords } from "../lib/captionTrack";
+import { buildCaptionTrack, captionSampleWords, captionWords } from "../lib/captionTrack";
 import { resolveBinary } from "../electron/ffmpegRunner";
 import type { Word } from "../lib/types";
 
@@ -173,8 +173,8 @@ function measureTests() {
 }
 
 let nextId = 0;
-const w = (text: string, start: number, end: number): Word => ({
-  id: nextId++, text, start, end, speaker: 0, deleted: false,
+const w = (text: string, start: number, end: number, speaker = 0): Word => ({
+  id: nextId++, text, start, end, speaker, deleted: false,
 });
 
 function sampleTests() {
@@ -194,6 +194,39 @@ function sampleTests() {
     "in the transcript's own case, whatever the style"
   );
   eq(captionSampleWords([], [], classic, frame, 0), [], "nothing to caption");
+
+  // Grouping only the stretch around the playhead gives the whole track's
+  // caption there, in every kind of style: random speech with sentence ends,
+  // pauses and speaker changes.
+  let seed = 7;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const vocab = ["alpha", "beta.", "gamma", "delta", "epsilon,", "zeta?", "eta", "theta", "iota", "kappa"];
+  const many: Word[] = [];
+  let t = 0;
+  let speaker = 0;
+  for (let i = 0; i < 1500; i++) {
+    const d = 0.1 + rnd() * 0.4;
+    if (rnd() < 0.01) speaker = 1 - speaker;
+    many.push(w(vocab[Math.floor(rnd() * vocab.length)], t, t + d, speaker));
+    t += d + rnd() * (rnd() < 0.05 ? 1.5 : 0.15);
+  }
+  const kept = captionWords(many, []);
+  const upper = (words: string[]) => words.map((x) => x.toLocaleUpperCase());
+  for (const style of [classic, CAPTION_PRESETS.spotlight, CAPTION_PRESETS.karaoke]) {
+    const whole = buildCaptionTrack(many, [], style, frame);
+    const cueOf: number[] = [];
+    whole.cues.forEach((cue, i) => cue.lines.flat().forEach(() => cueOf.push(i)));
+    for (let k = 0; k < 150; k++) {
+      const time = rnd() * t;
+      let at = kept.findIndex((x) => x.sourceEnd > time);
+      if (at < 0) at = kept.length - 1;
+      if (at > 0 && time < kept[at].sourceStart && time - kept[at - 1].sourceEnd < kept[at].sourceStart - time) at--;
+      const line = upper(whole.cues[cueOf[at]].lines[0].map((x) => x.text));
+      const sample = upper(captionSampleWords(many, [], style, frame, time));
+      assert(sample.length > 0, "a sample");
+      eq(sample, line.slice(0, sample.length), `the start of the track's caption at ${time.toFixed(2)} s`);
+    }
+  }
   console.log("sample words: ok");
 }
 

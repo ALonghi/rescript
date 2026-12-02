@@ -10,6 +10,7 @@ import { useCutRanges } from "./useCutRanges";
 const POSTER_WIDTH = 640;
 /** The frame captions are laid out for until the video's own is known. */
 const LANDSCAPE: FrameSize = { width: 1920, height: 1080 };
+const NO_WORDS: string[] = [];
 
 export interface CaptionSnapshot {
   /**
@@ -41,8 +42,8 @@ async function grabFrame(video: HTMLVideoElement): Promise<Blob | null> {
 /**
  * A still of the user's own video where the playhead rests, and the words
  * spoken there, so caption styles can be shown on their footage instead of
- * a stand-in. Taken while `active`, again whenever the playhead settles
- * (pause, seek), never during playback.
+ * a stand-in. Taken on becoming `active`, then again whenever the playhead
+ * settles (pause, seek) — not on the seeks playback makes over cuts.
  */
 export function useCaptionSnapshot(active: boolean): CaptionSnapshot {
   const words = useEditorStore((s) => s.words);
@@ -88,13 +89,23 @@ export function useCaptionSnapshot(active: boolean): CaptionSnapshot {
     return () => URL.revokeObjectURL(poster);
   }, [poster]);
 
-  // Only what decides how words group into captions: dragging a colour,
-  // shadow or opacity slider doesn't lay the whole transcript out again.
-  const { font, size, lines, outlineWidth } = style;
+  // Only while showing (the caption panel stays mounted when closed), and
+  // only on what decides how words group into captions: a colour, shadow or
+  // opacity change doesn't regroup them.
+  const { font, size, lines, outlineWidth, uppercase } = style;
   const boxed = captionHasBox(style);
   const sample = useMemo(() => {
-    const layout = { ...CAPTION_PRESETS.classic, font, size, lines, outlineWidth, boxOpacity: boxed ? 1 : 0 };
+    if (!active) return NO_WORDS;
+    const layout = {
+      ...CAPTION_PRESETS.classic,
+      font,
+      size,
+      lines,
+      outlineWidth,
+      uppercase,
+      boxOpacity: boxed ? 1 : 0,
+    };
     return captionSampleWords(words, cuts, layout, frame, time);
-  }, [words, cuts, font, size, lines, outlineWidth, boxed, frame, time]);
+  }, [active, words, cuts, font, size, lines, outlineWidth, uppercase, boxed, frame, time]);
   return { poster, sample };
 }
