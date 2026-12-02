@@ -34,6 +34,11 @@ export interface VideoExportOptions {
   withAudio?: boolean;
   format?: VideoExportFormat;
   resolution?: VideoExportResolution;
+  /**
+   * The source video's frame rate ({@link parseVideoFrameRate}), kept in the
+   * output. Null when unknown: ffmpeg then picks the rate itself.
+   */
+  frameRate?: FrameRate | null;
 }
 
 export interface AudioExportOptions {
@@ -42,6 +47,9 @@ export interface AudioExportOptions {
 
 /** H.264 encoders an MP4 export can use. */
 export type H264Encoder = "libx264" | "h264_videotoolbox";
+
+/** Video encoders a WebM export can use: VP9 (`libvpx-vp9`) or VP8 (`libvpx`). */
+export type WebMEncoder = "libvpx-vp9" | "libvpx";
 
 /** Engine-specific encoder tuning. */
 export interface EncoderTuning {
@@ -56,6 +64,13 @@ export interface EncoderTuning {
    * and it leaves the CPU free. Only the desktop app's native engine uses it.
    */
   h264Encoder?: H264Encoder;
+  /**
+   * WebM video encoder. Native ffmpeg uses VP9. The wasm engine has to use
+   * VP8: libvpx-vp9 crashes the pinned @ffmpeg/core 0.12.10, both the
+   * single- and multi-threaded builds, with "RuntimeError: Out of bounds
+   * memory access" whatever the settings.
+   */
+  webmEncoder?: WebMEncoder;
 }
 
 /**
@@ -64,6 +79,41 @@ export interface EncoderTuning {
  * quality needs Apple Silicon; Intel Macs fail the probe and use libx264.
  */
 export const VIDEOTOOLBOX_QUALITY = 65;
+
+/**
+ * VP8 rate control for the wasm engine's WebM, matched to native VP9 at
+ * `-crf 35 -b:v 0`. Measured on 8 s cuts at 30 fps of Big Buck Bunny and
+ * Jellyfish, with the wasm core under Bun. Each cell is video size / SSIM,
+ * and the last column is wasm encode time against the wasm MP4 export
+ * (libx264 ultrafast):
+ *
+ *   clip         VP9 native      VP8 here        VP8 vs x264 time
+ *   BBB 360p     0.43 MB 0.951   0.99 MB 0.942    12 s vs  3 s
+ *   BBB 720p     1.62 MB 0.956   3.49 MB 0.954    53 s vs 19 s
+ *   BBB 1080p    3.28 MB 0.961   6.52 MB 0.962   106 s vs 44 s
+ *   Jelly 360p   0.98 MB 0.971   1.43 MB 0.973    15 s vs  6 s
+ *   Jelly 720p   2.08 MB 0.983   3.13 MB 0.982    38 s vs 18 s
+ *   Jelly 1080p  3.23 MB 0.987   5.16 MB 0.985    73 s vs 34 s
+ *
+ * That's about twice VP9's bytes at the same quality. It's also 2–5× smaller
+ * than the MP4 export, but 2–3× slower to encode. Each setting earns its place:
+ * - VP8 has no pure constant-quality mode: `-b:v 0` falls back to 256 kb/s
+ *   (SSIM 0.88). So `-crf` is a quality floor under a bitrate ceiling, and
+ *   12M is set high enough that 1080p never reaches it. A 2M cap starved
+ *   1080p down to SSIM 0.74.
+ * - `-qmin 20` keeps keyframes and golden frames from being boosted far
+ *   below the CRF level. Without it, files came out twice as large.
+ * - The `good` deadline: `realtime` needed about twice the bytes for the same
+ *   SSIM, and even at a 12M cap only reached 0.88 at 1080p. `-cpu-used 5` is
+ *   the fastest `good` setting (libvpx clamps higher values).
+ */
+const VP8_RATE_CONTROL = [
+  "-crf", "30",
+  "-qmin", "20",
+  "-b:v", "12M",
+  "-deadline", "good",
+  "-cpu-used", "5",
+];
 
 /** Everything about an export except where its input and output live. */
 export interface ExportPlan {
@@ -114,7 +164,10 @@ function rateFromPrinted(value: string): FrameRate | null {
     if (Math.abs(n - (base * 1000) / 1001) < 0.006) return { num: base * 1000, den: 1001 };
   }
   if (Number.isInteger(n)) return { num: n, den: 1 };
-  return { num: Math.round(n * 100), den: 100 };
+  // Under 0.005 fps (a still held for minutes, printed "0.0033 tbr") rounds to
+  // 0/100: unknown, not a rate the export request would then refuse.
+  const num = Math.round(n * 100);
+  return num > 0 ? { num, den: 100 } : null;
 }
 
 /**
@@ -157,6 +210,38 @@ export function defaultExportResolution(
 ): VideoExportResolution {
   const shortSide = Math.min(width, height);
   return shortSide > 0 && shortSide <= SHORT_SIDE["1080"] ? "original" : "1080";
+}
+
+/**
+ * Fastest frame rate an export keeps. Phones film slow motion at 240; anything
+ * faster is a container's timestamp resolution rather than a real rate (a
+ * browser's MediaRecorder WebM reads as "1k tbr"), and an MP4 held at that
+ * would repeat every frame dozens of times.
+ */
+export const MAX_EXPORT_FRAME_RATE = 240;
+
+/**
+ * Output option that keeps the source's frame rate, or nothing when the rate
+ * is unknown or implausible (see {@link MAX_EXPORT_FRAME_RATE}).
+ *
+ * `setpts` clears the frame rate on its output in ffmpeg 6.1 and later, so the
+ * concat that joins the trims has none either and the encoder falls back to
+ * 25 fps: a 30 fps source lost every sixth frame. That's the desktop app's
+ * Windows, Intel Mac (both 6.1.1) and Linux (7.0.2) builds. The Apple Silicon
+ * build (6.0) and the wasm core (5.1) keep the rate, and there this changes
+ * nothing. An output `-r` rather than an `fps` filter: the encoder
+ * absorbs the sub-frame offset each cut between frames leaves, where the
+ * filter repeats a frame to fill it. Variable-frame-rate phone video is held
+ * at its nominal rate (the `tbr` parseVideoFrameRate prefers) instead of 25.
+ */
+export function frameRateArgs(rate: FrameRate | null | undefined): string[] {
+  if (!rate) return [];
+  const { num, den } = rate;
+  if (!Number.isSafeInteger(num) || !Number.isSafeInteger(den) || num <= 0 || den <= 0) {
+    return [];
+  }
+  if (num / den > MAX_EXPORT_FRAME_RATE) return [];
+  return ["-r", `${num}/${den}`];
 }
 
 /** Where an engine put the caption files, as paths its ffmpeg can open. */
@@ -210,8 +295,17 @@ export function captionFilter({ assPath, fontsDir, displaySize }: CaptionFiles):
  */
 export function buildVideoExport(
   keepRanges: TimeRange[],
-  { withAudio = true, format = "mp4", resolution = "original" }: VideoExportOptions = {},
-  { x264Preset = "ultrafast", h264Encoder = "libx264" }: EncoderTuning = {},
+  {
+    withAudio = true,
+    format = "mp4",
+    resolution = "original",
+    frameRate = null,
+  }: VideoExportOptions = {},
+  {
+    x264Preset = "ultrafast",
+    h264Encoder = "libx264",
+    webmEncoder = "libvpx-vp9",
+  }: EncoderTuning = {},
   captions: CaptionFiles | null = null
 ): ExportPlan {
   const scale = scaleFilter(resolution);
@@ -248,18 +342,19 @@ export function buildVideoExport(
   // yuv420p: a 10-bit or 4:2:2 source (HEVC from a phone, ProRes) otherwise
   // carries its pixel format through, and High10 / 4:2:2 H.264 or VP9 profile 2
   // doesn't play in QuickTime or most browsers.
+  const rate = frameRateArgs(frameRate);
   const codecArgs =
     format === "webm"
       ? [
-          "-c:v", "libvpx-vp9",
-          "-crf", "35",
-          "-b:v", "0",
-          "-row-mt", "1",
-          "-cpu-used", "8",
+          ...rate,
+          ...(webmEncoder === "libvpx"
+            ? ["-c:v", "libvpx", ...VP8_RATE_CONTROL]
+            : ["-c:v", "libvpx-vp9", "-crf", "35", "-b:v", "0", "-row-mt", "1", "-cpu-used", "8"]),
           "-pix_fmt", "yuv420p",
           ...(withAudio ? ["-c:a", "libopus", "-b:a", "128k"] : []),
         ]
       : [
+          ...rate,
           ...(h264Encoder === "h264_videotoolbox"
             ? ["-c:v", "h264_videotoolbox", "-q:v", String(VIDEOTOOLBOX_QUALITY)]
             : ["-c:v", "libx264", "-preset", x264Preset, "-crf", "22"]),
@@ -346,6 +441,18 @@ function isFiniteNonNegative(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+/** A frame rate from across a process boundary: null (unknown) or a positive ratio. */
+function parseFrameRate(value: unknown): FrameRate | null | undefined {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "object") return undefined;
+  const { num, den } = value as Record<string, unknown>;
+  return isPositiveInteger(num) && isPositiveInteger(den) ? { num, den } : undefined;
+}
+
 /**
  * Validate an export request that crossed a process boundary. Returns null for
  * anything malformed, so the main process never builds a filtergraph out of
@@ -376,6 +483,8 @@ export function parseExportRequest(value: unknown): ExportRequest | null {
   if (kind === "video") {
     const { withAudio, format, resolution } = opts;
     if (typeof withAudio !== "boolean") return null;
+    const frameRate = parseFrameRate(opts.frameRate);
+    if (frameRate === undefined) return null;
     if (!VIDEO_FORMATS.includes(format as VideoExportFormat)) return null;
     if (!VIDEO_RESOLUTIONS.includes(resolution as VideoExportResolution)) return null;
     const rawCaptions = (value as Record<string, unknown>).captions;
@@ -389,6 +498,7 @@ export function parseExportRequest(value: unknown): ExportRequest | null {
         withAudio,
         format: format as VideoExportFormat,
         resolution: resolution as VideoExportResolution,
+        frameRate,
       },
       ...(captions ? { captions } : {}),
     };

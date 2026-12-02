@@ -45,6 +45,7 @@ node-check:
 	fi
 
 setup: node-check ## Install dependencies (clean, from the lockfile)
+	bun scripts/repair-patch-cache.mjs
 	bun install --frozen-lockfile
 	bun run fetch:fonts --optional
 

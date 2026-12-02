@@ -1,17 +1,44 @@
 # Patches
 
-Applied by `patch-package` from `postinstall`. If a patch fails to apply, install
-fails loudly rather than silently reverting to the buggy behaviour.
+Applied by Bun itself: `patchedDependencies` in `package.json` maps each
+`name@version` to its patch here, and `bun.lock` records it. Bun keeps the
+patched package under its own cache key (`…@@@1_patch_hash=…`), so the pristine
+cache entry is never written to, and changing a patch reinstalls the package. If
+a patch fails to apply, `bun install` fails loudly rather than silently
+reverting to the buggy behaviour.
 
 **Patched dependencies are pinned to an exact version in `package.json`, not a
-caret range.** A patch filename carries the version it was cut against, and on a
-mismatch `patch-package` only *warns* — so a range would let a minor bump quietly
-drop the fix. That matters more than usual here, because neither unpatched
-failure mode below announces itself: one is a silently truncated transcript, the
-other an export that hangs forever instead of erroring. When bumping
-`@huggingface/transformers`, re-cut the patch (`bunx patch-package
-@huggingface/transformers`) and re-run the CrisperWhisper models against a clip
-containing a filler.
+caret range.** The `patchedDependencies` key carries the version a patch was cut
+against, and when the installed version stops matching it Bun only *warns*
+("no longer applies") and installs the package unpatched, so a range would let a
+minor bump quietly drop the fix. That matters more than usual here, because
+neither unpatched failure mode below announces itself: one is a silently
+truncated transcript, the other an export that hangs forever instead of
+erroring. When bumping `@huggingface/transformers`, re-cut the patch and re-run
+the CrisperWhisper models against a clip containing a filler.
+
+**Changing or re-cutting a patch.** `bun patch <pkg>` (e.g. `bun patch
+@ffmpeg/ffmpeg`) gives you an editable copy of the package in `node_modules`
+with the current patch already applied. Edit it, then run `bun patch --commit
+node_modules/<pkg>`. That rewrites the patch file (`@scope%2Fname@version.patch`,
+paths relative to the package root), updates `patchedDependencies` and
+`bun.lock`, and reinstalls. For a version bump, change the exact version in
+`package.json` and the `patchedDependencies` key, run `bun install`, then
+`bun patch` and re-apply the changes by hand (`patch -p1 -d node_modules/<pkg>
+< patches/<old>.patch` gets you most of the way when the code hasn't moved).
+
+**"failed applying patch file: hunk #1 does not apply" on Linux.** Before Bun
+did the patching, `patch-package` patched `node_modules` from `postinstall`. On
+Linux, Bun hard-links `node_modules` to its global cache, so those writes also
+changed the cache entry, and Bun now builds the patched package from that
+already-patched copy. `make setup` repairs this automatically: it first runs
+`scripts/repair-patch-cache.mjs`, which removes any cache entry whose files no
+longer hash to the `index` lines in our patches, and `bun install` then
+downloads a clean copy. If you ran `bun install` directly, run
+`bun scripts/repair-patch-cache.mjs` (or `make setup`) once. macOS isn't
+affected: Bun copies packages out of the cache there (clonefile), so the cache
+stays pristine, and switching to `patchedDependencies` reinstalls the patched
+packages over a stale `node_modules`.
 
 ## `@huggingface/transformers` — bound the Whisper timestamp-token range
 
