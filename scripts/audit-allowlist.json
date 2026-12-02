@@ -62,6 +62,16 @@
       "reason": "As GHSA-25mm-r35j-6hgm: build-time tar under electron-builder, extracting only checksum-verified archives."
     },
     {
+      "id": "GHSA-xm6h-2993-3ch9",
+      "package": "tar",
+      "reason": "As GHSA-25mm-r35j-6hgm: build-time tar under electron-builder, extracting only checksum-verified archives (published 2026-12-02; tar 8 still blocked by electron-builder's ^7 range)."
+    },
+    {
+      "id": "GHSA-9hmx-4f52-v64x",
+      "package": "tar",
+      "reason": "As GHSA-25mm-r35j-6hgm: build-time tar under electron-builder, extracting only checksum-verified archives (published 2026-12-02; tar 8 still blocked by electron-builder's ^7 range)."
+    },
+    {
       "id": "GHSA-mpg7-vg3p-wc3m",
       "package": "tar",
       "reason": "As GHSA-25mm-r35j-6hgm: build-time tar under electron-builder, extracting only checksum-verified archives."
