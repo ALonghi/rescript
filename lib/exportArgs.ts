@@ -48,6 +48,9 @@ export interface AudioExportOptions {
 /** H.264 encoders an MP4 export can use. */
 export type H264Encoder = "libx264" | "h264_videotoolbox";
 
+/** Video encoders a WebM export can use: VP9 (`libvpx-vp9`) or VP8 (`libvpx`). */
+export type WebMEncoder = "libvpx-vp9" | "libvpx";
+
 /** Engine-specific encoder tuning. */
 export interface EncoderTuning {
   /**
@@ -61,6 +64,13 @@ export interface EncoderTuning {
    * and it leaves the CPU free. Only the desktop app's native engine uses it.
    */
   h264Encoder?: H264Encoder;
+  /**
+   * WebM video encoder. Native ffmpeg uses VP9. The wasm engine has to use
+   * VP8: libvpx-vp9 crashes the pinned @ffmpeg/core 0.12.10, both the
+   * single- and multi-threaded builds, with "RuntimeError: Out of bounds
+   * memory access" whatever the settings.
+   */
+  webmEncoder?: WebMEncoder;
 }
 
 /**
@@ -69,6 +79,41 @@ export interface EncoderTuning {
  * quality needs Apple Silicon; Intel Macs fail the probe and use libx264.
  */
 export const VIDEOTOOLBOX_QUALITY = 65;
+
+/**
+ * VP8 rate control for the wasm engine's WebM, matched to native VP9 at
+ * `-crf 35 -b:v 0`. Measured on 8 s cuts at 30 fps of Big Buck Bunny and
+ * Jellyfish, with the wasm core under Bun. Each cell is video size / SSIM,
+ * and the last column is wasm encode time against the wasm MP4 export
+ * (libx264 ultrafast):
+ *
+ *   clip         VP9 native      VP8 here        VP8 vs x264 time
+ *   BBB 360p     0.43 MB 0.951   0.99 MB 0.942    12 s vs  3 s
+ *   BBB 720p     1.62 MB 0.956   3.49 MB 0.954    53 s vs 19 s
+ *   BBB 1080p    3.28 MB 0.961   6.52 MB 0.962   106 s vs 44 s
+ *   Jelly 360p   0.98 MB 0.971   1.43 MB 0.973    15 s vs  6 s
+ *   Jelly 720p   2.08 MB 0.983   3.13 MB 0.982    38 s vs 18 s
+ *   Jelly 1080p  3.23 MB 0.987   5.16 MB 0.985    73 s vs 34 s
+ *
+ * That's about twice VP9's bytes at the same quality. It's also 2–5× smaller
+ * than the MP4 export, but 2–3× slower to encode. Each setting earns its place:
+ * - VP8 has no pure constant-quality mode: `-b:v 0` falls back to 256 kb/s
+ *   (SSIM 0.88). So `-crf` is a quality floor under a bitrate ceiling, and
+ *   12M is set high enough that 1080p never reaches it. A 2M cap starved
+ *   1080p down to SSIM 0.74.
+ * - `-qmin 20` keeps keyframes and golden frames from being boosted far
+ *   below the CRF level. Without it, files came out twice as large.
+ * - The `good` deadline: `realtime` needed about twice the bytes for the same
+ *   SSIM, and even at a 12M cap only reached 0.88 at 1080p. `-cpu-used 5` is
+ *   the fastest `good` setting (libvpx clamps higher values).
+ */
+const VP8_RATE_CONTROL = [
+  "-crf", "30",
+  "-qmin", "20",
+  "-b:v", "12M",
+  "-deadline", "good",
+  "-cpu-used", "5",
+];
 
 /** Everything about an export except where its input and output live. */
 export interface ExportPlan {
@@ -256,7 +301,11 @@ export function buildVideoExport(
     resolution = "original",
     frameRate = null,
   }: VideoExportOptions = {},
-  { x264Preset = "ultrafast", h264Encoder = "libx264" }: EncoderTuning = {},
+  {
+    x264Preset = "ultrafast",
+    h264Encoder = "libx264",
+    webmEncoder = "libvpx-vp9",
+  }: EncoderTuning = {},
   captions: CaptionFiles | null = null
 ): ExportPlan {
   const scale = scaleFilter(resolution);
@@ -298,11 +347,9 @@ export function buildVideoExport(
     format === "webm"
       ? [
           ...rate,
-          "-c:v", "libvpx-vp9",
-          "-crf", "35",
-          "-b:v", "0",
-          "-row-mt", "1",
-          "-cpu-used", "8",
+          ...(webmEncoder === "libvpx"
+            ? ["-c:v", "libvpx", ...VP8_RATE_CONTROL]
+            : ["-c:v", "libvpx-vp9", "-crf", "35", "-b:v", "0", "-row-mt", "1", "-cpu-used", "8"]),
           "-pix_fmt", "yuv420p",
           ...(withAudio ? ["-c:a", "libopus", "-b:a", "128k"] : []),
         ]

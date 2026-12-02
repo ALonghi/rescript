@@ -12,6 +12,7 @@ import {
   parseVideoFrameRate,
   progressRatio,
   type AudioExportOptions,
+  type EncoderTuning,
   type ExportPlan,
   type FrameRate,
   type VideoExportOptions,
@@ -99,6 +100,9 @@ export function coreAssetBase(kind: FFmpegCoreKind): string {
 export function exportCoreKind(): FFmpegCoreKind {
   return "st";
 }
+
+/** Encoders export runs in this core. WebM uses VP8 because libvpx-vp9 crashes it. */
+export const WASM_ENCODER_TUNING: EncoderTuning = { webmEncoder: "libvpx" };
 
 async function loadFFmpegInstance(kind: FFmpegCoreKind): Promise<FFmpeg> {
   const [{ FFmpeg }, { toBlobURL }] = await Promise.all([
@@ -516,7 +520,7 @@ export async function exportVideo(
   const plan = buildVideoExport(
     keepRanges,
     { withAudio, format, resolution, frameRate },
-    {},
+    WASM_ENCODER_TUNING,
     captions
       ? { assPath: CAPTION_ASS_PATH, fontsDir: CAPTION_FONTS_DIR, displaySize: captions.track.frame }
       : null

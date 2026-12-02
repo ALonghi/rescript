@@ -142,6 +142,39 @@ function main() {
     });
     assert(stillRequest?.kind === "video", "a still-image video still exports natively");
     eq(stillRequest.options.frameRate, null, "a still-image video exports with an unknown rate");
+    const vp8 = buildVideoExport(ranges, { format: "webm", frameRate: { num: 25, den: 1 } }, { webmEncoder: "libvpx" });
+    eq(vp8.codecArgs.slice(0, 4), ["-r", "25/1", "-c:v", "libvpx"], "wasm webm keeps the source rate");
+  }
+
+  // The wasm engine encodes WebM with VP8 (its libvpx-vp9 crashes); only the
+  // video encoder and its rate control change.
+  {
+    const vp9 = buildVideoExport(ranges, { format: "webm", resolution: "1080" });
+    const vp8 = buildVideoExport(ranges, { format: "webm", resolution: "1080" }, { webmEncoder: "libvpx" });
+    eq(vp8.filter, vp9.filter, "VP8 keeps the filtergraph");
+    eq(vp8.streamArgs, vp9.streamArgs, "VP8 keeps the maps");
+    eq([vp8.ext, vp8.mime], [vp9.ext, vp9.mime], "VP8 keeps the container");
+    eq(
+      vp9.codecArgs,
+      [
+        "-c:v", "libvpx-vp9", "-crf", "35", "-b:v", "0", "-row-mt", "1", "-cpu-used", "8",
+        "-pix_fmt", "yuv420p",
+        "-c:a", "libopus", "-b:a", "128k",
+      ],
+      "native webm codec args (VP9)"
+    );
+    eq(
+      vp8.codecArgs,
+      [
+        "-c:v", "libvpx", "-crf", "30", "-qmin", "20", "-b:v", "12M",
+        "-deadline", "good", "-cpu-used", "5",
+        "-pix_fmt", "yuv420p",
+        "-c:a", "libopus", "-b:a", "128k",
+      ],
+      "wasm webm codec args (VP8)"
+    );
+    const mp4 = buildVideoExport(ranges, {}, { webmEncoder: "libvpx" });
+    eq(mp4.codecArgs, buildVideoExport(ranges, {}).codecArgs, "MP4 ignores the WebM encoder");
   }
 
   eq(scaleFilter("original"), null, "original is not scaled");
