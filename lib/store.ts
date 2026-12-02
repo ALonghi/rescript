@@ -38,7 +38,6 @@ import {
 import {
   applyPlaybackRate,
   DEFAULT_PLAYBACK_RATE,
-  loadPlaybackRatePreference,
   sameRate,
   savePlaybackRatePreference,
   snapPlaybackRate,
@@ -1081,32 +1080,6 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
     });
   },
 }));
-
-/** Apply the stored model preference after mount (avoids SSR/localStorage mismatch). */
-export function hydrateModelPreference() {
-  const stored = loadModelPreference();
-  const current = useEditorStore.getState().source;
-  // Don't clobber an in-progress import selection.
-  if (current === "import" || stored === current) return;
-  useEditorStore.setState({ source: stored });
-}
-
-/** Apply the stored playback speed after mount (avoids SSR/localStorage mismatch). */
-export function hydratePlaybackRatePreference() {
-  const stored = loadPlaybackRatePreference();
-  const { playbackRate, videoEl } = useEditorStore.getState();
-  if (sameRate(stored, playbackRate)) return;
-  if (videoEl) applyPlaybackRate(videoEl, stored);
-  useEditorStore.setState({ playbackRate: stored });
-}
-
-/** Apply the stored transcript language after mount (avoids SSR/localStorage mismatch). */
-export function hydrateTranscriptLanguagePreference() {
-  const stored = loadTranscriptLanguagePreference();
-  if (stored !== useEditorStore.getState().transcriptLanguage) {
-    useEditorStore.setState({ transcriptLanguage: stored });
-  }
-}
 
 // DevTools / Playwright: inspect and drive the editor store from the console.
 if (typeof window !== "undefined" && process.env.NODE_ENV === "development") {

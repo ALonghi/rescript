@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
-import { hydratePlaybackRatePreference, useEditorStore } from "@/lib/store";
+import { useEditorStore } from "@/lib/store";
+import { hydratePlaybackRatePreference } from "@/lib/store/preferences";
 import { getCutRanges, isWordCutOut } from "@/lib/edits";
 import { getFFmpeg, releaseFFmpeg } from "@/lib/ffmpeg";
 import { activeMediaEngine, extractAudio } from "@/lib/mediaEngine";

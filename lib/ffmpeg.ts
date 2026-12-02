@@ -540,7 +540,7 @@ export async function exportVideo(
     return await renderPlan(ffmpeg, input, plan, editedDuration, (r) =>
       onProgress(renderProgress(prepared.progressStart, r)), "error.videoExport");
   } finally {
-    await removeFiles(ffmpeg, [...captionFiles, ENVELOPE_PATH]);
+    await removeFiles(ffmpeg, [...captionFiles, ...ENVELOPE_PATHS]);
   }
 }
 
@@ -570,11 +570,12 @@ export async function exportAudio(
     return await renderPlan(ffmpeg, input, plan, editedDuration, (r) =>
       onProgress(renderProgress(prepared.progressStart, r)), "error.audioExport");
   } finally {
-    await removeFiles(ffmpeg, [ENVELOPE_PATH]);
+    await removeFiles(ffmpeg, ENVELOPE_PATHS);
   }
 }
 
-const ENVELOPE_PATH = "/gain_envelope.wav";
+/** The gain, room-tone and bleep envelopes, in the order an export writes those it needs. */
+const ENVELOPE_PATHS = [0, 1, 2].map((i) => `/audio_envelope_${i}.wav`);
 
 /**
  * Share of the progress bar the loudness measuring pass takes: an ebur128
@@ -618,15 +619,18 @@ async function prepareWasmAudio(
   onProgress: (ratio: number) => void,
   { measureShare, failureKey }: { measureShare: number; failureKey: "error.videoExport" | "error.audioExport" }
 ): Promise<PreparedAudio> {
+  let written = 0;
   return prepareAudioGraph(
     request,
     keepRanges,
     {
+      sourcePath: input,
       // No output: ffmpeg prints the input dump and exits non-zero, which is fine.
       probeSource: async () => (await execCollecting(ffmpeg, ["-i", input])).log,
       writeEnvelope: async (samples, rate) => {
-        await ffmpeg.writeFile(ENVELOPE_PATH, encodeFloatWav(samples, rate));
-        return ENVELOPE_PATH;
+        const path = ENVELOPE_PATHS[written++];
+        await ffmpeg.writeFile(path, encodeFloatWav(samples, rate));
+        return path;
       },
       measure: async (plan, onRatio) => {
         const { code, log } = await execCollecting(

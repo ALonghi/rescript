@@ -193,13 +193,15 @@ async function main() {
     };
     const parts = audioSegmentParts([{ start: 0, end: 1 }, { start: 2, end: 3.5 }], graph);
     assert(parts[0] === "[1:a]aresample=44100,pan=2c|c0=c0|c1=c0[env]", parts[0]);
-    assert(parts[1] === "[0:a][env]amultiply,asplit=2[lev0][lev1]", parts[1]);
-    assert(parts[2].startsWith("[lev0]atrim=start=0.000:end=1.000,asetpts=PTS-STARTPTS,afade=t=in"), parts[2]);
-    assert(parts[3].includes("afade=t=out:st=1.4950:d=0.0050[a1]"), parts[3]);
+    assert(parts[1] === "[0:a][env]amultiply[lev]", parts[1]);
+    assert(parts[2] === "[lev]asplit=2[seg0][seg1]", parts[2]);
+    assert(parts[3].startsWith("[seg0]atrim=start=0.000:end=1.000,asetpts=PTS-STARTPTS,afade=t=in"), parts[3]);
+    assert(parts[4].includes("afade=t=out:st=1.4950:d=0.0050[a1]"), parts[4]);
     const single = audioSegmentParts([{ start: 0, end: 1 }], graph);
     assert(single[1] === "[0:a][env]amultiply[lev]" && single[2].startsWith("[lev]atrim"), "one range needs no split");
     const convert = audioSegmentParts([{ start: 0, end: 1 }], { ...graph, envelope: { path: "x", stream: { sampleRate: 48000, channels: 2, convert: true } } });
-    assert(convert[1].startsWith("[0:a]aresample=48000,aformat=channel_layouts=stereo[src];[src][env]amultiply"), convert[1]);
+    assert(convert[0] === "[0:a]aresample=48000,aformat=channel_layouts=stereo[src]", convert[0]);
+    assert(convert[2] === "[src][env]amultiply[lev]", convert[2]);
     assert(audioMasterChain(graph, "[cat]", "[outa]") === "[cat]volume=12.35dB,alimiter=limit=0.8222:level=0:latency=1[outa]", "master chain");
     assert(
       audioMasterChain({ ...graph, oversample: true }, "[cat]", "[outa]") ===
@@ -255,6 +257,7 @@ async function main() {
     const calls: string[] = [];
     const plans: ExportPlan[] = [];
     const ports = ({ probe = "  Stream #0:0: Audio: aac, 48000 Hz, mono, fltp", lufs = -30, peak = -12 } = {}) => ({
+      sourcePath: "/src",
       probeSource: async () => {
         calls.push("probe");
         return probe;

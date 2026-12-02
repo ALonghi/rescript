@@ -37,11 +37,8 @@ import {
   isWhisperModel,
 } from "@/lib/models";
 import type { TranscriptSource } from "@/lib/source";
-import {
-  hydrateModelPreference,
-  hydrateTranscriptLanguagePreference,
-  useEditorStore,
-} from "@/lib/store";
+import { useEditorStore } from "@/lib/store";
+import { hydrateModelPreference, hydrateTranscriptLanguagePreference } from "@/lib/store/preferences";
 import Popover, { PopoverContent, PopoverTrigger } from "./Popover";
 import { useI18n } from "./I18nProvider";
 

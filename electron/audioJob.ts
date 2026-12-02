@@ -63,6 +63,7 @@ export async function prepareNativeAudio(options: NativeAudioOptions): Promise<N
       request,
       keepRanges,
       {
+        sourcePath: input,
         probeSource: async () => {
           const lines: string[] = [];
           // No output: ffmpeg prints the input dump and exits non-zero, which is fine.

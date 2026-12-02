@@ -1,0 +1,145 @@
+/**
+ * Clean-up and mute fill inside the export's audio graph
+ * (lib/audio/exportGraph.ts), which places them around the gain curve:
+ *
+ *   [0:a] ─ clean-up (lib/audio/cleanupGraph.ts) ─ × gain curve ─ + room tone ─ + bleep ─ trims
+ *
+ * Clean-up runs before the gain curve, so the leveler's gains and the mutes
+ * apply to the cleaned sound, and the loudness measuring pass (the same
+ * graph) measures it. Room tone and the bleep are mixed in after the gain
+ * curve, because a mute is a zero in that curve: whatever came before it is
+ * silenced, which is the point.
+ *
+ * Extra inputs follow the gain envelope, in this order: the noise sample
+ * (the source again, read from the pause), the room-tone envelope, the bleep
+ * envelope — each present only when used.
+ *
+ * Dependency-free (compiled into the Electron main process).
+ */
+import { cleanupParts, sampleInputArgs, usesNoiseSample, type CleanupRequest } from "./cleanupGraph";
+import type { AudioStreamInfo } from "./exportGraph";
+import { BLEEP_HZ, roomToneCycleParts } from "./muteFill";
+
+/** The clean-up part of an export's graph, once the engine has written its envelopes. */
+export interface CleanupStage {
+  request: CleanupRequest;
+  /** The source, as the engine's ffmpeg opens it (read again for the noise sample). */
+  sourcePath: string;
+  stream: AudioStreamInfo;
+  /** Room-tone level envelope (mono float WAV), when muted spans are filled. Needs `request.sample`. */
+  roomToneEnvelope: string | null;
+  /** Bleep amplitude envelope, scaled for ffmpeg's `sine` (see `FFMPEG_SINE_AMPLITUDE`). */
+  bleepEnvelope: string | null;
+}
+
+function readsSample(stage: CleanupStage): boolean {
+  return usesNoiseSample(stage.request) || (stage.roomToneEnvelope !== null && !!stage.request.sample);
+}
+
+/** `-i` arguments for the stage's inputs, after the gain envelope's. */
+export function cleanupStageInputs(stage: CleanupStage): string[] {
+  const args: string[] = [];
+  // Read for room tone even when noise reduction is off.
+  if (readsSample(stage)) args.push(...sampleInputArgs(stage.request.sample!, stage.sourcePath));
+  if (stage.roomToneEnvelope && stage.request.sample) args.push("-i", stage.roomToneEnvelope);
+  if (stage.bleepEnvelope) args.push("-i", stage.bleepEnvelope);
+  return args;
+}
+
+interface Layout {
+  sample: string | null;
+  roomTone: string | null;
+  bleep: string | null;
+}
+
+function layout(stage: CleanupStage, firstInput: number): Layout {
+  let next = firstInput;
+  const sample = readsSample(stage) ? `[${next++}:a]` : null;
+  const roomTone = stage.roomToneEnvelope && stage.request.sample ? `[${next++}:a]` : null;
+  const bleep = stage.bleepEnvelope ? `[${next++}:a]` : null;
+  return { sample, roomTone, bleep };
+}
+
+/** Filters that bring a second read of the source to the format `[0:a]` is processed in. */
+export function sourceFormat(stream: AudioStreamInfo): string {
+  return stream.convert ? `aresample=${stream.sampleRate},aformat=channel_layouts=stereo` : "";
+}
+
+/** Channels of the cleaned audio: centring and an unreadable layout both make it stereo. */
+function channelsOut(stage: CleanupStage): number {
+  return stage.request.centreFrom !== undefined || stage.stream.convert ? 2 : stage.stream.channels;
+}
+
+/** A mono envelope input resampled and copied to `channels` channels, as `[to]`. */
+function envelopeInput(label: string, stream: AudioStreamInfo, channels: number, to: string): string {
+  const copies = Array.from({ length: channels }, (_, c) => `c${c}=c0`).join("|");
+  return `${label}aresample=${stream.sampleRate},pan=${channels}c|${copies}${to}`;
+}
+
+/**
+ * The clean-up, from `from` (the source, already formatted) to the label it
+ * returns. `firstInput` is the index of the stage's first input.
+ */
+export function cleanupStageParts(
+  stage: CleanupStage,
+  firstInput: number,
+  from: string
+): { parts: string[]; out: string } {
+  const { sample, roomTone } = layout(stage, firstInput);
+  const parts: string[] = [];
+  let sampleForDenoise: string | null = null;
+  if (sample) {
+    const denoiseReads = usesNoiseSample(stage.request);
+    if (denoiseReads && roomTone) {
+      parts.push(`${sample}asplit[smpd][smpr]`);
+      sampleForDenoise = "[smpd]";
+    } else if (denoiseReads) {
+      sampleForDenoise = sample;
+    }
+  }
+  const cleaned = cleanupParts(
+    stage.request,
+    { source: from, sampleInput: sampleForDenoise, sampleFormat: sourceFormat(stage.stream) },
+    "[cln]"
+  );
+  if (cleaned.length === 0) return { parts, out: from };
+  return { parts: [...parts, ...cleaned], out: "[cln]" };
+}
+
+/**
+ * Room tone and bleep mixed into `from` (the audio after the gain curve);
+ * returns the parts and the label to read on from.
+ */
+export function fillStageParts(
+  stage: CleanupStage,
+  firstInput: number,
+  from: string
+): { parts: string[]; out: string } {
+  const { sample, roomTone, bleep } = layout(stage, firstInput);
+  const channels = channelsOut(stage);
+  const rate = stage.stream.sampleRate;
+  const parts: string[] = [];
+  const mix = [from];
+  if (roomTone && sample && stage.request.sample) {
+    const sampleLabel = usesNoiseSample(stage.request) ? "[smpr]" : sample;
+    parts.push(
+      ...roomToneCycleParts(stage.request, stage.request.sample, { label: sampleLabel, format: sourceFormat(stage.stream) }, "[rtcycle]")
+    );
+    // Loop the whole cycle: `size` only caps it, so a little over is exact.
+    const size = Math.ceil(2 * (stage.request.sample.end - stage.request.sample.start) * rate) + 64;
+    parts.push(`[rtcycle]aloop=loop=-1:size=${size}[rtloop]`);
+    parts.push(envelopeInput(roomTone, stage.stream, channels, "[rtenv]"));
+    parts.push("[rtloop][rtenv]amultiply[rtmix]");
+    mix.push("[rtmix]");
+  }
+  if (bleep) {
+    const copies = Array.from({ length: channels }, (_, c) => `c${c}=c0`).join("|");
+    parts.push(`sine=frequency=${BLEEP_HZ}:sample_rate=${rate},pan=${channels}c|${copies}[tone]`);
+    parts.push(envelopeInput(bleep, stage.stream, channels, "[blenv]"));
+    parts.push("[tone][blenv]amultiply[blmix]");
+    mix.push("[blmix]");
+  }
+  if (mix.length === 1) return { parts, out: from };
+  parts.push(`${mix.join("")}amix=inputs=${mix.length}:duration=first:normalize=0[filled]`);
+  return { parts, out: "[filled]" };
+}

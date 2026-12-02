@@ -163,8 +163,12 @@ export function usesNoiseSample(request: CleanupRequest): boolean {
  * pause only), or nothing when the request doesn't use one.
  */
 export function cleanupInputArgs(request: CleanupRequest, sourcePath: string): string[] {
-  if (!usesNoiseSample(request)) return [];
-  const { start, end } = request.sample!;
+  return usesNoiseSample(request) ? sampleInputArgs(request.sample!, sourcePath) : [];
+}
+
+/** `-ss`/`-t`/`-i` reading only `sample` of the source. */
+export function sampleInputArgs(sample: { start: number; end: number }, sourcePath: string): string[] {
+  const { start, end } = sample;
   return ["-ss", start.toFixed(3), "-t", (end - start).toFixed(3), "-i", sourcePath];
 }
 
