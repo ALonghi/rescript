@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import * as Sentry from "@sentry/electron/main";
+import { NO_PERSONAL_DATA } from "../lib/sentryDataCollection";
 
 /**
  * Crash reporting for the Electron main process — the updater, the app://
@@ -84,14 +85,19 @@ function ensureInitialised() {
     dsn: DSN,
     release: app.getVersion(),
     environment: app.isPackaged ? "production" : "development",
-    sendDefaultPii: false,
+    dataCollection: NO_PERSONAL_DATA,
     tracesSampleRate: 0,
+    // On Node >= 19 (every supported Electron) the local-variables integration
+    // is the async one, named "LocalVariablesAsync".
     integrations: (defaults) =>
       defaults.filter(
         (integration) =>
-          !["SentryMinidump", "LocalVariables", "Screenshots"].includes(
-            integration.name
-          )
+          ![
+            "SentryMinidump",
+            "LocalVariables",
+            "LocalVariablesAsync",
+            "Screenshots",
+          ].includes(integration.name)
       ),
 
     beforeBreadcrumb(breadcrumb) {
