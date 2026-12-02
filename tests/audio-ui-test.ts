@@ -5,6 +5,7 @@
  * passage and volume rows, when a Listen is over, and which words get marked.
  * Run: bun tests/audio-ui-test.ts
  */
+import { DEFAULT_CLEANUP_SETTINGS } from "../lib/audio/cleanupSettings";
 import type { LoudnessReadout } from "../lib/audio/derived";
 import type { LevelingCurve } from "../lib/audio/envelope";
 import type { VolumeRegion } from "../lib/audio/regions";
@@ -125,7 +126,7 @@ assert(analysisState({ audioAnalysis: {}, status: "ready" }) === "ready", "analy
 assert(analysisState({ audioAnalysis: null, status: "preparing" }) === "pending", "still extracting");
 assert(analysisState({ audioAnalysis: null, status: "ready" }) === "none", "no audio after preparing");
 
-const on: AudioSettings = { leveling: { enabled: true, amount: 0.8 }, loudnessTarget: "podcast" };
+const on: AudioSettings = { leveling: { enabled: true, amount: 0.8 }, loudnessTarget: "podcast", cleanup: DEFAULT_CLEANUP_SETTINGS };
 assert(audioLead("pending", [level], on).kind === "pending", "pending first");
 assert(audioLead("none", [], DEFAULT_AUDIO_SETTINGS).kind === "none", "no audio");
 const suggest = audioLead("ready", [level, podcast], DEFAULT_AUDIO_SETTINGS);
