@@ -18,12 +18,33 @@
  *   a little ahead (in media time ÷ playback rate), dipped to silence just
  *   before a cut and ramped back up after the jump, which is the preview's
  *   version of the export's micro-fades.
+ * - A boosted selection would clip the output, where the export's limiter
+ *   catches it. A `DynamicsCompressorNode` set up as a limiter stands in for
+ *   it. Web Audio adds automatic make-up gain to every compressor, so a gain
+ *   node after it takes that back off: below the ceiling the preview plays at
+ *   exactly the curve's level.
  */
 import { gainSampler, pointsBetween, type GainCurve } from "./envelope";
 
-interface PreviewGraph {
+export interface PreviewGraph {
   ctx: AudioContext;
+  /** Follows the gain curve. */
   gain: GainNode;
+  limiter: DynamicsCompressorNode;
+  /** The graph's last node, connected to the destination. */
+  output: GainNode;
+}
+
+/** The preview limiter: a hard knee just under full scale, like the export's. */
+export const PREVIEW_LIMITER = { thresholdDb: -1.5, ratio: 20, attackS: 0.001, releaseS: 0.1 };
+
+/**
+ * The make-up gain Web Audio's compressor applies on its own, in dB. Per the
+ * spec (and Blink's kernel): `(1 / curve(1.0)) ^ 0.6`, where with a hard knee
+ * curve(0 dBFS) = threshold × (1 − 1/ratio).
+ */
+export function compressorMakeupDb(thresholdDb: number, ratio: number): number {
+  return -0.6 * thresholdDb * (1 - 1 / ratio);
 }
 
 const graphs = new WeakMap<HTMLMediaElement, PreviewGraph>();
@@ -43,8 +64,17 @@ export function attachPreviewGraph(el: HTMLMediaElement): PreviewGraph | null {
     const ctx = (sharedContext ??= new AudioContext({ latencyHint: "playback" }));
     const source = ctx.createMediaElementSource(el);
     const gain = ctx.createGain();
-    source.connect(gain).connect(ctx.destination);
-    const graph = { ctx, gain };
+    const limiter = ctx.createDynamicsCompressor();
+    const { thresholdDb, ratio, attackS, releaseS } = PREVIEW_LIMITER;
+    limiter.threshold.value = thresholdDb;
+    limiter.knee.value = 0;
+    limiter.ratio.value = ratio;
+    limiter.attack.value = attackS;
+    limiter.release.value = releaseS;
+    const output = ctx.createGain();
+    output.gain.value = Math.pow(10, -compressorMakeupDb(thresholdDb, ratio) / 20);
+    source.connect(gain).connect(limiter).connect(output).connect(ctx.destination);
+    const graph = { ctx, gain, limiter, output };
     graphs.set(el, graph);
     return graph;
   } catch (err) {

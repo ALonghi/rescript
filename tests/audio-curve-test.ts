@@ -34,6 +34,7 @@ import {
 import { ENVELOPE_PAD_S, prepareAudioGraph, renderProgress } from "../lib/audio/exportJob";
 import { limitedGainDb } from "../lib/audio/loudness";
 import { encodeFloatWav } from "../lib/audio/wav";
+import { compressorMakeupDb, PREVIEW_LIMITER } from "../lib/audio/previewGain";
 import { buildLoudnessMeasure, parseExportRequest, type ExportPlan } from "../lib/exportArgs";
 import { beginGestureEdit, commitEdit, endGestureEdit, redoEdit, undoEdit, type HistoryState } from "../lib/store/history";
 
@@ -306,6 +307,11 @@ async function main() {
     near(limitedGainDb(-16, { gainDb: 10, lufs: -18 }, { gainDb: 12, lufs: -18 }), 18, 1e-9, "a flat slope is bounded (0.2) and the step capped at +8 dB");
     near(limitedGainDb(-16, { gainDb: 10, lufs: null }, { gainDb: 12, lufs: null }), 10, 1e-9, "no reading keeps the first gain");
   }
+
+  // The preview limiter takes back the make-up gain Web Audio adds. Measured
+  // in Chromium: a -12 dBFS and a -3 dBFS sine pass at 0.00 dB, and +6 dBFS
+  // comes out at -0.9 dBFS.
+  near(compressorMakeupDb(PREVIEW_LIMITER.thresholdDb, PREVIEW_LIMITER.ratio), 0.855, 1e-9, "preview limiter make-up");
 
   // The WAV the envelope travels in.
   {

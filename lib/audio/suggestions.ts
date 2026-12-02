@@ -20,8 +20,9 @@ export type AudioSuggestion =
       quietPassages: number;
       /** How far under the typical level the quietest one is, in dB (positive). */
       quietestDb: number;
-      /** Where the quietest passage starts, in media seconds (for "listen"). */
+      /** Where the quietest passage starts and ends, in media seconds (for "listen"). */
       quietestAt: number;
+      quietestEnd: number;
     }
   | {
       kind: "loudness-target";
@@ -65,6 +66,7 @@ export function audioSuggestions({
         quietPassages: quiet.length,
         quietestDb: Math.round(quietest.gainDb),
         quietestAt: quietest.start,
+        quietestEnd: quietest.end,
       });
     }
   }

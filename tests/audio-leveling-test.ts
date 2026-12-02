@@ -199,7 +199,7 @@ function main() {
       estimateLufs: -31.2,
     });
     const level = s.find((x) => x.kind === "level-voice");
-    assert(level?.kind === "level-voice" && level.quietPassages === 2 && level.quietestDb === 9 && level.quietestAt === 12, `level suggestion ${JSON.stringify(level)}`);
+    assert(level?.kind === "level-voice" && level.quietPassages === 2 && level.quietestDb === 9 && level.quietestAt === 12 && level.quietestEnd === 15, `level suggestion ${JSON.stringify(level)}`);
     const target = s.find((x) => x.kind === "loudness-target");
     assert(target?.kind === "loudness-target" && target.target === "podcast" && target.changeDb === 15.2, `target suggestion ${JSON.stringify(target)}`);
     assert(recommendedLoudnessTarget("video") === "streaming", "video suggests streaming loudness");

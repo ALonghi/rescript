@@ -87,7 +87,7 @@ assert(clockTime(-3) === "0:00" && clockTime(Number.NaN) === "0:00", "clock clam
 
 // --- Suggestions -------------------------------------------------------------
 
-const level: AudioSuggestion = { kind: "level-voice", quietPassages: 3, quietestDb: 9, quietestAt: 12.5 };
+const level: AudioSuggestion = { kind: "level-voice", quietPassages: 3, quietestDb: 9, quietestAt: 12.5, quietestEnd: 16.5 };
 const levelCopy = suggestionCopy(level);
 assert(levelCopy.body === "audio.suggest.levelMany" && levelCopy.bodyParams.count === 3, "several passages");
 assert(
