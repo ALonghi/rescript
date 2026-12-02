@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useEditorStore } from "@/lib/store";
+import { useEditorStore, type RetakePreview } from "@/lib/store";
 import { cutRangeAt, PLAYHEAD_EPSILON_S } from "@/lib/edits";
 import { useCutRanges } from "@/hooks/useCutRanges";
 import { PlaybackRateHud } from "./PlaybackSpeedControl";
@@ -42,10 +42,30 @@ export default function MediaPreview() {
   // Playback loop: mirror time into the store and skip over cut ranges.
   useEffect(() => {
     let raf = 0;
+    /** The retake preview that has been seen playing (vs. still starting). */
+    let previewPlaying: RetakePreview | null = null;
     const tick = () => {
       const media = mediaRef.current;
       if (media) {
         let t = media.currentTime;
+        const preview = useEditorStore.getState().retakePreview;
+        if (preview) {
+          if (!media.paused) {
+            previewPlaying = preview;
+            const skip = preview.skip.find((r) => t >= r.start && t < r.end);
+            if (skip) {
+              media.currentTime = skip.end + PLAYHEAD_EPSILON_S;
+              t = media.currentTime;
+            }
+            if (t >= preview.end) {
+              media.pause();
+              useEditorStore.getState().stopRetakePreview();
+            }
+          } else if (previewPlaying === preview) {
+            // Paused from elsewhere (or the media ended): the audition is over.
+            useEditorStore.getState().stopRetakePreview();
+          }
+        }
         if (!media.paused) {
           const cut = cutRangeAt(t, cutsRef.current);
           if (cut) {
