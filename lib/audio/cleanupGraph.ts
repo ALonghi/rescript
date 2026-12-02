@@ -29,6 +29,29 @@ import type { PauseNoise } from "./pauseNoise";
 /** afftdn's output delay, seconds (see the module comment). */
 export const AFFTDN_DELAY_S = 0.025;
 
+/**
+ * An afftdn instance named `name` (`afftdn@name` in the graph), and the
+ * `asendcmd` filter telling it to learn the noise from 0 to `until` seconds.
+ *
+ * ffmpeg 5.1 and 7.x name that instance `afftdn@name`; ffmpeg 6.0 (the Apple
+ * Silicon desktop build) names it just `name`. A command to the other form
+ * fails silently — "Function not implemented", and afftdn falls back to its
+ * defaults, measured on 6.0 at 15 dB less reduction in a pause — so every
+ * command is addressed both ways. Names start with `rs` so the bare form
+ * can't reach an unrelated filter.
+ */
+export function afftdnLearning(
+  name: string,
+  until: string,
+  { reductionDb, floorDb }: { reductionDb: number; floorDb: number }
+): { learn: string; filter: string } {
+  const both = (cmd: string) => `afftdn@${name} sn ${cmd},${name} sn ${cmd}`;
+  return {
+    learn: `asendcmd=c='0 ${both("start")};${until} ${both("stop")}'`,
+    filter: `afftdn@${name}=nr=${reductionDb}:nf=${floorDb}`,
+  };
+}
+
 /** What the renderer asks the clean-up stage to do. Crosses the desktop IPC boundary. */
 export interface CleanupRequest {
   /** Copy this channel of a stereo source to both sides. */
@@ -185,11 +208,10 @@ export function cleanupParts(request: CleanupRequest, input: CleanupGraphInput, 
   const parts: string[] = [];
   let from = input.source;
   if (request.denoise) {
-    const { reductionDb, floorDb } = request.denoise;
-    const afftdn = `afftdn@dn=nr=${reductionDb}:nf=${floorDb}`;
     const primed = usesNoiseSample(request) && input.sampleInput !== null;
+    const length = primed ? (request.sample!.end - request.sample!.start).toFixed(3) : "0";
+    const { learn, filter: afftdn } = afftdnLearning("rsdn", length, request.denoise);
     if (primed) {
-      const length = (request.sample!.end - request.sample!.start).toFixed(3);
       const prep = [input.sampleFormat, centre].filter(Boolean).join(",");
       parts.push(
         `${input.sampleInput}${prep ? `${prep},` : ""}apad=whole_dur=${length},atrim=duration=${length},` +
@@ -199,7 +221,7 @@ export function cleanupParts(request: CleanupRequest, input: CleanupGraphInput, 
       chain.push(
         "concat=n=2:v=0:a=1",
         `apad=pad_dur=${AFFTDN_DELAY_S}`,
-        `asendcmd=c='0 afftdn@dn sn start;${length} afftdn@dn sn stop'`,
+        learn,
         afftdn,
         `atrim=start=${(Number(length) + AFFTDN_DELAY_S).toFixed(3)}`,
         "asetpts=PTS-STARTPTS"

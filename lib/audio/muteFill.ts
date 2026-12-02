@@ -14,7 +14,7 @@
  *
  * Dependency-free (compiled into the Electron main process).
  */
-import { clarityFilters, type CleanupRequest } from "./cleanupGraph";
+import { afftdnLearning, clarityFilters, type CleanupRequest } from "./cleanupGraph";
 import { dbToGain, gainAt, REGION_RAMP_S, type GainCurve } from "./envelope";
 import type { VolumeRegion } from "./regions";
 
@@ -123,12 +123,8 @@ export function roomToneCycleParts(
   const chain = ["concat=n=3:v=0:a=1"];
   let skip = 2 * length;
   if (request.denoise) {
-    const { reductionDb, floorDb } = request.denoise;
-    chain.push(
-      "apad=pad_dur=0.025",
-      `asendcmd=c='0 afftdn@rt sn start;${p} afftdn@rt sn stop'`,
-      `afftdn@rt=nr=${reductionDb}:nf=${floorDb}`
-    );
+    const { learn, filter } = afftdnLearning("rsrt", p, request.denoise);
+    chain.push("apad=pad_dur=0.025", learn, filter);
     skip += 0.025;
   }
   if (request.clarity) chain.push(...clarityFilters(request.clarity));

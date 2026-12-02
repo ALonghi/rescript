@@ -98,7 +98,8 @@ function requestTests() {
   ], "primer and source");
   assert(parts[2].startsWith(
     "[dnprime][dnsrc]concat=n=2:v=0:a=1,apad=pad_dur=0.025," +
-      "asendcmd=c='0 afftdn@dn sn start;1.400 afftdn@dn sn stop',afftdn@dn=nr=22:nf=-33.5," +
+      "asendcmd=c='0 afftdn@rsdn sn start,rsdn sn start;1.400 afftdn@rsdn sn stop,rsdn sn stop'," +
+      "afftdn@rsdn=nr=22:nf=-33.5," +
       "atrim=start=1.425,asetpts=PTS-STARTPTS,highpass=f=60:poles=2,"
   ), `denoise then clarity: ${parts[2]}`);
   assert(parts[2].endsWith("[clean]"), "ends at the output label");
