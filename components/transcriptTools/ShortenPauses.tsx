@@ -55,7 +55,7 @@ export default function ShortenPauses({ id, open, onDone }: { id: string; open: 
             value={settings.longerThan}
             {...limits.longerThan}
             format={seconds}
-            onChange={(longerThan) => setChosen({ ...settings, longerThan })}
+            onChange={(longerThan) => setChosen((prev) => ({ ...(prev ?? suggested), longerThan }))}
           />
           <span className="truncate text-[12px] text-zinc-500 dark:text-zinc-400">{t("tools.pauses.downTo")}</span>
           <Stepper
@@ -63,7 +63,7 @@ export default function ShortenPauses({ id, open, onDone }: { id: string; open: 
             value={settings.target}
             {...limits.target}
             format={seconds}
-            onChange={(target) => setChosen({ ...settings, target })}
+            onChange={(target) => setChosen((prev) => ({ ...(prev ?? suggested), target }))}
           />
         </div>
         <div className="mt-2 flex items-center gap-2 border-t border-zinc-200/70 pt-2 dark:border-zinc-700/70">
