@@ -18,6 +18,7 @@ import {
   type AudioGraph,
   type AudioRequest,
 } from "./audio/exportGraph";
+import { MEASURE_INSTANCE, trialInstance } from "./audio/loudness";
 
 /** Same shape as `TimeRange` in ./types: [start, end) in original media seconds. */
 export interface TimeRange {
@@ -432,9 +433,9 @@ export function buildAudioExport(
  * `-` and reads the summaries from the log (`readEbur128`).
  *
  * Without `trialGainsDb`: the edit's audio exactly as the render produces it
- * before the static gain and limiter, into `ebur128@m` with its sample peak.
+ * before the static gain and limiter, into `ebur128@rsmeasure` with its sample peak.
  * With them: one copy per gain, each through `audio`'s limiter into
- * `ebur128@t0`, `@t1`, … — the loudness the limiter actually leaves.
+ * `ebur128@rstrial0`, `@rstrial1`, … — the loudness the limiter actually leaves.
  */
 export function buildLoudnessMeasure(
   keepRanges: TimeRange[],
@@ -447,7 +448,7 @@ export function buildLoudnessMeasure(
   if (trialGainsDb.length === 0) {
     return {
       inputArgs: audioInputArgs(unscaled),
-      filter: `${head};[cat]ebur128@m=framelog=verbose:peak=sample[outa0]`,
+      filter: `${head};[cat]ebur128@${MEASURE_INSTANCE}=framelog=verbose:peak=sample[outa0]`,
       streamArgs: ["-map", "[outa0]"],
       codecArgs: ["-f", "null"],
       ext: "",
@@ -458,7 +459,7 @@ export function buildLoudnessMeasure(
   const parts = [`${head};[cat]asplit=${n}${trialGainsDb.map((_, i) => `[m${i}]`).join("")}`];
   trialGainsDb.forEach((gainDb, i) => {
     const chain = audioMasterChain({ ...audio, gainDb, limit: true }, `[m${i}]`, `[l${i}]`) ?? `[m${i}]anull[l${i}]`;
-    parts.push(`${chain};[l${i}]ebur128@t${i}=framelog=verbose[outa${i}]`);
+    parts.push(`${chain};[l${i}]ebur128@${trialInstance(i)}=framelog=verbose[outa${i}]`);
   });
   return {
     inputArgs: audioInputArgs(unscaled),

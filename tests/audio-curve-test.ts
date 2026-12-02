@@ -212,11 +212,11 @@ async function main() {
     assert(audioMasterChain(UNPROCESSED_AUDIO, "[cat]", "[outa]") === null, "no master chain when unprocessed");
     assert(segmentFades(0.01) === ",afade=t=in:d=0.0025,afade=t=out:st=0.0075:d=0.0025", "short segments fade a quarter each");
     const measure = buildLoudnessMeasure([{ start: 0, end: 1 }], graph);
-    assert(measure.filter.endsWith("[cat]ebur128@m=framelog=verbose:peak=sample[outa0]") && !measure.filter.includes("volume="), "measure is pre-gain");
+    assert(measure.filter.endsWith("[cat]ebur128@rsmeasure=framelog=verbose:peak=sample[outa0]") && !measure.filter.includes("volume="), "measure is pre-gain");
     assert(JSON.stringify(measure.inputArgs) === JSON.stringify(["-i", "/env.wav"]), "measure reads the envelope");
     const trials = buildLoudnessMeasure([{ start: 0, end: 1 }], { ...graph, oversample: true }, [10, 12]);
     assert(trials.filter.includes("[cat]asplit=2[m0][m1]"), "one copy per trial gain");
-    assert(trials.filter.includes("[m1]volume=12.00dB,aresample=176400") && trials.filter.includes("ebur128@t1=framelog=verbose[outa1]"), trials.filter);
+    assert(trials.filter.includes("[m1]volume=12.00dB,aresample=176400") && trials.filter.includes("ebur128@rstrial1=framelog=verbose[outa1]"), trials.filter);
     assert(JSON.stringify(trials.streamArgs) === JSON.stringify(["-map", "[outa0]", "-map", "[outa1]"]), "both trials mapped");
   }
 
@@ -260,13 +260,13 @@ async function main() {
         calls.push("measure");
         plans.push(plan);
         onRatio(0.5);
-        if (!plan.filter.includes("ebur128@t0")) {
-          return `[ebur128@m @ 0x1] Summary:\n  I:  ${lufs} LUFS\n  Sample peak:\n    Peak: ${peak} dBFS`;
+        if (!plan.filter.includes("ebur128@rstrial0")) {
+          return `[ebur128@rsmeasure @ 0x1] Summary:\n  I:  ${lufs} LUFS\n  Sample peak:\n    Peak: ${peak} dBFS`;
         }
         // Through the limiter: each extra dB of gain only adds half a dB.
         const g0 = Number(/\[m0\]volume=(-?[\d.]+)dB/.exec(plan.filter)![1]);
         const at = (g: number) => lufs + g - 1 - (g - g0) / 2;
-        return `[ebur128@t0 @ 0x1] Summary:\n  I:  ${at(g0)} LUFS\n[ebur128@t1 @ 0x2] Summary:\n  I:  ${at(g0 + 2)} LUFS`;
+        return `[ebur128@rstrial0 @ 0x1] Summary:\n  I:  ${at(g0)} LUFS\n[ebur128@rstrial1 @ 0x2] Summary:\n  I:  ${at(g0 + 2)} LUFS`;
       },
     });
     const progress: number[] = [];
@@ -299,7 +299,7 @@ async function main() {
     assert(calls.join() === `probe,write:${(3 + ENVELOPE_PAD_S) * 1000}@1000,measure,measure`, `two passes (${calls})`);
     assert(hard.graph.envelope?.stream.convert === true && hard.graph.sampleRate === 48000, "unreadable source format falls back to converting");
     assert(hard.graph.oversample && hard.graph.limit, "limiter oversampled");
-    assert(plans[0].filter.includes("ebur128@m") && !plans[0].filter.includes("volume="), "pass 1 is pre-gain");
+    assert(plans[0].filter.includes("ebur128@rsmeasure") && !plans[0].filter.includes("volume="), "pass 1 is pre-gain");
     assert(plans[1].filter.includes("[m0]volume=14.00dB") && plans[1].filter.includes("[m1]volume=16.00dB"), "pass 2 tries 14 and 16 dB");
     // Fake: 14 dB → -17 LUFS, slope 0.5 → +2 dB more lands on -16.
     near(hard.graph.gainDb, 16, 1e-9, "interpolated gain");

@@ -103,19 +103,28 @@ function readNumber(text: string, re: RegExp): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
+/** Names of the measuring passes' `ebur128` instances (distinctive: see {@link readEbur128}). */
+export const MEASURE_INSTANCE = "rsmeasure";
+export function trialInstance(i: number): string {
+  return `rstrial${i}`;
+}
+
 /**
  * What an `ebur128` instance printed in its last summary. `instance` picks a
- * named one (`ebur128@name` in the graph, logged as `[ebur128@name @ 0x…]`)
- * when a graph has several; the last summary wins either way, since the wasm
- * core prints an empty one first.
+ * named one (`ebur128@name` in the graph) when a graph has several. ffmpeg
+ * 7 logs it as `[ebur128@name @ 0x…]`, ffmpeg 6.0 (the Apple Silicon desktop
+ * build) as `[name @ 0x…]`, so both are matched — hence names no other filter
+ * would have. The last summary wins: the wasm core and 6.0 both print an
+ * empty one (-70 LUFS) first.
  */
 export function readEbur128(log: string, instance?: string): Ebur128Reading {
   let at = -1;
   if (instance) {
-    const marker = `[ebur128@${instance} @`;
-    for (let i = log.indexOf(marker); i >= 0; i = log.indexOf(marker, i + 1)) {
-      const summary = log.indexOf("Summary:", i);
-      if (summary >= 0 && summary - i < 80) at = summary;
+    for (const marker of [`[ebur128@${instance} @`, `[${instance} @`]) {
+      for (let i = log.indexOf(marker); i >= 0; i = log.indexOf(marker, i + 1)) {
+        const summary = log.indexOf("Summary:", i);
+        if (summary >= 0 && summary - i < 80) at = Math.max(at, summary);
+      }
     }
   } else {
     at = log.lastIndexOf("Summary:");

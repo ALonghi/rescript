@@ -11,6 +11,9 @@ import {
   loudnessGainDb,
   MAX_LOUDNESS_GAIN_DB,
   parseEbur128Summary,
+  readEbur128,
+  MEASURE_INSTANCE,
+  trialInstance,
 } from "../lib/audio/loudness";
 import { composeGainCurve } from "../lib/audio/envelope";
 import { audioSuggestions, recommendedLoudnessTarget } from "../lib/audio/suggestions";
@@ -182,6 +185,22 @@ function main() {
     ].join("\n");
     near(parseEbur128Summary(log), -31.4, 1e-9, "summary integrated loudness");
     assert(parseEbur128Summary("Summary:\n I: -inf LUFS") === null, "-inf is silence");
+    // Named instances: ffmpeg 7 logs `[ebur128@name @`, ffmpeg 6.0 (Apple
+    // Silicon desktop build) just `[name @`, after an empty summary first.
+    const v6 = [
+      "[rstrial0 @ 0x600001] Summary:", "  Integrated loudness:", "    I:         -70.0 LUFS",
+      "[rstrial1 @ 0x600002] Summary:", "  Integrated loudness:", "    I:         -70.0 LUFS",
+      "[rstrial0 @ 0x600003] Summary:", "  Integrated loudness:", "    I:         -27.7 LUFS",
+      "  Sample peak:", "    Peak:      -34.4 dBFS",
+      "[rstrial1 @ 0x600004] Summary:", "  Integrated loudness:", "    I:         -25.7 LUFS",
+    ].join("\n");
+    near(readEbur128(v6, trialInstance(0)).lufs, -27.7, 1e-9, "6.0-style trial 0");
+    near(readEbur128(v6, trialInstance(0)).peakDb!, -34.4, 1e-9, "6.0-style peak, from its own block");
+    near(readEbur128(v6, trialInstance(1)).lufs, -25.7, 1e-9, "6.0-style trial 1");
+    const v7 = "[ebur128@rsmeasure @ 0x7f] Summary:\n    I:  -31.0 LUFS\n  Sample peak:\n    Peak: -12.0 dBFS";
+    const r7 = readEbur128(v7, MEASURE_INSTANCE);
+    assert(r7.lufs === -31 && r7.peakDb === -12, `7.x-style ${JSON.stringify(r7)}`);
+    assert(readEbur128(v6, MEASURE_INSTANCE).lufs === null, "another instance's summary isn't read");
     assert(parseEbur128Summary("Summary:\n I: -70.0 LUFS") === null, "the gate floor is silence");
     assert(parseEbur128Summary("no summary") === null, "missing summary");
     near(loudnessGainDb(-31.4, -16), 15.4, 1e-9, "gain to target");

@@ -30,6 +30,8 @@ import {
 import {
   LIMITER_CEILING_DB,
   limitedGainDb,
+  MEASURE_INSTANCE,
+  trialInstance,
   loudnessGainDb,
   readEbur128,
   TRIAL_STEP_DB,
@@ -104,7 +106,7 @@ export async function prepareAudioGraph(
   const firstShare = target === undefined ? measureShare : measureShare * FIRST_PASS_SHARE;
   const first = readEbur128(
     await ports.measure(buildLoudnessMeasure(ranges, base), (r) => onProgress(r * firstShare)),
-    "m"
+    MEASURE_INSTANCE
   );
   let gainDb = target === undefined ? 0 : loudnessGainDb(first.lufs, target);
   const peaksNear =
@@ -124,8 +126,8 @@ export async function prepareAudioGraph(
     );
     gainDb = limitedGainDb(
       target,
-      { gainDb: trials[0], lufs: readEbur128(log, "t0").lufs },
-      { gainDb: trials[1], lufs: readEbur128(log, "t1").lufs }
+      { gainDb: trials[0], lufs: readEbur128(log, trialInstance(0)).lufs },
+      { gainDb: trials[1], lufs: readEbur128(log, trialInstance(1)).lufs }
     );
   }
   onProgress(measureShare);
