@@ -11,6 +11,7 @@ import { audioCheck, suggestedDenoiseAmount } from "../lib/audio/audioCheck";
 import {
   createChannelScanParser,
   detectOneSided,
+  downmixLoudnessOffsetDb,
   isClipped,
   parseChannelStats,
   type ChannelStats,
@@ -70,6 +71,10 @@ const CLIPPED_MONO = [
   eq(detectOneSided([stats[1], stats[0]]), { live: 1, gapDb: 50 }, "voice on the right");
   // The dead side's hiss hits its own peak thousands of times; that isn't clipping.
   assert(!stats.some(isClipped), "a quiet channel's peak count is not clipping");
+  // The editor's loudness estimate under-reads one-sided recordings: by 3 dB as recorded, 6 dB centred.
+  const near = (a: number, b: number) => Math.abs(a - b) < 0.01;
+  assert(near(downmixLoudnessOffsetDb(stats, false), 3.01) && near(downmixLoudnessOffsetDb(stats, true), 6.02), "one-sided offsets");
+  assert(downmixLoudnessOffsetDb(null, true) === 0, "no scan, no offset");
   console.log("one-sided: ok");
 }
 

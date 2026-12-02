@@ -16,6 +16,7 @@
 import { getCutRanges, getKeepRanges } from "../edits";
 import type { ManualCut, TimeRange, Word } from "../types";
 import type { AudioAnalysis } from "./analysis";
+import { downmixLoudnessOffsetDb, type ChannelStats } from "./channelScan";
 import {
   composeGainCurve,
   levelingPoints,
@@ -39,6 +40,8 @@ export interface AudioStateView {
   manualCuts: ManualCut[];
   duration: number;
   mediaKind: "audio" | "video" | null;
+  /** The source's per-channel scan (lib/audio/channelScan.ts), when the store has one. */
+  channelStats?: ChannelStats[] | null;
 }
 
 /** Cache the last call by argument identity. */
@@ -152,7 +155,10 @@ const readoutOf = memoLast((currentLufs: number | null, targetLufs: number | nul
 }));
 
 export function selectLoudness(s: AudioStateView): LoudnessReadout {
-  const current = estimateOf(s.audioAnalysis, selectKeepRanges(s), selectGainCurve(s));
+  const estimate = estimateOf(s.audioAnalysis, selectKeepRanges(s), selectGainCurve(s));
+  // The downmix the estimate reads under-reads a one-sided recording.
+  const offset = downmixLoudnessOffsetDb(s.channelStats ?? null, s.audioSettings.cleanup.centre);
+  const current = estimate === null ? null : estimate + offset;
   return readoutOf(current, loudnessTargetLufs(s.audioSettings.loudnessTarget));
 }
 

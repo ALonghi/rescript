@@ -64,10 +64,8 @@ export function clockTime(seconds: number): string {
 // Suggestions and what the panel leads with
 // ---------------------------------------------------------------------------
 
-/** Lead-in before a passage, so its start is heard against what came before. */
+/** Lead-in before a passage (and run-out after it), so it's heard against what surrounds it. */
 export const LISTEN_LEAD_S = 0.4;
-/** How long "Listen" plays the quietest passage, which a suggestion only knows the start of. */
-export const LISTEN_WINDOW_S = 4;
 
 type Target = Exclude<LoudnessTargetId, "off">;
 
@@ -120,7 +118,7 @@ export function suggestionCopy(s: AudioSuggestion, liveLufs: number | null = nul
       actionParams: {},
       listen: {
         start: Math.max(0, s.quietestAt - LISTEN_LEAD_S),
-        end: s.quietestAt + LISTEN_WINDOW_S,
+        end: s.quietestEnd + LISTEN_LEAD_S,
       },
     };
   }

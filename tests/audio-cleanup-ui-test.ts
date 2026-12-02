@@ -16,7 +16,7 @@ import { DEFAULT_AUDIO_SETTINGS, type AudioSettings } from "../lib/audio/setting
 import type { AudioSuggestion } from "../lib/audio/suggestions";
 import { translate, UI_LOCALES } from "../lib/i18n";
 import type { Word } from "../lib/types";
-import { audioLead, processingOn, suggestionCopy, volumeReading, volumeRows } from "../components/audio/audioModel";
+import { audioLead, LISTEN_LEAD_S, processingOn, suggestionCopy, volumeReading, volumeRows } from "../components/audio/audioModel";
 import {
   audibleRange,
   cleanupLines,
@@ -60,7 +60,7 @@ const check = (over: Partial<Record<AudioCheckItem["id"], Partial<AudioCheckItem
   ].map((item) => ({ ...item, ...(over[item.id as AudioCheckItem["id"]] ?? {}) })) as AudioCheckItem[];
 
 const podcast: AudioSuggestion = { kind: "loudness-target", target: "podcast", currentLufs: -28, changeDb: 12 };
-const level: AudioSuggestion = { kind: "level-voice", quietPassages: 2, quietestDb: 6, quietestAt: 3 };
+const level: AudioSuggestion = { kind: "level-voice", quietPassages: 2, quietestDb: 6, quietestAt: 3, quietestEnd: 5 };
 
 // --- What the panel leads with ----------------------------------------------
 
@@ -241,5 +241,11 @@ for (let i = 0; i < 20; i++) {
 }
 assert(suggestedPauseCount(speech, t, []) === 3, `long pauses at the speaker's own settings: ${suggestedPauseCount(speech, t, [])}`);
 assert(suggestedPauseCount([], 10, []) === 0, "no transcript: not offered");
+
+// Listen plays the quietest passage itself, from just before it to just after.
+{
+  const listen = suggestionCopy(level).listen;
+  assert(listen?.start === 3 - LISTEN_LEAD_S && listen.end === 5 + LISTEN_LEAD_S, `listen ${JSON.stringify(listen)}`);
+}
 
 console.log("ALL AUDIO CLEANUP UI TESTS PASSED");

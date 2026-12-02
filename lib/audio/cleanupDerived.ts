@@ -15,7 +15,7 @@ import {
   selectLoudness,
   type AudioStateView,
 } from "./derived";
-import { composeGainCurve, type GainCurve, type LevelingCurve } from "./envelope";
+import { composeGainCurve, levelingPoints, type GainCurve, type LevelingCurve } from "./envelope";
 import type { AudioRequest } from "./exportGraph";
 import { fillCurves, type FillCurves } from "./muteFill";
 import { measurePauseNoise, type PauseNoise } from "./pauseNoise";
@@ -110,7 +110,7 @@ export function selectRenderedCleanup(s: CleanupStateView): CleanupRequest | nul
 }
 
 const levelingGainOf = memoLast((leveling: LevelingCurve | null) =>
-  leveling ? composeGainCurve({ leveling, regions: [] }) : null
+  leveling ? composeGainCurve({ leveling: levelingPoints(leveling), regions: [] }) : null
 );
 
 const fillOf = memoLast(

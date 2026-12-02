@@ -127,6 +127,23 @@ export function detectOneSided(stats: readonly ChannelStats[] | null): OneSided 
   return { live: left >= right ? 0 : 1, gapDb: Math.round(gapDb) };
 }
 
+/**
+ * How far the editor's loudness estimate reads under a one-sided recording's
+ * real loudness, in dB; 0 for any other recording.
+ *
+ * The estimate comes from ffmpeg's `-ac 1` downmix, which averages the
+ * channels, plus 3 dB for the stereo pair it stands in for: exact for
+ * mono and dual-mono. A one-sided recording averages to half its live
+ * channel (-6.02 dB), so it reads 3.01 dB low as recorded (BS.1770 counts its
+ * one live channel), and 6.02 dB low once centred (both channels carry the
+ * voice). Measured on speech: -24.6 LUFS as recorded and -21.5 centred, where
+ * the estimate read -27.9.
+ */
+export function downmixLoudnessOffsetDb(stats: readonly ChannelStats[] | null, centred: boolean): number {
+  if (!detectOneSided(stats)) return 0;
+  return centred ? 20 * Math.log10(2) : 10 * Math.log10(2);
+}
+
 /** A peak within this of full scale counts as reaching it. */
 const FULL_SCALE_DB = -0.1;
 /** More peak hits than a normalised recording (which reaches its peak once or twice). */
