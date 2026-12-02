@@ -31,7 +31,7 @@ import CaptionOptions, { useClearRenderOnCaptionChange } from "./exportDialog/Ca
 import AudioOptions, { useClearRenderOnAudioChange } from "./exportDialog/AudioOptions";
 import { exportBaseName, exportView, mediaExportFileName, resolveExportTab, type ExportTab } from "./exportDialog/exportRules";
 import OptionGroup from "./exportDialog/OptionGroup";
-import { exportAudioRequest } from "@/lib/audio/derived";
+import { exportAudioRequestWithCleanup } from "@/lib/audio/cleanupDerived";
 import { activeMediaEngine, exportMedia, type MediaEngine } from "@/lib/mediaEngine";
 import { measuredExportCaptions } from "@/lib/captionMeasure";
 import {
@@ -202,7 +202,7 @@ export default function ExportDialog() {
       const captions =
         activeTab === "video" ? await measuredExportCaptions(useEditorStore.getState(), cuts, sourceVideo) : null;
       // Leveling, selection volume and the loudness target, as the preview plays them.
-      const audio = exportAudioRequest(useEditorStore.getState());
+      const audio = exportAudioRequestWithCleanup(useEditorStore.getState());
       const result = await exportMedia(
         videoFile,
         keeps,

@@ -17,7 +17,8 @@ import {
   type FrameRate,
   type VideoExportOptions,
 } from "./exportArgs";
-import { setVideoFrameRate } from "./media";
+import { setChannelStats, setVideoFrameRate } from "./media";
+import { createChannelScanParser } from "./audio/channelScan";
 import { buildCaptionAss, captionFontFiles, type CaptionBurnIn } from "./captionAss";
 import { FALLBACK_FONTS, type FallbackKey } from "./captionFonts";
 import { CAPTION_FONT_URL_BASE } from "./captionStyle";
@@ -404,9 +405,11 @@ export async function extractAudio(file: File): Promise<Float32Array | null> {
   const out = "audio.pcm";
   let sawAudioStream = false;
   let frameRate: FrameRate | null = null;
+  const scan = createChannelScanParser();
   const logHandler = ({ message }: { type: string; message: string }) => {
     if (AUDIO_STREAM_RE.test(message)) sawAudioStream = true;
     frameRate ??= parseVideoFrameRate(message);
+    scan.push(message);
   };
   ffmpeg.on("log", logHandler);
   let code: number;
@@ -416,6 +419,7 @@ export async function extractAudio(file: File): Promise<Float32Array | null> {
     ffmpeg.off("log", logHandler);
   }
   if (frameRate) setVideoFrameRate(file, frameRate);
+  setChannelStats(file, scan.result());
   if (code !== 0) {
     if (!sawAudioStream) return null;
     throw new Error(en["error.extractAudio"]);

@@ -18,13 +18,6 @@ import { clarityFilters, type CleanupRequest } from "./cleanupGraph";
 import { dbToGain, gainAt, REGION_RAMP_S, type GainCurve } from "./envelope";
 import type { VolumeRegion } from "./regions";
 
-/** A bleep laid over muted words, original media seconds. */
-export interface BleepRegion {
-  id: number;
-  start: number;
-  end: number;
-}
-
 /** Bleep pitch: the broadcast standard. */
 export const BLEEP_HZ = 1000;
 /** The bleep sits this far under the speaker's typical level: unmistakable, not painful. */
@@ -33,8 +26,8 @@ const BLEEP_UNDER_SPEECH_DB = 3;
 export const FFMPEG_SINE_AMPLITUDE = 1 / 8;
 
 export interface FillInput {
+  /** Volume regions; the muted ones are filled, and the bleeped ones (`bleep`) get the tone. */
   regions: readonly VolumeRegion[];
-  bleeps: readonly BleepRegion[];
   /** The leveling part of the gain curve, so filled spans sit at their neighbours' level. */
   leveling: GainCurve | null;
   /** Whether there's a room-tone sample to fill with. */
@@ -49,22 +42,6 @@ export interface FillCurves {
   roomTone: GainCurve | null;
   /** Peak amplitude of the 1 kHz tone, as a fraction of full scale. */
   bleep: GainCurve | null;
-}
-
-/** Spans covered by both `a` and `b` (each sorted, non-overlapping within itself). */
-function intersect(
-  a: ReadonlyArray<{ start: number; end: number }>,
-  b: ReadonlyArray<{ start: number; end: number }>
-): Array<{ start: number; end: number }> {
-  const out: Array<{ start: number; end: number }> = [];
-  for (const x of a) {
-    for (const y of b) {
-      const start = Math.max(x.start, y.start);
-      const end = Math.min(x.end, y.end);
-      if (end - start > 1e-6) out.push({ start, end });
-    }
-  }
-  return out.sort((p, q) => p.start - q.start);
 }
 
 /**
@@ -101,19 +78,18 @@ function spanCurve(spans: ReadonlyArray<{ start: number; end: number; level: num
 }
 
 /** The room-tone and bleep curves for the project's mutes and bleeps. */
-export function fillCurves({ regions, bleeps, leveling, roomTone, speechLevelDb }: FillInput): FillCurves {
+export function fillCurves({ regions, leveling, roomTone, speechLevelDb }: FillInput): FillCurves {
   const muted = regions.filter((r) => r.muted).sort((a, b) => a.start - b.start);
   const levelAt = (s: { start: number; end: number }) => gainAt(leveling, (s.start + s.end) / 2);
   const tone = roomTone
     ? spanCurve(muted.map((m) => ({ start: m.start, end: m.end, level: levelAt(m) })))
     : null;
-  // A bleep sounds only where the words are muted, so unmuting brings the words back without it.
   const peak = dbToGain((speechLevelDb ?? -26) - BLEEP_UNDER_SPEECH_DB) * Math.SQRT2;
-  const bleeped = intersect(
-    [...bleeps].sort((a, b) => a.start - b.start),
+  const bleep = spanCurve(
     muted
+      .filter((m) => m.bleep)
+      .map((m) => ({ start: m.start, end: m.end, level: Math.min(0.9, peak * levelAt(m)) }))
   );
-  const bleep = spanCurve(bleeped.map((s) => ({ ...s, level: Math.min(0.9, peak * levelAt(s)) })));
   return { roomTone: tone, bleep };
 }
 
@@ -159,22 +135,4 @@ export function roomToneCycleParts(
   chain.push(`atrim=start=${skip.toFixed(4)}:duration=${(2 * length).toFixed(4)}`, "asetpts=PTS-STARTPTS");
   parts.push(`[rt1][rt2][rt3]${chain.join(",")}${to}`);
   return parts;
-}
-
-/** Bleep regions from a saved project; malformed entries are dropped. */
-export function normalizeBleeps(raw: unknown): BleepRegion[] {
-  if (!Array.isArray(raw)) return [];
-  const out: BleepRegion[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== "object") continue;
-    const { id, start, end } = item as Record<string, unknown>;
-    if (typeof start !== "number" || typeof end !== "number") continue;
-    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) continue;
-    out.push({ id: typeof id === "number" && Number.isSafeInteger(id) ? id : 0, start, end });
-  }
-  let next = out.reduce((m, b) => Math.max(m, b.id), 0) + 1;
-  const seen = new Set<number>();
-  return out
-    .map((b) => (b.id > 0 && !seen.has(b.id) ? (seen.add(b.id), b) : { ...b, id: next++ }))
-    .sort((a, b) => a.start - b.start);
 }

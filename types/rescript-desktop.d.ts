@@ -53,7 +53,14 @@ export interface RescriptDesktopMedia {
   extractAudio: (
     mediaId: string
   ) => Promise<
-    | { ok: true; pcmId: string; byteLength: number; frameRate: FrameRate | null }
+    | {
+        ok: true;
+        pcmId: string;
+        byteLength: number;
+        frameRate: FrameRate | null;
+        /** Per-channel scan (lib/audio/channelScan.ts); null when it couldn't be read. */
+        channels?: unknown;
+      }
     | { ok: false; code: NativeMediaFailure; detail?: string; frameRate?: FrameRate | null }
   >;
   readPcm: (

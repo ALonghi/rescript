@@ -41,6 +41,7 @@
     "test:audio": "bun tests/audio-leveling-test.ts && bun tests/audio-curve-test.ts && bun tests/audio-store-test.ts && bun tests/audio-export-test.ts && bun tests/audio-ui-test.ts",
     "test:audio-cleanup": "bun tests/pause-noise-test.ts && bun tests/channel-scan-test.ts && bun tests/cleanup-graph-test.ts",
     "test:audio-cleanup": "bun tests/pause-noise-test.ts && bun tests/channel-scan-test.ts && bun tests/cleanup-graph-test.ts && bun tests/cleanup-export-test.ts",
+    "test:audio-cleanup": "bun tests/pause-noise-test.ts && bun tests/channel-scan-test.ts && bun tests/cleanup-graph-test.ts && bun tests/cleanup-export-test.ts && bun tests/cleanup-store-test.ts",
     "test:security": "bun tests/parse-transcript-test.ts && bun tests/sentry-scrub-test.ts && bun tests/sentry-optout-test.ts && bun tests/electron-security-test.ts",
     "postinstall": "bun scripts/copy-assets.mjs && bun scripts/install-hooks.mjs",
     "build:electron": "bun scripts/build-electron.mjs",

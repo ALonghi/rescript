@@ -8,7 +8,8 @@
  * this throws {@link NativeUnavailableError}.
  */
 import { en } from "@/lib/i18n/messages/en";
-import { setVideoFrameRate } from "./media";
+import { setChannelStats, setVideoFrameRate } from "./media";
+import { parseChannelStats } from "./audio/channelScan";
 import { reportError } from "./sentry";
 import type { ExportRequest } from "./exportArgs";
 import type {
@@ -184,6 +185,7 @@ export async function nativeExtractAudio(
     fail(res, en["error.extractAudio"]);
   }
   const { pcmId, byteLength } = res;
+  setChannelStats(file, parseChannelStats(res.channels));
   try {
     // Assembled here, in the page: anything built in the preload would be
     // copied again on its way through contextBridge.

@@ -23,7 +23,7 @@ import { cleanupRequest } from "../lib/audio/cleanupGraph";
 import { composeGainCurve } from "../lib/audio/envelope";
 import type { AudioGraph, AudioRequest } from "../lib/audio/exportGraph";
 import { prepareAudioGraph } from "../lib/audio/exportJob";
-import { fillCurves, type BleepRegion } from "../lib/audio/muteFill";
+import { fillCurves } from "../lib/audio/muteFill";
 import type { VolumeRegion } from "../lib/audio/regions";
 import { encodeFloatWav } from "../lib/audio/wav";
 import { buildAudioExport, type ExportPlan, type TimeRange } from "../lib/exportArgs";
@@ -43,19 +43,18 @@ const EDITED = 5.6 + 5.7;
 const CUT_S = 0.6;
 /** Original-time spans inside the second phrase; in the edit they sit 0.6 s earlier. */
 const MUTE: VolumeRegion = { id: 1, start: 8.0, end: 8.6, gainDb: 0, muted: true };
-const BLEEP_MUTE: VolumeRegion = { id: 2, start: 9.2, end: 9.7, gainDb: 0, muted: true };
-const BLEEP: BleepRegion = { id: 1, start: 9.2, end: 9.7 };
+const BLEEP: VolumeRegion = { id: 2, start: 9.2, end: 9.7, gainDb: 0, muted: true, bleep: true };
 const TARGET = -16;
 
 /** The editor's request for: everything on, a one-sided source, a sample in the mid pause. */
 function request(): AudioRequest {
-  const regions = [MUTE, BLEEP_MUTE];
+  const regions = [MUTE, BLEEP];
   const pauseNoise = { sample: { start: 5.3, end: 6.7, levelDb: -45 }, noiseFloorDb: -45, speechLevelDb: -24, digitalSilence: false };
   const cleanup = cleanupRequest(
     { clarity: { enabled: true, amount: 0.6 }, denoise: { enabled: true, amount: 0.5 }, centre: true, muteFill: "roomTone" },
     { oneSidedLive: 1, pauseNoise }
   )!;
-  const fill = fillCurves({ regions, bleeps: [BLEEP], leveling: null, roomTone: true, speechLevelDb: -24 });
+  const fill = fillCurves({ regions, leveling: null, roomTone: true, speechLevelDb: -24 });
   assert(fill.roomTone && fill.bleep, "both fills have curves");
   return {
     duration: 12,

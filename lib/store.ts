@@ -62,6 +62,7 @@ import {
   createAudioSlice,
   type AudioSlice,
 } from "./store/audioSlice";
+import { CLEANUP_INITIAL, createCleanupSlice, type CleanupSlice } from "./store/cleanupSlice";
 import {
   beginGestureEdit,
   commitEdit,
@@ -129,6 +130,8 @@ export interface EditorState extends CaptionsSlice {}
 export interface EditorState extends RetakesSlice {}
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export interface EditorState extends AudioSlice {}
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface EditorState extends CleanupSlice {}
 export interface EditorState {
   // Media
   videoFile: File | null;
@@ -414,6 +417,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
   exportOpen: false,
   ...createCaptionsSlice(bumpAutosave)(set, get, api),
   ...createAudioSlice(bumpAutosave)(set, get, api),
+  ...createCleanupSlice(bumpAutosave)(set, get, api),
 
   loadVideo: (file, options) => {
     const kind = detectMediaKind(file);
@@ -466,6 +470,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       duration: 0,
       ...CAPTIONS_INITIAL,
       ...AUDIO_INITIAL,
+      ...CLEANUP_INITIAL,
       ...CLEARED_RETAKE_REVIEW,
     });
   },
@@ -512,6 +517,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       showDeleted: record.showDeleted,
       captions: normalizeCaptionSettings(record.captions),
       ...audioStateFromProject(record),
+      ...CLEANUP_INITIAL,
       past: [],
       future: [],
       selectedClipIndex: null,
@@ -1076,6 +1082,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       exportOpen: false,
       ...CAPTIONS_INITIAL,
       ...AUDIO_INITIAL,
+      ...CLEANUP_INITIAL,
       ...CLEARED_RETAKE_REVIEW,
     });
   },
