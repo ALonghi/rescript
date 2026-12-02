@@ -40,36 +40,6 @@
       "id": "GHSA-wq5f-xc86-pv6w",
       "package": "sharp",
       "reason": "As GHSA-f88m-g3jw-g9cj: transformers' unused Node image path."
-    },
-    {
-      "id": "GHSA-vrm6-8vpv-qv8q",
-      "package": "undici",
-      "reason": "undici@5 only via the dev-only `ai` SDK (@ai-sdk/provider-utils pins ^5.29.0), used by scripts/generate-release-notes.ts for one HTTPS call to the AI gateway. WebSocket client; not used."
-    },
-    {
-      "id": "GHSA-v9p9-hfj2-hcw8",
-      "package": "undici",
-      "reason": "As GHSA-vrm6-8vpv-qv8q: release-notes script only; WebSocket client, not used."
-    },
-    {
-      "id": "GHSA-vxpw-j846-p89q",
-      "package": "undici",
-      "reason": "As GHSA-vrm6-8vpv-qv8q: release-notes script only; WebSocket client, not used."
-    },
-    {
-      "id": "GHSA-2m5v-pch6-74hx",
-      "package": "undici",
-      "reason": "As GHSA-vrm6-8vpv-qv8q: release-notes script only. The bypass needs custom tls options on an Agent, which the ai SDK doesn't pass."
-    },
-    {
-      "id": "GHSA-qrxm-fqhp-jwvm",
-      "package": "undici",
-      "reason": "As GHSA-vrm6-8vpv-qv8q: release-notes script only; a TLS-renegotiation DoS against that one request at worst."
-    },
-    {
-      "id": "GHSA-x8mw-p69m-v3mx",
-      "package": "@fastify/busboy",
-      "reason": "Only via undici@5 from the dev-only `ai` SDK (see the undici entries); multipart parsing of responses, which the release-notes call doesn't do."
     }
   ]
 }

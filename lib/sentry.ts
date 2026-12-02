@@ -1,5 +1,6 @@
 import * as Sentry from "@sentry/react";
 import { isElectron } from "./platform";
+import { NO_PERSONAL_DATA } from "./sentryDataCollection";
 import { isTelemetryEnabled } from "./telemetry";
 
 /**
@@ -98,8 +99,8 @@ export function initSentry() {
     dsn,
     release: process.env.NEXT_PUBLIC_APP_VERSION,
     environment: process.env.NODE_ENV,
-    // Never attach IP address, cookies, or headers.
-    sendDefaultPii: false,
+    // Never attach IP address, cookies, headers or anything else personal.
+    dataCollection: NO_PERSONAL_DATA,
     tracesSampleRate: 0,
     ignoreErrors: IGNORE_ERRORS,
     initialScope: {
