@@ -46,13 +46,16 @@ const MUTE: VolumeRegion = { id: 1, start: 8.0, end: 8.6, gainDb: 0, muted: true
 const BLEEP: VolumeRegion = { id: 2, start: 9.2, end: 9.7, gainDb: 0, muted: true, bleep: true };
 const TARGET = -16;
 
-/** The editor's request for: everything on, a one-sided source, a sample in the mid pause. */
-function request(): AudioRequest {
+/**
+ * The editor's request for: everything on, a sample in the mid pause, and
+ * centring when the source is one-sided stereo.
+ */
+function request(oneSided: boolean): AudioRequest {
   const regions = [MUTE, BLEEP];
   const pauseNoise = { sample: { start: 5.3, end: 6.7, levelDb: -45 }, noiseFloorDb: -45, speechLevelDb: -24, digitalSilence: false };
   const cleanup = cleanupRequest(
-    { clarity: { enabled: true, amount: 0.6 }, denoise: { enabled: true, amount: 0.5 }, centre: true, muteFill: "roomTone" },
-    { oneSidedLive: 1, pauseNoise }
+    { clarity: { enabled: true, amount: 0.6 }, denoise: { enabled: true, amount: 0.5 }, centre: oneSided, muteFill: "roomTone" },
+    { oneSidedLive: oneSided ? 1 : null, pauseNoise }
   )!;
   const fill = fillCurves({ regions, leveling: null, roomTone: true, speechLevelDb: -24 });
   assert(fill.roomTone && fill.bleep, "both fills have curves");
@@ -202,50 +205,61 @@ async function main() {
   }
   const dir = mkdtempSync(join(tmpdir(), "rescript-cleanup-export-"));
   try {
-    // Voice and its background on the right input only; the left input's own faint hiss.
     const clean = voice();
     const background = hiss(clean.length, -45, 7);
-    const right = clean.map((v, i) => v + background[i]);
-    const src = join(dir, "src.wav");
-    writeFileSync(src, wav([hiss(right.length, -75, 3), right]));
-    const req = request();
-    const plan = (g: AudioGraph) => buildAudioExport(KEEPS, { format: "wav" }, g);
-    const results: Array<{ name: string; w: ReturnType<typeof readWav>; lufs: number }> = [];
-    for (const engine of [await wasmEngine(dir), nativeEngine(bin, dir)]) {
-      const file = await engine.render(src, req, plan);
-      const w = readWav(file);
-      results.push({ name: engine.name, w, lufs: lufs(bin, file) });
-    }
-    for (const { name, w, lufs: measured } of results) {
-      const seconds = w.data.length / w.channels / SYNTH_RATE;
-      assert(w.channels === 2 && Math.abs(seconds - EDITED) < 0.002, `${name}: stereo, ${EDITED} s (got ${seconds})`);
-      assert(Math.abs(measured - TARGET) < 0.5, `${name}: lands on ${TARGET} LUFS with clean-up measured (got ${measured})`);
-      let worst = 0;
-      for (let i = 0; i < w.data.length; i += 2) worst = Math.max(worst, Math.abs(w.data[i] - w.data[i + 1]));
-      assert(worst < 2 / 32768, `${name}: centred, both sides the same (max difference ${worst})`);
+    const noisy = clean.map((v, i) => v + background[i]);
+    const faint = hiss(noisy.length, -75, 3);
+    // One-sided stereo: the voice on the right input, the left input's own faint
+    // hiss. And 5.1, the voice in every channel but the LFE: surround is limited
+    // channel by channel (ffmpeg 5.1's alimiter breaks on 4+ channels), and the
+    // room tone and bleep mix has to keep the layout through it.
+    for (const { label, channels, oneSided } of [
+      { label: "one-sided stereo", channels: [faint, noisy], oneSided: true },
+      { label: "5.1", channels: [noisy, noisy, noisy, faint, noisy, noisy], oneSided: false },
+    ]) {
+      const src = join(dir, "src.wav");
+      writeFileSync(src, wav(channels));
+      const req = request(oneSided);
+      const plan = (g: AudioGraph) => buildAudioExport(KEEPS, { format: "wav" }, g);
+      const results: Array<{ name: string; w: ReturnType<typeof readWav>; lufs: number }> = [];
+      for (const engine of [await wasmEngine(dir), nativeEngine(bin, dir)]) {
+        const file = await engine.render(src, req, plan);
+        const w = readWav(file);
+        results.push({ name: `${engine.name} ${label}`, w, lufs: lufs(bin, file) });
+      }
+      for (const { name, w, lufs: measured } of results) {
+        const seconds = w.data.length / w.channels / SYNTH_RATE;
+        assert(w.channels === channels.length && Math.abs(seconds - EDITED) < 0.002, `${name}: layout kept, ${EDITED} s (got ${seconds})`);
+        assert(Math.abs(measured - TARGET) < 0.5, `${name}: lands on ${TARGET} LUFS with clean-up measured (got ${measured})`);
+        if (oneSided) {
+          let worst = 0;
+          for (let i = 0; i < w.data.length; i += 2) worst = Math.max(worst, Math.abs(w.data[i] - w.data[i + 1]));
+          assert(worst < 2 / 32768, `${name}: centred, both sides the same (max difference ${worst})`);
+        }
 
-      const e = (t: number) => t - CUT_S;
-      // The cleaned pause after the second phrase: what room tone should sound like.
-      const pause = level(w, 0, e(11.3), e(11.8));
-      const muted = level(w, 0, e(MUTE.start + 0.05), e(MUTE.end - 0.05));
-      assert(muted > -90, `${name}: muted span isn't digital silence (${muted.toFixed(1)} dBFS)`);
-      assert(Math.abs(muted - pause) < 4, `${name}: room tone at the pauses' level (${muted.toFixed(1)} vs ${pause.toFixed(1)} dBFS)`);
-      const speech = level(w, 0, e(7.2), e(7.9));
-      assert(speech - muted > 20, `${name}: the muted words are gone (${muted.toFixed(1)} vs speech ${speech.toFixed(1)})`);
-      const tone = level(w, 0, e(BLEEP.start + 0.05), e(BLEEP.end - 0.05), true);
-      const all = level(w, 0, e(BLEEP.start + 0.05), e(BLEEP.end - 0.05));
-      assert(all - tone < 0.5, `${name}: the bleeped span is the tone (${tone.toFixed(1)} of ${all.toFixed(1)} dBFS)`);
-      assert(Math.abs(tone - (speech - 3)) < 4, `${name}: the tone sits just under the speech (${tone.toFixed(1)} vs ${speech.toFixed(1)})`);
-      console.log(
-        `${name}: ok (${measured} LUFS, pause ${pause.toFixed(1)}, room tone ${muted.toFixed(1)}, ` +
-          `bleep ${tone.toFixed(1)}, speech ${speech.toFixed(1)} dBFS)`
-      );
+        const e = (t: number) => t - CUT_S;
+        // The cleaned pause after the second phrase: what room tone should sound like.
+        const pause = level(w, 0, e(11.3), e(11.8));
+        const muted = level(w, 0, e(MUTE.start + 0.05), e(MUTE.end - 0.05));
+        assert(muted > -90, `${name}: muted span isn't digital silence (${muted.toFixed(1)} dBFS)`);
+        assert(Math.abs(muted - pause) < 4, `${name}: room tone at the pauses' level (${muted.toFixed(1)} vs ${pause.toFixed(1)} dBFS)`);
+        const speech = level(w, 0, e(7.2), e(7.9));
+        assert(speech - muted > 20, `${name}: the muted words are gone (${muted.toFixed(1)} vs speech ${speech.toFixed(1)})`);
+        const tone = level(w, 0, e(BLEEP.start + 0.05), e(BLEEP.end - 0.05), true);
+        const all = level(w, 0, e(BLEEP.start + 0.05), e(BLEEP.end - 0.05));
+        assert(all - tone < 0.5, `${name}: the bleeped span is the tone (${tone.toFixed(1)} of ${all.toFixed(1)} dBFS)`);
+        assert(Math.abs(tone - (speech - 3)) < 4, `${name}: the tone sits just under the speech (${tone.toFixed(1)} vs ${speech.toFixed(1)})`);
+        console.log(
+          `${name}: ok (${measured} LUFS, pause ${pause.toFixed(1)}, room tone ${muted.toFixed(1)}, ` +
+            `bleep ${tone.toFixed(1)}, speech ${speech.toFixed(1)} dBFS)`
+        );
+      }
+      const [a, b] = results;
+      let worst = 0;
+      for (let i = 0; i < a.w.data.length; i++) worst = Math.max(worst, Math.abs(a.w.data[i] - b.w.data[i]));
+      assert(worst < 0.01, `wasm and native agree (max difference ${worst})`);
+      console.log(`${label}: engines agree (max difference ${worst.toFixed(5)})`);
     }
-    const [a, b] = results;
-    let worst = 0;
-    for (let i = 0; i < a.w.data.length; i++) worst = Math.max(worst, Math.abs(a.w.data[i] - b.w.data[i]));
-    assert(worst < 0.01, `wasm and native agree (max difference ${worst})`);
-    console.log(`engines agree: ok (max difference ${worst.toFixed(5)})`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
