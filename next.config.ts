@@ -17,6 +17,10 @@ const isExport = process.env.STATIC_EXPORT === "1";
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  // `next dev` otherwise appends a block of Next.js agent rules to AGENTS.md
+  // whenever it detects an AI coding agent, leaving an uncommitted change
+  // behind. AGENTS.md points at CLAUDE.md, which holds the project's rules.
+  agentRules: false,
   // Sentry stack traces are unreadable against a minified bundle. The source is
   // public anyway, so serving maps costs no secrecy and saves an upload step for
   // the web build — Sentry fetches them from app.getrescript.com on demand.
