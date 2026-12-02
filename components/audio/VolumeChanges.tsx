@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useMemo } from "react";
-import { MousePointerClick, VolumeX } from "lucide-react";
+import { Asterisk, MousePointerClick, VolumeX } from "lucide-react";
 import { selectKeepRanges } from "@/lib/audio/derived";
 import { useEditorStore } from "@/lib/store";
 import { useI18n } from "../I18nProvider";
@@ -10,10 +10,12 @@ import RangeList, { type RangeItem } from "./RangeList";
 
 const LOUDER = "bg-indigo-50 text-indigo-700 dark:bg-indigo-400/15 dark:text-indigo-300";
 const QUIETER = "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300";
+const BLEEPED = "bg-rose-50 text-rose-700 dark:bg-rose-400/10 dark:text-rose-300";
 
 /**
- * The volume set on selections: each change with its words, a press to hear
- * it and a way to undo it on its own. Without any, how to make one.
+ * The volume set on selections (mutes and bleeps included): each change with
+ * its words, a press to hear it and a way to undo it on its own. Without
+ * any, how to make one.
  */
 export default function VolumeChanges() {
   const { t } = useI18n();
@@ -30,7 +32,12 @@ export default function VolumeChanges() {
         start: row.start,
         end: row.end,
         text: row.text,
-        badge: row.muted ? (
+        badge: row.bleep ? (
+          <>
+            <Asterisk size={11} aria-hidden />
+            {t("audio.bleeped")}
+          </>
+        ) : row.muted ? (
           <>
             <VolumeX size={11} aria-hidden />
             {t("audio.muted")}
@@ -38,7 +45,7 @@ export default function VolumeChanges() {
         ) : (
           formatGain(row.gainDb)
         ),
-        badgeClassName: row.muted || row.gainDb < 0 ? QUIETER : LOUDER,
+        badgeClassName: row.bleep ? BLEEPED : row.muted || row.gainDb < 0 ? QUIETER : LOUDER,
         onRemove: () => remove(row.id),
       })),
     [regions, words, keep, remove, t]

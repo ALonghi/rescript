@@ -75,7 +75,7 @@ type Target = Exclude<LoudnessTargetId, "off">;
 export interface SuggestionCopy {
   /** Stable per kind of suggestion (React key, "Listen" key). */
   id: string;
-  icon: "level" | "loudness";
+  icon: "level" | "loudness" | "centre" | "noise";
   title: MessageKey;
   body: MessageKey;
   bodyParams: Record<string, string | number>;
@@ -152,24 +152,29 @@ export function analysisState(s: {
   return s.status === "idle" || s.status === "preparing" ? "pending" : "none";
 }
 
-/** What the audio panel leads with. */
-export type AudioLead =
+/** What the audio panel leads with; `T` is what it suggests (suggestions, and the audio check's fixes). */
+export type AudioLead<T = AudioSuggestion> =
   | { kind: "pending" }
   | { kind: "none" }
-  | { kind: "suggest"; suggestions: readonly AudioSuggestion[] }
+  | { kind: "suggest"; suggestions: readonly T[] }
   | { kind: "enhanced" }
   | { kind: "balanced" };
 
+/** Whether the settings change the sound: leveling, a loudness target, or a clean-up tool. */
+export function processingOn(settings: AudioSettings): boolean {
+  const { denoise, clarity, centre } = settings.cleanup;
+  return settings.leveling.enabled || settings.loudnessTarget !== "off" || denoise.enabled || clarity.enabled || centre;
+}
+
 /** Suggestions first; otherwise what's on, or that there is nothing to fix. */
-export function audioLead(
+export function audioLead<T>(
   analysis: AnalysisState,
-  suggestions: readonly AudioSuggestion[],
+  suggestions: readonly T[],
   settings: AudioSettings
-): AudioLead {
+): AudioLead<T> {
   if (analysis !== "ready") return { kind: analysis };
   if (suggestions.length > 0) return { kind: "suggest", suggestions };
-  const on = settings.leveling.enabled || settings.loudnessTarget !== "off";
-  return { kind: on ? "enhanced" : "balanced" };
+  return { kind: processingOn(settings) ? "enhanced" : "balanced" };
 }
 
 /** One line of text: a message key and its values. */
@@ -335,6 +340,8 @@ export interface VolumeRow extends RangeRow {
   id: number;
   gainDb: number;
   muted: boolean;
+  /** Muted with a bleep over it. */
+  bleep: boolean;
 }
 
 /** The volume changes, in time order, with the words they cover. */
@@ -351,6 +358,7 @@ export function volumeRows(
       end: r.end,
       gainDb: r.gainDb,
       muted: r.muted,
+      bleep: r.muted && r.bleep === true,
       text: quoteRange(words, keep, r.start, r.end),
     }));
 }
@@ -359,12 +367,13 @@ export function volumeRows(
 export type VolumeReading =
   | { kind: "original" }
   | { kind: "muted" }
+  | { kind: "bleeped" }
   | { kind: "mixed" }
   | { kind: "gain"; text: string };
 
 export function volumeReading(v: VolumeChange & { mixed: boolean }): VolumeReading {
   if (v.mixed) return { kind: "mixed" };
-  if (v.muted) return { kind: "muted" };
+  if (v.muted) return { kind: v.bleep ? "bleeped" : "muted" };
   return Math.round(v.gainDb) === 0 ? { kind: "original" } : { kind: "gain", text: formatGain(v.gainDb) };
 }
 

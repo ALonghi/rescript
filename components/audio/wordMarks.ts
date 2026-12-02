@@ -2,7 +2,7 @@
  * How the transcript shows the audio tools on its words:
  * - volume set on a selection, always (it's an edit): louder words get a
  *   solid underline, quieter ones a dashed one, muted words fade with a
- *   dotted one;
+ *   dotted one (rose when bleeped);
  * - while the audio panel is open, how much leveling lifts or lowers each
  *   word, as a wash that deepens with the change.
  * Marks are plain numbers per word id, so a memoised word only re-renders
@@ -15,8 +15,8 @@ import type { Translate } from "@/lib/i18n";
 import type { Word } from "@/lib/types";
 import { formatGain } from "./audioModel";
 
-/** Volume set on a word: its gain in dB, or muted. */
-export type WordVolume = number | "muted";
+/** Volume set on a word: its gain in dB, muted, or muted with a bleep. */
+export type WordVolume = number | "muted" | "bleeped";
 
 /** Leveling's change to a word in steps: 0 under 2 dB, then 1 (to 5), 2 (to 9), 3; negative when lowered. */
 export type LevelStep = -3 | -2 | -1 | 0 | 1 | 2 | 3;
@@ -59,14 +59,14 @@ export function volumeMarks(words: readonly Word[], regions: readonly VolumeRegi
   for (const w of words) {
     const region = regionAt(sorted, (w.start + w.end) / 2);
     if (prev && prev.region !== region) runEnds.add(prev.id);
-    if (region) volume.set(w.id, region.muted ? "muted" : region.gainDb);
+    if (region) volume.set(w.id, region.muted ? (region.bleep ? "bleeped" : "muted") : region.gainDb);
     prev = region ? { id: w.id, region } : null;
   }
   if (prev) runEnds.add(prev.id);
   return { volume, runEnds };
 }
 
-/** Leveling's change per kept word (muted words left out: they're silent). */
+/** Leveling's change per kept word (muted and bleeped words left out: they're silent). */
 export function levelMarks(
   words: readonly Word[],
   curve: LevelingCurve | null,
@@ -75,7 +75,8 @@ export function levelMarks(
   const marks = new Map<number, LevelStep>();
   if (!curve) return marks;
   for (const w of words) {
-    if (w.deleted || volume.get(w.id) === "muted") continue;
+    const v = volume.get(w.id);
+    if (w.deleted || v === "muted" || v === "bleeped") continue;
     const step = levelStep(levelingGainOver(curve, w.start, w.end));
     if (step !== 0) marks.set(w.id, step);
   }
@@ -87,6 +88,7 @@ const VOLUME_LINE = {
   louder: `${UNDERLINE} decoration-indigo-500/75 dark:decoration-indigo-400/80`,
   quieter: `${UNDERLINE} decoration-dashed decoration-zinc-400 dark:decoration-zinc-500`,
   muted: `${UNDERLINE} decoration-dotted decoration-zinc-400 dark:decoration-zinc-500`,
+  bleeped: `${UNDERLINE} decoration-dotted decoration-rose-500/80 dark:decoration-rose-400/80`,
 } as const;
 
 const LEVEL_WASH: Record<Exclude<LevelStep, 0>, string> = {
@@ -112,13 +114,13 @@ export function audioWordClasses(
   const line =
     volume === undefined
       ? ""
-      : volume === "muted"
-        ? VOLUME_LINE.muted
+      : volume === "muted" || volume === "bleeped"
+        ? VOLUME_LINE[volume]
         : volume > 0
           ? VOLUME_LINE.louder
           : VOLUME_LINE.quieter;
   const span = [
-    volume === "muted" ? "opacity-50" : "",
+    volume === "muted" || volume === "bleeped" ? "opacity-50" : "",
     level && !active ? LEVEL_WASH[level] : "",
     runEnd ? "" : line,
   ]
@@ -135,6 +137,7 @@ export function audioWordTitle(
 ): string | undefined {
   const parts: string[] = [];
   if (volume === "muted") parts.push(t("audio.word.muted"));
+  else if (volume === "bleeped") parts.push(t("audio.bleeped"));
   else if (volume !== undefined) parts.push(t("audio.word.volume", { db: formatGain(volume) }));
   if (level) parts.push(t(level > 0 ? "audio.word.lifted" : "audio.word.lowered"));
   return parts.length > 0 ? parts.join(" · ") : undefined;
