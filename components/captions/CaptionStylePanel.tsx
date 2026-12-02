@@ -35,7 +35,7 @@ export default function CaptionStylePanel({ titleId, open }: { titleId: string; 
   const tweaks = useCaptionPanel((s) => s.tweaks);
   const rememberTweaks = useCaptionPanel((s) => s.rememberTweaks);
   const { poster, sample } = useCaptionSnapshot(open);
-  const fontsReady = useCaptionFontsReady();
+  const fontsReady = useCaptionFontsReady(open);
   const uid = useId();
   const customizeId = `${uid}-customize`;
 

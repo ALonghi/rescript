@@ -427,7 +427,7 @@ export const sv: Record<MessageKey, string> = {
   "captions.buttonTitle": "Undertexter i förhandsvisningen och i videoexporter",
   "captions.buttonOn": "Undertexter: {preset}",
   "captions.buttonOff": "Undertexter: av",
-  "captions.styles": "Textningsstilar",
+  "captions.styles": "Undertextstilar",
   "captions.off": "Av",
   "captions.preset.classic": "Klassisk",
   "captions.preset.boxed": "Ruta",
