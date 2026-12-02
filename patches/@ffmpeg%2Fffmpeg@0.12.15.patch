@@ -1,7 +1,7 @@
-diff --git a/node_modules/@ffmpeg/ffmpeg/dist/esm/classes.js b/node_modules/@ffmpeg/ffmpeg/dist/esm/classes.js
-index fae4753..e228033 100644
---- a/node_modules/@ffmpeg/ffmpeg/dist/esm/classes.js
-+++ b/node_modules/@ffmpeg/ffmpeg/dist/esm/classes.js
+diff --git a/dist/esm/classes.js b/dist/esm/classes.js
+index fae47533aa26ba897030686e25b08527f2688a6b..e22803322a197d314f8aed782af065c2b1c3a357 100644
+--- a/dist/esm/classes.js
++++ b/dist/esm/classes.js
 @@ -20,11 +20,31 @@ export class FFmpeg {
      #logEventCallbacks = [];
      #progressEventCallbacks = [];

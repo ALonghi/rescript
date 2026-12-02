@@ -293,7 +293,7 @@ const CRISPER_PROMPT_TOKENS = [
  * This used to carry a second job: raising `all_special_ids.at(-1)` above the
  * whole vocabulary so `decodeWithTimestamps` would stop mistaking `[UM]` and
  * `[UH]` for timestamps. That was a workaround for an upstream bug, now fixed
- * properly in patches/@huggingface+transformers+4.2.0.patch — see
+ * properly in patches/@huggingface%2Ftransformers@4.2.0.patch — see
  * patches/README.md. Only the narrow purpose above remains.
  *
  * Idempotent, so re-running it after a WebGPU-to-WASM reload is harmless.

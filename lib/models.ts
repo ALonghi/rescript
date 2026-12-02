@@ -36,7 +36,7 @@ export type WhisperModelInfo = ModelDisplay & {
    * sit above it.
    *
    * These models only work at all because of
-   * patches/@huggingface+transformers+4.2.0.patch, which bounds the timestamp
+   * patches/@huggingface%2Ftransformers@4.2.0.patch, which bounds the timestamp
    * range at both ends. Unpatched, transformers.js reads every token above the
    * block as a timestamp: word-timestamp collation crashes on the first `[UM]`,
    * and the logits processor suppresses all text after the first `[UH]`, cutting
