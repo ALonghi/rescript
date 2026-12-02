@@ -6,14 +6,23 @@
  * input changes. Preview, the readout and export all go through here, which
  * is what keeps them applying the same gain.
  *
- * Each selector caches its last inputs by identity. Leveling only reruns when
- * the analysis, the kept words or the amount change (a few ms an hour of
- * media); a volume change only recomposes the curve.
+ * Each selector caches its last inputs by identity. The expensive part,
+ * leveling at full strength (a few hundred ms an hour of media), only reruns
+ * when the analysis or the words' timing changes — not when words are cut,
+ * since cut speech never plays. The amount slider scales its breakpoints
+ * (leveling is linear in the amount), and a volume change only recomposes the
+ * curve: both take milliseconds.
  */
 import { getCutRanges, getKeepRanges } from "../edits";
 import type { ManualCut, TimeRange, Word } from "../types";
 import type { AudioAnalysis } from "./analysis";
-import { composeGainCurve, type GainCurve, type LevelingCurve } from "./envelope";
+import {
+  composeGainCurve,
+  levelingPoints,
+  type GainCurve,
+  type LevelingCurve,
+  type LevelingPoints,
+} from "./envelope";
 import type { AudioRequest } from "./exportGraph";
 import { levelingGains, levelingPassages, type LevelingPassage } from "./leveler";
 import { estimateEditLoudness } from "./loudness";
@@ -46,39 +55,60 @@ function memoLast<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) =
   };
 }
 
-/** Where the kept words are: what the leveler treats as speech. Null without a transcript. */
-const speechOf = memoLast((words: Word[]) =>
-  words.length === 0
-    ? null
-    : words.filter((w) => !w.deleted).map((w) => ({ start: w.start, end: w.end }))
-);
+type Speech = Array<{ start: number; end: number }>;
 
-const levelingOf = memoLast(
-  (
-    analysis: AudioAnalysis | null,
-    speech: Array<{ start: number; end: number }> | null,
-    amount: number
-  ): LevelingCurve | null => {
-    if (!analysis) return null;
-    const gainsDb = levelingGains({ power: analysis.speechPower, hopS: analysis.hopS, speech, amount });
-    return gainsDb ? { gainsDb, hopS: analysis.hopS } : null;
+let lastSpeech: Speech | null = null;
+
+/**
+ * Where speech is, for the leveler: every word's span, cut ones included
+ * (cutting a word doesn't move anyone's voice, so it mustn't re-level).
+ * Returns the previous array when the spans are unchanged, which is what
+ * keeps the leveling cached through cuts and restores. Null without a
+ * transcript.
+ */
+const speechOf = memoLast((words: Word[]): Speech | null => {
+  if (words.length === 0) return (lastSpeech = null);
+  const prev = lastSpeech;
+  if (
+    prev &&
+    prev.length === words.length &&
+    words.every((w, i) => w.start === prev[i].start && w.end === prev[i].end)
+  ) {
+    return prev;
   }
-);
+  return (lastSpeech = words.map((w) => ({ start: w.start, end: w.end })));
+});
 
-/** The leveling curve in force (null when leveling is off or has nothing to work with). */
-export function selectLeveling(s: AudioStateView): LevelingCurve | null {
-  if (!s.audioSettings.leveling.enabled) return null;
-  return levelingOf(s.audioAnalysis, speechOf(s.words), s.audioSettings.leveling.amount);
-}
-
-/** Leveling at full strength, whatever the settings: what suggestions are judged on. */
-const fullLevelingOf = memoLast((analysis: AudioAnalysis | null, speech: Array<{ start: number; end: number }> | null) => {
+/** Leveling at full strength: what the amount scales, and what suggestions are judged on. */
+const fullLevelingOf = memoLast((analysis: AudioAnalysis | null, speech: Speech | null) => {
   if (!analysis) return null;
   const gainsDb = levelingGains({ power: analysis.speechPower, hopS: analysis.hopS, speech, amount: 1 });
   return gainsDb ? { gainsDb, hopS: analysis.hopS } : null;
 });
 
-const curveOf = memoLast((leveling: LevelingCurve | null, regions: VolumeRegion[]) =>
+function fullLeveling(s: AudioStateView): LevelingCurve | null {
+  return fullLevelingOf(s.audioAnalysis, speechOf(s.words));
+}
+
+const scaledLevelingOf = memoLast(
+  (full: LevelingCurve | null, amount: number): LevelingCurve | null =>
+    full ? { gainsDb: full.gainsDb.map((g) => g * amount), hopS: full.hopS } : null
+);
+
+/** The leveling curve in force, per hop (null when leveling is off or has nothing to work with). */
+export function selectLeveling(s: AudioStateView): LevelingCurve | null {
+  if (!s.audioSettings.leveling.enabled) return null;
+  return scaledLevelingOf(fullLeveling(s), s.audioSettings.leveling.amount);
+}
+
+const fullPointsOf = memoLast((full: LevelingCurve | null) => (full ? levelingPoints(full) : null));
+
+const scaledPointsOf = memoLast(
+  (points: LevelingPoints | null, amount: number): LevelingPoints | null =>
+    points ? { times: points.times, gainsDb: points.gainsDb.map((g) => g * amount) } : null
+);
+
+const curveOf = memoLast((leveling: LevelingPoints | null, regions: VolumeRegion[]) =>
   composeGainCurve({ leveling, regions })
 );
 
@@ -87,7 +117,9 @@ const curveOf = memoLast((leveling: LevelingCurve | null, regions: VolumeRegion[
  * mutes included. Null when it changes nothing.
  */
 export function selectGainCurve(s: AudioStateView): GainCurve | null {
-  return curveOf(selectLeveling(s), s.volumeRegions);
+  const { enabled, amount } = s.audioSettings.leveling;
+  const points = enabled ? scaledPointsOf(fullPointsOf(fullLeveling(s)), amount) : null;
+  return curveOf(points, s.volumeRegions);
 }
 
 const keepRangesOf = memoLast((words: Word[], manualCuts: ManualCut[], duration: number) =>
@@ -151,7 +183,7 @@ const suggestionsOf = memoLast(
 /** What to offer the user next (see lib/audio/suggestions.ts). */
 export function selectAudioSuggestions(s: AudioStateView): AudioSuggestion[] {
   return suggestionsOf(
-    fullLevelingOf(s.audioAnalysis, speechOf(s.words)),
+    fullLeveling(s),
     selectLoudness(s).currentLufs,
     s.audioSettings,
     s.mediaKind

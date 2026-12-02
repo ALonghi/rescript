@@ -76,14 +76,17 @@ export function estimateEditLoudness(
   keepRanges: ReadonlyArray<{ start: number; end: number }>,
   curve: GainCurve | null
 ): number | null {
-  const edited: number[] = [];
+  const spans = keepRanges.map((range) => [
+    Math.max(0, Math.ceil(range.start / hopS - 0.5)),
+    Math.min(loudnessPower.length, Math.ceil(range.end / hopS - 0.5)),
+  ]);
+  const edited = new Float64Array(spans.reduce((sum, [a, b]) => sum + Math.max(0, b - a), 0));
   const gainAt = curve ? gainSampler(curve) : null;
-  for (const range of keepRanges) {
-    const first = Math.max(0, Math.ceil(range.start / hopS - 0.5));
-    const last = Math.min(loudnessPower.length, Math.ceil(range.end / hopS - 0.5));
+  let n = 0;
+  for (const [first, last] of spans) {
     for (let i = first; i < last; i++) {
       const g = gainAt ? gainAt((i + 0.5) * hopS) : 1;
-      edited.push(loudnessPower[i] * g * g);
+      edited[n++] = loudnessPower[i] * g * g;
     }
   }
   return integratedLoudness(edited, hopS);

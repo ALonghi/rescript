@@ -38,8 +38,27 @@ export interface LevelingCurve {
   hopS: number;
 }
 
+/** A leveling curve reduced to breakpoints (dB, linear between) — what composition takes. */
+export interface LevelingPoints {
+  times: number[];
+  gainsDb: number[];
+}
+
+/**
+ * Leveling kept to ~0.02 dB, in dB. Consecutive breakpoints also stay within
+ * {@link LEVELING_MAX_STEP_DB} of each other, because the composed curve is
+ * interpolated in *linear* gain: over a 1.5 dB step that differs from the dB
+ * line by under 0.03 dB, where a 6 dB step would be off by 0.5 dB.
+ */
+const LEVELING_TOLERANCE_DB = 0.02;
+export const LEVELING_MAX_STEP_DB = 1.5;
+
+const DB_TO_NEPER = Math.LN10 / 20;
+
 export function dbToGain(db: number): number {
-  return Math.pow(10, db / 20);
+  // exp rather than pow(10, …): the same value, a third of the cost, and
+  // this runs per hop when leveling changes.
+  return Math.exp(db * DB_TO_NEPER);
 }
 
 export function gainToDb(gain: number): number {
@@ -130,8 +149,8 @@ export function pointsBetween(curve: GainCurve, from: number, to: number): numbe
   return out;
 }
 
-/** How far a point may stray from the simplified line: ~0.05 dB, or 1e-4 near silence. */
-function tolerance(g: number): number {
+/** How far a linear-gain point may stray from the simplified line: ~0.05 dB, or 1e-4 near silence. */
+function gainTolerance(g: number): number {
   return Math.max(1e-4, g * 0.006);
 }
 
@@ -142,10 +161,21 @@ function tolerance(g: number): number {
  * the segment only if the line to it stays inside the cone, i.e. within
  * tolerance of every point it replaces. Linear in the number of points.
  */
-export function simplifyCurve(curve: GainCurve): GainCurve {
+export function simplifyCurve(
+  curve: { times: ArrayLike<number>; gains: ArrayLike<number> },
+  {
+    tolerance = gainTolerance,
+    maxStep = Infinity,
+  }: {
+    /** How far the point with value `g` may stray from the line. */
+    tolerance?: (g: number) => number;
+    /** Largest difference allowed between consecutive kept values. */
+    maxStep?: number;
+  } = {}
+): GainCurve {
   const { times, gains } = curve;
   const n = times.length;
-  if (n <= 2) return { times: [...times], gains: [...gains] };
+  if (n <= 2) return { times: Array.from(times), gains: Array.from(gains) };
   const outT = [times[0]];
   const outG = [gains[0]];
   let anchor = 0;
@@ -154,8 +184,9 @@ export function simplifyCurve(curve: GainCurve): GainCurve {
   for (let j = 1; j < n; j++) {
     let dt = times[j] - times[anchor];
     const slope = (gains[j] - gains[anchor]) / dt;
-    if (slope < lo || slope > hi) {
-      // The line to j would miss a point in between: keep j - 1.
+    const tooFar = Math.abs(gains[j] - gains[anchor]) > maxStep;
+    if ((slope < lo || slope > hi || tooFar) && j - 1 > anchor) {
+      // The line to j would miss a point in between (or step too far): keep j - 1.
       anchor = j - 1;
       outT.push(times[anchor]);
       outG.push(gains[anchor]);
@@ -172,43 +203,51 @@ export function simplifyCurve(curve: GainCurve): GainCurve {
   return { times: outT, gains: outG };
 }
 
+/** `curve` as breakpoints for {@link composeGainCurve}; scale `gainsDb` for a weaker amount. */
+export function levelingPoints(curve: LevelingCurve): LevelingPoints {
+  const { gainsDb, hopS } = curve;
+  const times = new Float64Array(gainsDb.length);
+  for (let i = 0; i < times.length; i++) times[i] = (i + 0.5) * hopS;
+  const simple = simplifyCurve(
+    { times, gains: gainsDb },
+    { tolerance: () => LEVELING_TOLERANCE_DB, maxStep: LEVELING_MAX_STEP_DB }
+  );
+  return { times: simple.times, gainsDb: simple.gains };
+}
+
 /**
  * The project's gain curve, or null when it changes nothing (no leveling, no
  * selection volume) — then neither preview nor export touches the audio.
+ * `leveling` is breakpoints ({@link levelingPoints}), so recomposing after a
+ * volume or amount change costs thousands of points, not 360,000 an hour.
  */
 export function composeGainCurve({
   leveling,
   regions,
 }: {
-  leveling: LevelingCurve | null;
+  leveling: LevelingPoints | null;
   regions: readonly VolumeRegion[];
 }): GainCurve | null {
   const region = regions.length > 0 ? regionPoints(regions) : null;
-  const levTimes: number[] = [];
-  const levGains: number[] = [];
-  if (leveling) {
-    const { gainsDb, hopS } = leveling;
-    for (let i = 0; i < gainsDb.length; i++) {
-      levTimes.push((i + 0.5) * hopS);
-      levGains.push(dbToGain(gainsDb[i]));
-    }
-  }
-  const lev = levTimes.length > 0 ? { times: levTimes, gains: levGains } : null;
+  const lev =
+    leveling && leveling.times.length > 0
+      ? { times: leveling.times, gains: leveling.gainsDb.map(dbToGain) }
+      : null;
   if (!lev && !region) return null;
 
-  // Merge the two time grids.
-  const times: number[] = [];
+  // Merge the two time grids (both increasing) and sample the product there.
   const a = lev?.times ?? [];
   const b = region?.times ?? [];
-  let i = 0;
-  let j = 0;
-  while (i < a.length || j < b.length) {
-    const t = j >= b.length || (i < a.length && a[i] <= b[j]) ? a[i++] : b[j++];
-    if (times.length === 0 || t > times[times.length - 1] + 1e-9) times.push(t);
-  }
   const levAt = lev ? gainSampler(lev) : () => 1;
   const regAt = region ? gainSampler(region) : () => 1;
-  const gains = times.map((t) => levAt(t) * regAt(t));
+  const times: number[] = [];
+  const gains: number[] = [];
+  for (let i = 0, j = 0; i < a.length || j < b.length; ) {
+    const t = j >= b.length || (i < a.length && a[i] <= b[j]) ? a[i++] : b[j++];
+    if (times.length > 0 && t <= times[times.length - 1] + 1e-9) continue;
+    times.push(t);
+    gains.push(levAt(t) * regAt(t));
+  }
   if (gains.every((g) => Math.abs(g - 1) < 1e-4)) return null;
   // Start at 0 so the curve is defined from the first sample.
   if (times[0] > 0) {

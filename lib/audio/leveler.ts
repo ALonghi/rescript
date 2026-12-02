@@ -51,10 +51,11 @@ function toDb(power: number): number {
   return 10 * Math.log10(power + 1e-12);
 }
 
-function percentile(values: number[], p: number): number {
+/** The `p` quantile of `values` (sorted in place: pass a scratch copy). Typed sort is numeric and native. */
+function percentile(values: Float32Array, p: number): number {
   if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor(p * (sorted.length - 1))))];
+  values.sort();
+  return values[Math.min(values.length - 1, Math.max(0, Math.floor(p * (values.length - 1))))];
 }
 
 /** 1 for hops whose centre falls inside a speech range (ranges in any order). */
@@ -87,18 +88,21 @@ function meanPowerDb(power: Float32Array, mask: Uint8Array): number | null {
 export function levelingGains({ power, hopS, speech, amount }: LevelingInput): Float32Array | null {
   const n = power.length;
   if (n === 0 || !(amount > 0)) return null;
+  // Each hop's level, once: an hour is 360,000 hops, and this runs on edits.
+  const db = new Float32Array(n);
+  for (let i = 0; i < n; i++) db[i] = toDb(power[i]);
   let mask: Uint8Array;
   if (speech) {
     mask = speechMask(n, hopS, speech);
   } else {
-    const levels = Array.from(power, toDb);
-    const gate = percentile(levels, 0.95) - LEVELER.gateBelowPeakDb;
-    mask = Uint8Array.from(levels, (db) => (db > gate ? 1 : 0));
+    const gate = percentile(db.slice(), 0.95) - LEVELER.gateBelowPeakDb;
+    mask = new Uint8Array(n);
+    for (let i = 0; i < n; i++) mask[i] = db[i] > gate ? 1 : 0;
   }
   let ref = meanPowerDb(power, mask);
   if (ref === null) return null;
   for (let i = 0; i < n; i++) {
-    if (mask[i] && toDb(power[i]) < ref - LEVELER.pauseBelowRefDb) mask[i] = 0;
+    if (mask[i] && db[i] < ref - LEVELER.pauseBelowRefDb) mask[i] = 0;
   }
   ref = meanPowerDb(power, mask);
   const minHops = Math.round(LEVELER.minPhraseSpeechS / hopS);
@@ -108,12 +112,13 @@ export function levelingGains({ power, hopS, speech, amount }: LevelingInput): F
 
   // Noise floor: the quiet end of what isn't speech (or of everything, when
   // there's hardly any non-speech to go on).
-  const quiet: number[] = [];
-  for (let i = 0; i < n; i++) if (!mask[i] && power[i] > 0) quiet.push(toDb(power[i]));
+  const quiet = new Float32Array(n);
+  let quietCount = 0;
+  for (let i = 0; i < n; i++) if (!mask[i] && power[i] > 0) quiet[quietCount++] = db[i];
   const noiseDb =
-    quiet.length >= 50
-      ? percentile(quiet, 0.1)
-      : percentile(Array.from(power, toDb), 0.02);
+    quietCount >= 50
+      ? percentile(quiet.subarray(0, quietCount), 0.1)
+      : percentile(db.slice(), 0.02);
   const boostCap = Math.max(0, Math.min(LEVELER.maxGainDb, ref - noiseDb - LEVELER.minSnrDb));
 
   // Mean speech power in a centred window, from prefix sums.

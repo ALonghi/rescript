@@ -70,6 +70,21 @@ async function main() {
   assert(passages.some((p) => p.gainDb > 4 && p.start < 10 && p.end > 7), `lifted passage shown: ${JSON.stringify(passages)}`);
   assert(!derived.selectAudioSuggestions(s1).some((x) => x.kind === "level-voice"), "suggestion gone once applied");
 
+  // Cutting and restoring words doesn't re-level: cut speech never plays, and
+  // re-leveling an hour of media on every edit froze the editor for ~1 s.
+  const levelingBefore = derived.selectLeveling(store.getState());
+  store.getState().deleteWords([7]);
+  assert(derived.selectLeveling(store.getState()) === levelingBefore, "a cut keeps the cached leveling");
+  store.getState().undo();
+  assert(derived.selectLeveling(store.getState()) === levelingBefore, "so does undoing it");
+  // The amount only scales it.
+  store.getState().setLevelingAmount(0.4);
+  const weaker = derived.selectLeveling(store.getState())!;
+  const full = levelingBefore!;
+  const i = weaker.gainsDb.findIndex((g) => Math.abs(g) > 1);
+  assert(i >= 0 && Math.abs(weaker.gainsDb[i] - (full.gainsDb[i] * 0.4) / s1.audioSettings.leveling.amount) < 1e-4, "amount scales the curve");
+  store.getState().setLevelingAmount(s1.audioSettings.leveling.amount);
+
   // The loudness readout moves with leveling and the target.
   store.getState().setLoudnessTarget("podcast");
   const readout = derived.selectLoudness(store.getState());
@@ -92,6 +107,19 @@ async function main() {
   assert(derived.selectKeepRanges(s2).length === 1, "mute doesn't cut time");
   const request = derived.exportAudioRequest(s2)!;
   assert(request.curve === muted && request.loudnessTarget === -16 && request.duration === duration, "export request carries curve and target");
+
+  // A volume drag that comes back to where it started leaves no undo step.
+  const pastAtDrag = store.getState().past.length;
+  store.getState().beginGesture();
+  store.getState().setWordsVolume([5], { gainDb: 3, muted: false });
+  store.getState().setWordsVolume([5], { gainDb: 0, muted: false });
+  store.getState().endGesture();
+  assert(store.getState().past.length === pastAtDrag, "a no-op drag adds no undo step");
+  store.getState().beginGesture();
+  store.getState().setWordsVolume([5], { gainDb: 3, muted: false });
+  store.getState().endGesture();
+  assert(store.getState().past.length === pastAtDrag + 1, "a real drag is one undo step");
+  store.getState().undo();
 
   // Undo / redo.
   store.getState().undo();

@@ -15,6 +15,8 @@ import {
 import {
   composeGainCurve,
   dbToGain,
+  LEVELING_MAX_STEP_DB,
+  levelingPoints,
   gainAt,
   gainSampler,
   REGION_RAMP_S,
@@ -133,7 +135,7 @@ async function main() {
     const gainsDb = new Float32Array(2000);
     for (let i = 0; i < gainsDb.length; i++) gainsDb[i] = 6 * Math.sin(i / 150);
     const regions: VolumeRegion[] = [{ id: 1, start: 5, end: 6, gainDb: 0, muted: true }];
-    const curve = composeGainCurve({ leveling: { gainsDb, hopS }, regions })!;
+    const curve = composeGainCurve({ leveling: levelingPoints({ gainsDb, hopS }), regions })!;
     assert(curve.times.length < gainsDb.length / 3, `simplified to ${curve.times.length} points`);
     assert(curve.times[0] === 0, "starts at 0");
     const at = gainSampler(curve);
@@ -147,7 +149,12 @@ async function main() {
     assert(worst < 0.1, `simplified curve within 0.1 dB (worst ${worst.toFixed(3)})`);
     assert(at(5.5) === 0, "muted in the middle of the mute");
     assert(composeGainCurve({ leveling: null, regions: [] }) === null, "nothing on, no curve");
-    assert(composeGainCurve({ leveling: { gainsDb: new Float32Array(100), hopS }, regions: [] }) === null, "0 dB leveling, no curve");
+    assert(composeGainCurve({ leveling: levelingPoints({ gainsDb: new Float32Array(100), hopS }), regions: [] }) === null, "0 dB leveling, no curve");
+    // Leveling breakpoints: the steps between them stay small enough for the
+    // linear-gain interpolation to track the dB curve.
+    const pts = levelingPoints({ gainsDb, hopS });
+    assert(pts.times.length < gainsDb.length / 10, `leveling reduced to ${pts.times.length} breakpoints`);
+    assert(pts.gainsDb.every((g, i) => i === 0 || Math.abs(g - pts.gainsDb[i - 1]) <= LEVELING_MAX_STEP_DB + 1e-6), "no step over the cap");
     // Backwards jumps re-seek.
     near(at(1), gainAt(curve, 1), 1e-12, "sampler after a backwards jump");
     // Rendering at the envelope rate.

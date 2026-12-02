@@ -147,7 +147,8 @@ export function applyVolumeChange(
   return { regions: merged, nextId: id };
 }
 
-function sameRegions(a: readonly VolumeRegion[], b: readonly VolumeRegion[]): boolean {
+/** Same spans at the same levels (ids aside), in any order. */
+export function sameRegions(a: readonly VolumeRegion[], b: readonly VolumeRegion[]): boolean {
   if (a.length !== b.length) return false;
   const sb = [...b].sort((x, y) => x.start - y.start);
   return a.every(

@@ -23,7 +23,7 @@ import { join } from "node:path";
 import { resolveBinary, nativeExportArgs, runFFmpeg } from "../electron/ffmpegRunner";
 import { prepareNativeAudio } from "../electron/audioJob";
 import { analyzeAudio, EXTRACTED_SAMPLE_RATE } from "../lib/audio/analysis";
-import { composeGainCurve, type GainCurve } from "../lib/audio/envelope";
+import { composeGainCurve, levelingPoints, type GainCurve } from "../lib/audio/envelope";
 import type { AudioGraph, AudioRequest } from "../lib/audio/exportGraph";
 import { prepareAudioGraph } from "../lib/audio/exportJob";
 import { levelingGains } from "../lib/audio/leveler";
@@ -105,7 +105,7 @@ function curveFor(bin: string, src: string): GainCurve {
   const gainsDb = levelingGains({ power: analysis.speechPower, hopS: analysis.hopS, speech: null, amount: 0.8 });
   assert(gainsDb, "leveling has speech");
   const curve = composeGainCurve({
-    leveling: { gainsDb, hopS: analysis.hopS },
+    leveling: levelingPoints({ gainsDb, hopS: analysis.hopS }),
     regions: [{ id: 1, ...MUTE, gainDb: 0, muted: true }],
   });
   assert(curve, "a curve");

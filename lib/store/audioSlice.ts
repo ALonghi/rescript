@@ -11,6 +11,7 @@ import { analyzeAudio, EXTRACTED_SAMPLE_RATE, type AudioAnalysis } from "../audi
 import {
   applyVolumeChange,
   normalizeVolumeRegions,
+  sameRegions,
   selectionSpans,
   type VolumeChange,
   type VolumeRegion,
@@ -115,7 +116,12 @@ export function createAudioSlice(
   ) => {
     const s = get();
     if (regions === s.volumeRegions) return;
-    set(commitEdit(s, { volumeRegions: regions, nextVolumeRegionId }));
+    // A drag that comes back to where it started ends on the very array it
+    // started from, so the history drops its gesture as a no-op instead of
+    // leaving an undo step that does nothing.
+    const start = s.gestureActive ? s.past[s.past.length - 1]?.volumeRegions : undefined;
+    const next = start && sameRegions(start, regions) ? start : regions;
+    set(commitEdit(s, { volumeRegions: next, nextVolumeRegionId }));
     onChange();
   };
 
