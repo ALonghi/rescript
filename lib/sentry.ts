@@ -8,7 +8,11 @@ import { isTelemetryEnabled } from "./telemetry";
  * Crash reporting for the renderer (web app and Electron alike).
  *
  * Governed by the same opt-out as usage telemetry: if "Help improve the app" is
- * off, the SDK is never initialised, so nothing is captured and nothing is sent.
+ * off at launch, the SDK is never initialised, so nothing is captured and
+ * nothing is sent. Turning it off mid-session stops reporting at once, the
+ * SDK's own captures (uncaught errors, unhandled rejections) included, and
+ * turning it back on resumes it; an SDK that was never started waits for the
+ * next launch.
  */
 
 const MEDIA_EXT =
@@ -79,12 +83,18 @@ export function initSentry() {
     // Never attach IP address, cookies, headers or anything else personal.
     dataCollection: NO_PERSONAL_DATA,
     tracesSampleRate: 0,
+    // Client reports count the events beforeSend dropped, so an opted-out
+    // session would still talk to Sentry. They're quota bookkeeping we never use.
+    sendClientReports: false,
     ignoreErrors: IGNORE_ERRORS,
     initialScope: {
       tags: { surface: isElectron ? "desktop" : "web" },
     },
 
+    // Checked on every event rather than by tearing the client down, so the
+    // Settings toggle takes effect immediately in both directions.
     beforeBreadcrumb(breadcrumb) {
+      if (!isTelemetryEnabled()) return null;
       // Console breadcrumbs forward whatever was passed to console.error, which
       // in this codebase is often a raw error from ffmpeg or IndexedDB. Keep the
       // fact that it happened; scrub the payload.
@@ -92,6 +102,7 @@ export function initSentry() {
     },
 
     beforeSend(event) {
+      if (!isTelemetryEnabled()) return null;
       for (const value of event.exception?.values ?? []) {
         if (value.value) value.value = scrubText(value.value);
       }

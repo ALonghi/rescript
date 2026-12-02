@@ -38,7 +38,7 @@
     "test:captions": "bun tests/serialize-transcript-test.ts && bun tests/caption-cues-test.ts && bun tests/caption-ass-test.ts && bun tests/caption-fonts-test.ts && bun tests/caption-look-test.ts",
     "test:transcript": "bun tests/fillers-test.ts && bun tests/silences-test.ts && bun tests/disfluencies-test.ts && bun tests/edits-test.ts && bun tests/transcript-text-test.ts && bun tests/retakes-test.ts && bun tests/retakes-store-test.ts && bun tests/retake-review-test.ts",
     "test:ffmpeg": "bun tests/ffmpeg-watchdog-test.ts && bun tests/ffmpeg-core-test.ts && bun tests/export-args-test.ts && bun tests/native-ffmpeg-test.ts",
-    "test:security": "bun tests/parse-transcript-test.ts && bun tests/sentry-scrub-test.ts && bun tests/electron-security-test.ts",
+    "test:security": "bun tests/parse-transcript-test.ts && bun tests/sentry-scrub-test.ts && bun tests/sentry-optout-test.ts && bun tests/electron-security-test.ts",
     "postinstall": "patch-package && bun scripts/copy-assets.mjs && bun scripts/install-hooks.mjs",
     "build:electron": "bun scripts/build-electron.mjs",
     "fetch:ffmpeg": "bun scripts/fetch-ffmpeg.mjs",
