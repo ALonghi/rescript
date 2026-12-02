@@ -87,7 +87,7 @@ export const REQUIRED_ENCODERS = [
 export const REQUIRED_FILTERS = [
   "trim", "atrim", "concat", "scale", "split", "ass",
   // Audio tools (lib/audio/exportGraph.ts).
-  "amultiply", "aresample", "pan", "asplit", "afade", "volume", "alimiter", "ebur128",
+  "amultiply", "aresample", "pan", "asplit", "afade", "volume", "alimiter", "ebur128", "join",
 ];
 
 const OS_NAME = { darwin: "mac", win32: "win", linux: "linux" };

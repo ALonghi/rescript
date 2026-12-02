@@ -20,10 +20,11 @@ import { gainSampler, type GainCurve } from "./envelope";
 export const TRUE_PEAK_CEILING_DB = -1;
 
 /**
- * Where the sample-peak limiter sits. Half a dB under the true-peak ceiling
- * leaves room for the overshoot between samples and from the AAC/MP3 encoder.
+ * Where the limiter sits. Oversampled 4× it tracks true peak closely; the
+ * 0.7 dB under the ceiling is for the AAC/MP3 encoder's own overshoot
+ * (5.1 AAC landed at -1.0 dBTP from a -1.5 limit, measured).
  */
-export const LIMITER_CEILING_DB = -1.5;
+export const LIMITER_CEILING_DB = -1.7;
 
 /** Largest static gain the loudness target may apply, either way. */
 export const MAX_LOUDNESS_GAIN_DB = 30;
@@ -88,18 +89,72 @@ export function estimateEditLoudness(
   return integratedLoudness(edited, hopS);
 }
 
-/**
- * Integrated loudness from an `ebur128` run's log: the "I:" line of the last
- * summary it printed (the wasm core prints an empty one first). Null when
- * there is none, or the edit is silent (-inf, or under the absolute gate).
- */
-export function parseEbur128Summary(log: string): number | null {
-  const at = log.lastIndexOf("Summary:");
-  if (at < 0) return null;
-  const match = /\bI:\s+(-?[\d.]+|-?inf)\s+LUFS/.exec(log.slice(at));
+export interface Ebur128Reading {
+  /** Integrated loudness, LUFS; null when silent (-inf, or under the absolute gate). */
+  lufs: number | null;
+  /** Sample or true peak, dBFS, when the filter was asked for one. */
+  peakDb: number | null;
+}
+
+function readNumber(text: string, re: RegExp): number | null {
+  const match = re.exec(text);
   if (!match) return null;
   const value = Number(match[1].replace("inf", "Infinity"));
-  return Number.isFinite(value) && value > ABSOLUTE_GATE_LUFS ? value : null;
+  return Number.isFinite(value) ? value : null;
+}
+
+/**
+ * What an `ebur128` instance printed in its last summary. `instance` picks a
+ * named one (`ebur128@name` in the graph, logged as `[ebur128@name @ 0x…]`)
+ * when a graph has several; the last summary wins either way, since the wasm
+ * core prints an empty one first.
+ */
+export function readEbur128(log: string, instance?: string): Ebur128Reading {
+  let at = -1;
+  if (instance) {
+    const marker = `[ebur128@${instance} @`;
+    for (let i = log.indexOf(marker); i >= 0; i = log.indexOf(marker, i + 1)) {
+      const summary = log.indexOf("Summary:", i);
+      if (summary >= 0 && summary - i < 80) at = summary;
+    }
+  } else {
+    at = log.lastIndexOf("Summary:");
+  }
+  if (at < 0) return { lufs: null, peakDb: null };
+  // The summary block runs until the next filter's log line.
+  const rest = log.slice(at + 8);
+  const end = rest.search(/\n\[/);
+  const block = end >= 0 ? rest.slice(0, end) : rest;
+  const lufs = readNumber(block, /\bI:\s+(-?[\d.]+|-?inf)\s+LUFS/);
+  return {
+    lufs: lufs !== null && lufs > ABSOLUTE_GATE_LUFS ? lufs : null,
+    peakDb: readNumber(block, /\bPeak:\s+(-?[\d.]+|-?inf)\s+dBFS/),
+  };
+}
+
+/** Integrated loudness from an `ebur128` run's log (see {@link readEbur128}). */
+export function parseEbur128Summary(log: string): number | null {
+  return readEbur128(log).lufs;
+}
+
+/** Second-pass trial: this much more gain than the first estimate, to read the limiter's slope. */
+export const TRIAL_STEP_DB = 2;
+
+/**
+ * The gain that lands on `target` when the limiter eats part of every extra
+ * dB: from two trial renders (gain → measured loudness), the secant through
+ * them, bounded so a strange measurement can't run away.
+ */
+export function limitedGainDb(
+  target: number,
+  a: { gainDb: number; lufs: number | null },
+  b: { gainDb: number; lufs: number | null }
+): number {
+  if (a.lufs === null) return a.gainDb;
+  const slope =
+    b.lufs === null ? 1 : Math.max(0.2, Math.min(1, (b.lufs - a.lufs) / (b.gainDb - a.gainDb)));
+  const step = Math.max(-6, Math.min(8, (target - a.lufs) / slope));
+  return Math.max(-MAX_LOUDNESS_GAIN_DB, Math.min(MAX_LOUDNESS_GAIN_DB, a.gainDb + step));
 }
 
 /**

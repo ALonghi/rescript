@@ -3,7 +3,8 @@
  * renders with (driven the way lib/ffmpeg.ts drives it) and the native binary
  * through the desktop's own electron/audioJob.ts. On quiet speech with two
  * passages turned further down, every export has to:
- * - land within 0.5 LU of the loudness target, with true peak ≤ -1 dBTP;
+ * - land within 0.5 LU of the loudness target, with true peak ≤ -1 dBTP,
+ *   also where the limiter has several dB of work to do (stereo and 5.1);
  * - keep each segment's length (micro-fades sit inside the cuts), so a
  *   processed export is exactly as long as a plain one, and video stays in
  *   step with audio;
@@ -29,7 +30,6 @@ import { levelingGains } from "../lib/audio/leveler";
 import { encodeFloatWav } from "../lib/audio/wav";
 import {
   buildAudioExport,
-  buildLoudnessMeasure,
   buildVideoExport,
   type ExportPlan,
   type TimeRange,
@@ -56,7 +56,12 @@ const TARGET = -16;
 type Engine = {
   name: string;
   /** Prepare the audio graph and render `plan(graph)`; resolves the output file. */
-  render(src: string, request: AudioRequest | undefined, plan: (g: AudioGraph) => ExportPlan): Promise<string>;
+  render(
+    src: string,
+    request: AudioRequest | undefined,
+    plan: (g: AudioGraph) => ExportPlan,
+    keeps?: TimeRange[]
+  ): Promise<string>;
 };
 
 function run(bin: string, args: string[]) {
@@ -78,7 +83,14 @@ function makeSources(bin: string, dir: string) {
   const six = join(dir, "six.mp4");
   r = run(bin, ["-v", "error", "-y", "-i", FIXTURE, "-ac", "6", "-c:a", "aac", six]);
   assert(r.status === 0, r.stderr);
-  return { dips, video, six, mono: FIXTURE };
+  // 8 s cuts for the heavy-limiting cases, which run two oversampled passes.
+  const short = (from: string, name: string) => {
+    const out = join(dir, name);
+    const cut = run(bin, ["-v", "error", "-y", "-i", from, "-t", "8", "-c", "copy", out]);
+    assert(cut.status === 0, cut.stderr);
+    return out;
+  };
+  return { dips, video, six, mono: FIXTURE, dipsShort: short(dips, "dips8.m4a"), sixShort: short(six, "six8.mp4") };
 }
 
 /** The leveled + muted curve the editor would compose for `src` (energy gate: no transcript here). */
@@ -143,7 +155,7 @@ async function wasmEngine(dir: string): Promise<Engine> {
   let n = 0;
   return {
     name: "wasm",
-    async render(src, request, planFor) {
+    async render(src, request, planFor, keeps = KEEPS) {
       // One fresh core per render, as the app gets after a watchdog reset.
       const core = await createCore({
         wasmBinary: readFileSync(join(coreDir, "ffmpeg-core.wasm")),
@@ -160,14 +172,14 @@ async function wasmEngine(dir: string): Promise<Engine> {
       core.FS.writeFile("/input_video", readFileSync(src));
       const { graph } = await prepareAudioGraph(
         request,
+        keeps,
         {
           probeSource: async () => exec(["-i", "/input_video"]).log,
           writeEnvelope: async (samples, rate) => {
             core.FS.writeFile("/gain_envelope.wav", encodeFloatWav(samples, rate));
             return "/gain_envelope.wav";
           },
-          measure: async (graph) => {
-            const p = buildLoudnessMeasure(KEEPS, graph);
+          measure: async (p) => {
             const r = exec(["-i", "/input_video", ...p.inputArgs, "-filter_complex", p.filter, ...p.streamArgs, ...p.codecArgs, "-"]);
             assert(r.code === 0, `wasm measure failed:\n${r.log.slice(-2000)}`);
             return r.log;
@@ -190,12 +202,12 @@ function nativeEngine(bin: string, dir: string): Engine {
   let n = 0;
   return {
     name: "native",
-    async render(src, request, planFor) {
+    async render(src, request, planFor, keeps = KEEPS) {
       const job = await prepareNativeAudio({
         bin,
         input: src,
-        keepRanges: KEEPS,
-        editedDuration: EDITED,
+        keepRanges: keeps,
+        editedDuration: keeps.reduce((sum, r) => sum + r.end - r.start, 0),
         request,
         tempPath: (ext) => join(dir, `tmp-${++n}${ext}`),
         signal: new AbortController().signal,
@@ -280,6 +292,21 @@ async function main() {
         const outDump = run(bin, ["-i", out]).stderr;
         const layout = (dump: string) => /Audio: .*?, \d+ Hz, ([^,]+)/.exec(dump)?.[1];
         assert(layout(inDump) === layout(outDump), label(`layout ${layout(inDump)} became ${layout(outDump)}`));
+      }
+      // Hard limiting: a -14 target with a +12 dB selection (stereo), and a
+      // surround source pushed 10 dB. The limiter does real work here; the
+      // inter-sample peaks it used to let through reached -0.1 dBTP, and the
+      // wasm core's alimiter made 5.1 louder than its input (+2.5 dBTP).
+      const hardKeeps = [{ start: 0, end: 3 }, { start: 3.5, end: 7.9 }];
+      const hard: Array<[string, AudioRequest]> = [
+        [src.dipsShort, { duration: 8, curve: composeGainCurve({ leveling: null, regions: [{ id: 1, start: 1, end: 6, gainDb: 12, muted: false }] })!, loudnessTarget: -14 }],
+        [src.sixShort, { duration: 8, loudnessTarget: -14 }],
+      ];
+      for (const [hardSrc, request] of hard) {
+        const out = await engine.render(hardSrc, request, (g) => buildAudioExport(hardKeeps, { format: "m4a" }, g), hardKeeps);
+        const h = loudness(bin, out);
+        assert(Math.abs(h.lufs + 14) <= 0.5, label(`${hardSrc}: ${h.lufs} LUFS through heavy limiting, target -14`));
+        assert(h.peak <= -1.0, label(`${hardSrc}: true peak ${h.peak} dBTP through heavy limiting`));
       }
       console.log(`${engine.name}: ${lufs} LUFS (from ${before}), true peak ${peak} dBTP, muted ${mutedRms.toFixed(0)} dBFS`);
     }

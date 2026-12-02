@@ -5,7 +5,8 @@
  *   [1:a] envelope WAV ─ aresample ─ pan (to the source's channel count) ─┐
  *   [0:a] source ─────────────────────────────────────────────── amultiply ─ asplit
  *     ─ per kept range: atrim, asetpts, 5 ms fades in and out ─ concat
- *     ─ volume (loudness target) ─ alimiter (peak ceiling)
+ *     ─ volume (loudness target) ─ alimiter (peak ceiling; 4× oversampled when
+ *       it has real work to do, so the peaks *between* samples stay under it)
  *
  * The gain curve multiplies the source *before* the trims, in original media
  * time, the same way caption burn-in does for video — so the curve never has
@@ -28,6 +29,8 @@ export const CUT_FADE_S = 0.005;
 export interface AudioStreamInfo {
   sampleRate: number;
   channels: number;
+  /** ffmpeg's name for the layout ("stereo", "5.1(side)"), when it has one. */
+  layout?: string;
   /**
    * The layout couldn't be read: convert the source to 48 kHz stereo rather
    * than guess at a channel count the multiply would reject.
@@ -60,23 +63,43 @@ export function parseAudioStream(log: string): AudioStreamInfo | null {
     const counted = /^(\d+) channels?\b/.exec(layout);
     const channels = counted ? Number(counted[1]) : LAYOUT_CHANNELS[layout];
     if (!channels || channels > 64 || !(sampleRate >= 1000 && sampleRate <= 768000)) return null;
-    return { sampleRate, channels };
+    return counted ? { sampleRate, channels } : { sampleRate, channels, layout };
   }
   return null;
 }
 
 /** How the export processes audio, once the engine has probed and measured. */
 export interface AudioGraph {
+  /** The source's sample rate: the limiter oversamples relative to it. */
+  sampleRate: number;
+  /** The source's channel count (limiting surround works per channel). */
+  channels: number;
+  /** Its layout name, so per-channel limiting puts it back as it was. */
+  layout?: string;
   /** The envelope WAV (ffmpeg's input #1) and the source format it's matched to. */
   envelope: { path: string; stream: AudioStreamInfo } | null;
   /** Static gain after the concat, from the loudness target. */
   gainDb: number;
   /** Peak-limit the result (whenever any gain is applied). */
   limit: boolean;
+  /**
+   * Limit at 4× the sample rate. A sample-peak limiter doing several dB of
+   * gain reduction let inter-sample peaks 1.4 dB past its ceiling (-0.1 dBTP
+   * from a -1.5 dB limit, measured); oversampled, they stay under it. Costly in
+   * the wasm core (~2 s per minute of stereo), so only when peaks come near.
+   */
+  oversample: boolean;
 }
 
 /** Plain trims and micro-fades: what an export does when no audio tool is on. */
-export const UNPROCESSED_AUDIO: AudioGraph = { envelope: null, gainDb: 0, limit: false };
+export const UNPROCESSED_AUDIO: AudioGraph = {
+  sampleRate: 48000,
+  channels: 2,
+  envelope: null,
+  gainDb: 0,
+  limit: false,
+  oversample: false,
+};
 
 /** `-i` arguments for the graph's extra inputs, after the source. */
 export function audioInputArgs(graph: AudioGraph): string[] {
@@ -127,14 +150,38 @@ export function audioSegmentParts(
  * `[to]`; null when there's nothing to do (then the concat writes `[to]`).
  */
 export function audioMasterChain(graph: AudioGraph, from: string, to: string): string | null {
-  const filters: string[] = [];
-  if (Math.abs(graph.gainDb) >= 0.005) filters.push(`volume=${graph.gainDb.toFixed(2)}dB`);
-  if (graph.limit) {
-    const limit = Math.pow(10, LIMITER_CEILING_DB / 20).toFixed(4);
-    // level=0: no auto-gain to the ceiling; latency=1: no lookahead delay.
-    filters.push(`alimiter=limit=${limit}:level=0:latency=1`);
+  const gain = Math.abs(graph.gainDb) >= 0.005 ? `volume=${graph.gainDb.toFixed(2)}dB` : null;
+  if (!graph.limit) return gain ? `${from}${gain}${to}` : null;
+  const channels = graph.envelope?.stream.channels ?? graph.channels;
+  // Surround gets a dB more margin: AAC put 5.1 up to 0.9 dB over the
+  // limiter (at any bitrate), stereo and mono under 0.3.
+  const ceiling = LIMITER_CEILING_DB - (channels > 2 ? 1 : 0);
+  const limit = Math.pow(10, ceiling / 20).toFixed(4);
+  // level=0: no auto-gain to the ceiling; latency=1: no lookahead delay.
+  const limiter = `alimiter=limit=${limit}:level=0:latency=1`;
+  // filter_size=8: a quarter of the default resampler's cost, and at 4× the
+  // images sit far above the audio band.
+  const rate = graph.sampleRate;
+  const up = graph.oversample ? [`aresample=${rate * 4}:filter_size=8`] : [];
+  const down = graph.oversample ? [`aresample=${rate}:filter_size=8`] : [];
+  const head = [gain, ...up].filter(Boolean).join(",");
+  if (channels <= 2) {
+    return `${from}${[head, limiter, ...down].filter(Boolean).join(",")}${to}`;
   }
-  return filters.length > 0 ? `${from}${filters.join(",")}${to}` : null;
+  // ffmpeg 5.1's alimiter (the wasm core) mangles 4+ channels — 5.1 came out
+  // 1.8 dB louder than its input and 2.5 dB over the ceiling — so surround
+  // sources are limited one channel at a time and joined back in order.
+  // `join` with the layout spelled out: 5.1's amerge can't negotiate a format
+  // for overlapping mono inputs feeding an encoder.
+  const id = to.replace(/\W/g, "");
+  const parts = Array.from({ length: channels }, (_, c) => `[${id}s${c}]pan=mono|c0=c${c},${limiter}[${id}d${c}]`);
+  const splits = Array.from({ length: channels }, (_, c) => `[${id}s${c}]`).join("");
+  const merged = Array.from({ length: channels }, (_, c) => `[${id}d${c}]`).join("");
+  return [
+    `${from}${head ? `${head},` : ""}asplit=${channels}${splits}`,
+    ...parts,
+    `${merged}join=inputs=${channels}:channel_layout=${graph.layout ?? `${channels}c`}${down.length ? `,${down[0]}` : ""}${to}`,
+  ].join(";");
 }
 
 /** What the renderer asks the export to do to the audio. Crosses the desktop IPC boundary. */

@@ -428,18 +428,42 @@ export function buildAudioExport(
 }
 
 /**
- * The loudness measuring pass: the edit's audio exactly as the render will
- * produce it before the static gain (`audio.gainDb` and the limiter are left
- * out), into `ebur128`, written nowhere. The engine runs it with output `-`
- * and reads the summary from the log (`parseEbur128Summary`).
+ * A loudness measuring pass, written nowhere: the engine runs it with output
+ * `-` and reads the summaries from the log (`readEbur128`).
+ *
+ * Without `trialGainsDb`: the edit's audio exactly as the render produces it
+ * before the static gain and limiter, into `ebur128@m` with its sample peak.
+ * With them: one copy per gain, each through `audio`'s limiter into
+ * `ebur128@t0`, `@t1`, … — the loudness the limiter actually leaves.
  */
-export function buildLoudnessMeasure(keepRanges: TimeRange[], audio: AudioGraph): ExportPlan {
+export function buildLoudnessMeasure(
+  keepRanges: TimeRange[],
+  audio: AudioGraph,
+  trialGainsDb: number[] = []
+): ExportPlan {
   const unscaled: AudioGraph = { ...audio, gainDb: 0, limit: false };
+  // framelog=verbose keeps the per-frame lines out of the log at the default level.
+  const head = audioOnlyGraph(keepRanges, unscaled, "[cat]");
+  if (trialGainsDb.length === 0) {
+    return {
+      inputArgs: audioInputArgs(unscaled),
+      filter: `${head};[cat]ebur128@m=framelog=verbose:peak=sample[outa0]`,
+      streamArgs: ["-map", "[outa0]"],
+      codecArgs: ["-f", "null"],
+      ext: "",
+      mime: "",
+    };
+  }
+  const n = trialGainsDb.length;
+  const parts = [`${head};[cat]asplit=${n}${trialGainsDb.map((_, i) => `[m${i}]`).join("")}`];
+  trialGainsDb.forEach((gainDb, i) => {
+    const chain = audioMasterChain({ ...audio, gainDb, limit: true }, `[m${i}]`, `[l${i}]`) ?? `[m${i}]anull[l${i}]`;
+    parts.push(`${chain};[l${i}]ebur128@t${i}=framelog=verbose[outa${i}]`);
+  });
   return {
     inputArgs: audioInputArgs(unscaled),
-    // framelog=verbose keeps the per-frame lines out of the log at the default level.
-    filter: `${audioOnlyGraph(keepRanges, unscaled, "[cat]")};[cat]ebur128=framelog=verbose[outa]`,
-    streamArgs: ["-map", "[outa]"],
+    filter: parts.join(";"),
+    streamArgs: trialGainsDb.flatMap((_, i) => ["-map", `[outa${i}]`]),
     codecArgs: ["-f", "null"],
     ext: "",
     mime: "",

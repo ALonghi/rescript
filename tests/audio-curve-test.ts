@@ -32,8 +32,9 @@ import {
   type AudioGraph,
 } from "../lib/audio/exportGraph";
 import { ENVELOPE_PAD_S, prepareAudioGraph, renderProgress } from "../lib/audio/exportJob";
+import { limitedGainDb } from "../lib/audio/loudness";
 import { encodeFloatWav } from "../lib/audio/wav";
-import { buildLoudnessMeasure, parseExportRequest } from "../lib/exportArgs";
+import { buildLoudnessMeasure, parseExportRequest, type ExportPlan } from "../lib/exportArgs";
 import { beginGestureEdit, commitEdit, endGestureEdit, redoEdit, undoEdit, type HistoryState } from "../lib/store/history";
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -163,7 +164,7 @@ async function main() {
       "  Stream #0:0[0x1](und): Video: h264 (High), yuv420p, 1920x1080, 30 fps",
       "  Stream #0:1[0x2](und): Audio: aac (LC) (mp4a / 0x6134706D), 48000 Hz, stereo, fltp, 128 kb/s (default)",
     ].join("\n");
-    assert(JSON.stringify(parseAudioStream(dump)) === JSON.stringify({ sampleRate: 48000, channels: 2 }), "stereo aac");
+    assert(JSON.stringify(parseAudioStream(dump)) === JSON.stringify({ sampleRate: 48000, channels: 2, layout: "stereo" }), "stereo aac");
     assert(parseAudioStream("  Stream #0:0: Audio: pcm_s16le, 44100 Hz, mono, s16")?.channels === 1, "mono");
     assert(parseAudioStream("  Stream #0:1: Audio: aac, 44100 Hz, 5.1(side), fltp")?.channels === 6, "5.1(side)");
     assert(parseAudioStream("  Stream #0:0: Audio: pcm_s16le, 48000 Hz, 3 channels, s16")?.channels === 3, "unspecified layout");
@@ -174,7 +175,14 @@ async function main() {
   // The filtergraph: envelope matched to the source, one copy per segment,
   // fades inside each, gain and limiter after the concat.
   {
-    const graph: AudioGraph = { envelope: { path: "/env.wav", stream: { sampleRate: 44100, channels: 2 } }, gainDb: 12.345, limit: true };
+    const graph: AudioGraph = {
+      sampleRate: 44100,
+      channels: 2,
+      envelope: { path: "/env.wav", stream: { sampleRate: 44100, channels: 2 } },
+      gainDb: 12.345,
+      limit: true,
+      oversample: false,
+    };
     const parts = audioSegmentParts([{ start: 0, end: 1 }, { start: 2, end: 3.5 }], graph);
     assert(parts[0] === "[1:a]aresample=44100,pan=2c|c0=c0|c1=c0[env]", parts[0]);
     assert(parts[1] === "[0:a][env]amultiply,asplit=2[lev0][lev1]", parts[1]);
@@ -184,12 +192,31 @@ async function main() {
     assert(single[1] === "[0:a][env]amultiply[lev]" && single[2].startsWith("[lev]atrim"), "one range needs no split");
     const convert = audioSegmentParts([{ start: 0, end: 1 }], { ...graph, envelope: { path: "x", stream: { sampleRate: 48000, channels: 2, convert: true } } });
     assert(convert[1].startsWith("[0:a]aresample=48000,aformat=channel_layouts=stereo[src];[src][env]amultiply"), convert[1]);
-    assert(audioMasterChain(graph, "[cat]", "[outa]") === "[cat]volume=12.35dB,alimiter=limit=0.8414:level=0:latency=1[outa]", "master chain");
+    assert(audioMasterChain(graph, "[cat]", "[outa]") === "[cat]volume=12.35dB,alimiter=limit=0.8222:level=0:latency=1[outa]", "master chain");
+    assert(
+      audioMasterChain({ ...graph, oversample: true }, "[cat]", "[outa]") ===
+        "[cat]volume=12.35dB,aresample=176400:filter_size=8,alimiter=limit=0.8222:level=0:latency=1,aresample=44100:filter_size=8[outa]",
+      "oversampled limiter returns to the source rate"
+    );
+    const surround = audioMasterChain(
+      { ...graph, envelope: null, channels: 6, oversample: true },
+      "[cat]",
+      "[outa]"
+    )!;
+    assert(surround.startsWith("[cat]volume=12.35dB,aresample=176400:filter_size=8,asplit=6[outas0]"), surround);
+    assert(surround.includes("[outas5]pan=mono|c0=c5,alimiter=limit=0.7328:level=0:latency=1[outad5]"), `surround limits 1 dB lower: ${surround}`);
+    assert(surround.endsWith("[outad0][outad1][outad2][outad3][outad4][outad5]join=inputs=6:channel_layout=6c,aresample=44100:filter_size=8[outa]"), surround);
+    const side = audioMasterChain({ ...graph, envelope: null, channels: 6, layout: "5.1(side)" }, "[cat]", "[outa]")!;
+    assert(side.endsWith("join=inputs=6:channel_layout=5.1(side)[outa]"), `layout put back by name: ${side}`);
     assert(audioMasterChain(UNPROCESSED_AUDIO, "[cat]", "[outa]") === null, "no master chain when unprocessed");
     assert(segmentFades(0.01) === ",afade=t=in:d=0.0025,afade=t=out:st=0.0075:d=0.0025", "short segments fade a quarter each");
     const measure = buildLoudnessMeasure([{ start: 0, end: 1 }], graph);
-    assert(measure.filter.endsWith("[cat]ebur128=framelog=verbose[outa]") && !measure.filter.includes("volume="), "measure is pre-gain");
+    assert(measure.filter.endsWith("[cat]ebur128@m=framelog=verbose:peak=sample[outa0]") && !measure.filter.includes("volume="), "measure is pre-gain");
     assert(JSON.stringify(measure.inputArgs) === JSON.stringify(["-i", "/env.wav"]), "measure reads the envelope");
+    const trials = buildLoudnessMeasure([{ start: 0, end: 1 }], { ...graph, oversample: true }, [10, 12]);
+    assert(trials.filter.includes("[cat]asplit=2[m0][m1]"), "one copy per trial gain");
+    assert(trials.filter.includes("[m1]volume=12.00dB,aresample=176400") && trials.filter.includes("ebur128@t1=framelog=verbose[outa1]"), trials.filter);
+    assert(JSON.stringify(trials.streamArgs) === JSON.stringify(["-map", "[outa0]", "-map", "[outa1]"]), "both trials mapped");
   }
 
   // Requests across the desktop boundary are validated.
@@ -214,11 +241,12 @@ async function main() {
     assert(parseExportRequest(base)?.audio === undefined, "audio is optional");
   }
 
-  // The export's steps, with fake engine I/O.
+  // The export's steps, with fake engine I/O. `summary` is what ebur128
+  // would log for the edit before gain: loudness and sample peak.
   {
     const calls: string[] = [];
-    let measured: AudioGraph | null = null;
-    const ports = (probe = "  Stream #0:0: Audio: aac, 48000 Hz, mono, fltp") => ({
+    const plans: ExportPlan[] = [];
+    const ports = ({ probe = "  Stream #0:0: Audio: aac, 48000 Hz, mono, fltp", lufs = -30, peak = -12 } = {}) => ({
       probeSource: async () => {
         calls.push("probe");
         return probe;
@@ -227,33 +255,56 @@ async function main() {
         calls.push(`write:${samples.length}@${rate}`);
         return "/env.wav";
       },
-      measure: async (graph: AudioGraph, onRatio: (r: number) => void) => {
+      measure: async (plan: ExportPlan, onRatio: (r: number) => void) => {
         calls.push("measure");
-        measured = graph;
+        plans.push(plan);
         onRatio(0.5);
-        return "Summary:\n  I:  -30.0 LUFS";
+        if (!plan.filter.includes("ebur128@t0")) {
+          return `[ebur128@m @ 0x1] Summary:\n  I:  ${lufs} LUFS\n  Sample peak:\n    Peak: ${peak} dBFS`;
+        }
+        // Through the limiter: each extra dB of gain only adds half a dB.
+        const g0 = Number(/\[m0\]volume=(-?[\d.]+)dB/.exec(plan.filter)![1]);
+        const at = (g: number) => lufs + g - 1 - (g - g0) / 2;
+        return `[ebur128@t0 @ 0x1] Summary:\n  I:  ${at(g0)} LUFS\n[ebur128@t1 @ 0x2] Summary:\n  I:  ${at(g0 + 2)} LUFS`;
       },
     });
     const progress: number[] = [];
     const opts = { measureShare: 0.2, onProgress: (r: number) => progress.push(r) };
-    const none = await prepareAudioGraph(undefined, ports(), opts);
+    const keep = [{ start: 0, end: 2 }];
+    const none = await prepareAudioGraph(undefined, keep, ports(), opts);
     assert(none.graph === UNPROCESSED_AUDIO && calls.length === 0, "no request: nothing runs");
+
+    // A curve whose peaks stay well under the ceiling: one pass, plain limiter.
     const curve = { times: [0, 1], gains: [1, 0.5] };
-    const onlyCurve = await prepareAudioGraph({ duration: 3, curve }, ports(), opts);
-    assert(calls.join() === `probe,write:${(3 + ENVELOPE_PAD_S) * 1000}@1000`, `curve: probe + write (${calls})`);
-    assert(onlyCurve.graph.envelope?.stream.channels === 1 && onlyCurve.graph.limit && onlyCurve.graph.gainDb === 0, "curve alone: limiter, no gain");
-    assert(onlyCurve.progressStart === 0, "no measuring, no progress share");
-    calls.length = 0;
-    const both = await prepareAudioGraph({ duration: 3, curve, loudnessTarget: -16 }, ports("garbage"), opts);
-    assert(calls.join() === `probe,write:${(3 + ENVELOPE_PAD_S) * 1000}@1000,measure`, `all three steps (${calls})`);
-    assert(both.graph.envelope?.stream.convert === true, "unreadable source format falls back to converting");
-    assert(measured!.gainDb === 0 && !measured!.limit && measured!.envelope !== null, "measures the leveled edit, pre-gain");
-    near(both.graph.gainDb, 14, 1e-9, "gain from the measurement");
-    assert(both.progressStart === 0.2 && progress.includes(0.1) && progress[progress.length - 1] === 0.2, `progress ${progress}`);
+    const onlyCurve = await prepareAudioGraph({ duration: 3, curve }, keep, ports(), opts);
+    assert(calls.join() === `probe,write:${(3 + ENVELOPE_PAD_S) * 1000}@1000,measure`, `curve: probe, write, measure (${calls})`);
+    const g = onlyCurve.graph;
+    assert(g.envelope?.stream.channels === 1 && g.limit && !g.oversample && g.gainDb === 0 && g.sampleRate === 48000, "curve alone: plain limiter, no gain");
+    assert(onlyCurve.progressStart === 0.2 && progress.includes(0.1), `progress ${progress}`);
     near(renderProgress(0.2, 0.5), 0.6, 1e-12, "render fills the rest of the bar");
+
+    // A target with headroom to spare: the first measurement is exact.
     calls.length = 0;
-    const targetOnly = await prepareAudioGraph({ duration: 3, loudnessTarget: -16 }, ports(), opts);
-    assert(calls.join() === "measure" && targetOnly.graph.envelope === null, "target alone: no envelope, just measure");
+    const easy = await prepareAudioGraph({ duration: 3, loudnessTarget: -16 }, keep, ports({ lufs: -30, peak: -25 }), opts);
+    assert(calls.join() === "probe,measure" && easy.graph.envelope === null, `target alone: no envelope (${calls})`);
+    assert(!easy.graph.oversample && easy.graph.gainDb === 14, "peaks stay clear: gain straight from the measurement");
+
+    // Peaks that will hit the limiter: oversample, and a second pass with two
+    // trial gains finds the gain that lands on the target through it.
+    calls.length = 0;
+    plans.length = 0;
+    progress.length = 0;
+    const hard = await prepareAudioGraph({ duration: 3, curve, loudnessTarget: -16 }, keep, ports({ probe: "garbage", peak: -14 }), opts);
+    assert(calls.join() === `probe,write:${(3 + ENVELOPE_PAD_S) * 1000}@1000,measure,measure`, `two passes (${calls})`);
+    assert(hard.graph.envelope?.stream.convert === true && hard.graph.sampleRate === 48000, "unreadable source format falls back to converting");
+    assert(hard.graph.oversample && hard.graph.limit, "limiter oversampled");
+    assert(plans[0].filter.includes("ebur128@m") && !plans[0].filter.includes("volume="), "pass 1 is pre-gain");
+    assert(plans[1].filter.includes("[m0]volume=14.00dB") && plans[1].filter.includes("[m1]volume=16.00dB"), "pass 2 tries 14 and 16 dB");
+    // Fake: 14 dB → -17 LUFS, slope 0.5 → +2 dB more lands on -16.
+    near(hard.graph.gainDb, 16, 1e-9, "interpolated gain");
+    assert(progress.join() === "0.025,0.125,0.2", `two-pass progress never steps back (${progress})`);
+    near(limitedGainDb(-16, { gainDb: 10, lufs: -18 }, { gainDb: 12, lufs: -18 }), 18, 1e-9, "a flat slope is bounded (0.2) and the step capped at +8 dB");
+    near(limitedGainDb(-16, { gainDb: 10, lufs: null }, { gainDb: 12, lufs: null }), 10, 1e-9, "no reading keeps the first gain");
   }
 
   // The WAV the envelope travels in.

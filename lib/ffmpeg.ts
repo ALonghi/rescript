@@ -7,7 +7,6 @@ import type { TimeRange } from "./types";
 import {
   AUDIO_STREAM_RE,
   buildAudioExport,
-  buildLoudnessMeasure,
   buildVideoExport,
   extractAudioArgs,
   parseVideoFrameRate,
@@ -22,7 +21,7 @@ import { setVideoFrameRate } from "./media";
 import { buildCaptionAss, captionFontFiles, type CaptionBurnIn } from "./captionAss";
 import { FALLBACK_FONTS, type FallbackKey } from "./captionFonts";
 import { CAPTION_FONT_URL_BASE } from "./captionStyle";
-import { UNPROCESSED_AUDIO, type AudioGraph, type AudioRequest } from "./audio/exportGraph";
+import { UNPROCESSED_AUDIO, type AudioRequest } from "./audio/exportGraph";
 import { prepareAudioGraph, renderProgress, type PreparedAudio } from "./audio/exportJob";
 import { encodeFloatWav } from "./audio/wav";
 
@@ -621,6 +620,7 @@ async function prepareWasmAudio(
 ): Promise<PreparedAudio> {
   return prepareAudioGraph(
     request,
+    keepRanges,
     {
       // No output: ffmpeg prints the input dump and exits non-zero, which is fine.
       probeSource: async () => (await execCollecting(ffmpeg, ["-i", input])).log,
@@ -628,8 +628,7 @@ async function prepareWasmAudio(
         await ffmpeg.writeFile(ENVELOPE_PATH, encodeFloatWav(samples, rate));
         return ENVELOPE_PATH;
       },
-      measure: async (graph: AudioGraph, onRatio) => {
-        const plan = buildLoudnessMeasure(keepRanges, graph);
+      measure: async (plan, onRatio) => {
         const { code, log } = await execCollecting(
           ffmpeg,
           ["-i", input, ...plan.inputArgs, "-filter_complex", plan.filter, ...plan.streamArgs, ...plan.codecArgs, "-"],

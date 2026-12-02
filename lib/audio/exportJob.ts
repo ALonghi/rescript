@@ -1,17 +1,24 @@
 /**
  * The steps an export runs before rendering audio, the same on both engines:
  * read the source's audio format, write the gain envelope, measure the
- * processed edit's loudness, and turn that into a static gain. Each engine
+ * processed edit, and decide the static gain and how to limit. Each engine
  * supplies the I/O as {@link AudioJobPorts} — ffmpeg.wasm's in-memory FS in
  * the browser (lib/ffmpeg.ts), files and the native binary in the desktop
  * main process (electron/audioJob.ts).
  *
- * Measure, then gain, then limit: on the prototype clip that landed 0.3 LU
- * from the target where one-pass `loudnorm` missed by ~3 LU, and an `ebur128`
- * pass runs about 4× faster than a `loudnorm` one.
+ * Measure, then gain, then limit. Pass 1 reads the edit's loudness and sample
+ * peak (an `ebur128` pass is cheap: ~70× real time in wasm). If the gained
+ * peaks stay clear of the ceiling, that's all: the gain is exact and a plain
+ * limiter is just a safety net. If they don't, the limiter will do real work,
+ * which (a) lets inter-sample peaks past a sample-peak limiter, so it runs 4×
+ * oversampled, and (b) eats part of the gain, so pass 2 renders two trial
+ * gains through that limiter and interpolates to the one that lands on the
+ * target. Measured on quiet speech taken to -16 and -14 LUFS: within ~0.2 LU,
+ * true peak ≤ -1.2 dBTP after AAC.
  *
  * Dependency-free (compiled into the Electron main process).
  */
+import { buildLoudnessMeasure, type ExportPlan } from "../exportArgs";
 import { renderGainSamples, ENVELOPE_RATE } from "./envelope";
 import {
   FALLBACK_AUDIO_STREAM,
@@ -20,10 +27,25 @@ import {
   type AudioGraph,
   type AudioRequest,
 } from "./exportGraph";
-import { loudnessGainDb, parseEbur128Summary } from "./loudness";
+import {
+  LIMITER_CEILING_DB,
+  limitedGainDb,
+  loudnessGainDb,
+  readEbur128,
+  TRIAL_STEP_DB,
+} from "./loudness";
 
 /** Envelope written past the media's end, in case the audio runs a little longer. */
 export const ENVELOPE_PAD_S = 5;
+
+/**
+ * Gained sample peaks within this of the limiter's ceiling count as "the
+ * limiter will work": inter-sample peaks run up to ~1 dB above sample peaks.
+ */
+const PEAK_HEADROOM_DB = 1;
+
+/** Share of the measuring progress the first pass gets when a second one follows. */
+const FIRST_PASS_SHARE = 0.25;
 
 export interface AudioJobPorts {
   /** The log of `ffmpeg -i <source>` (its stream dump). */
@@ -31,46 +53,83 @@ export interface AudioJobPorts {
   /** Make the envelope readable by ffmpeg as a mono float WAV; resolve its path. */
   writeEnvelope(samples: Float32Array, sampleRate: number): Promise<string>;
   /**
-   * Run the measuring graph `buildLoudnessMeasure(graph)` to the end and
-   * resolve its log. `onProgress` takes 0–1 of the measuring pass.
+   * Run a measuring plan (`buildLoudnessMeasure`) with the source as input 0
+   * and output `-`, to the end; resolve its log. `onProgress` takes 0–1 of
+   * the pass. Throw when ffmpeg fails.
    */
-  measure(graph: AudioGraph, onProgress: (ratio: number) => void): Promise<string>;
+  measure(plan: ExportPlan, onProgress: (ratio: number) => void): Promise<string>;
 }
 
 export interface PreparedAudio {
   graph: AudioGraph;
-  /** Share of the progress bar the measuring pass used; rendering fills the rest. */
+  /** Share of the progress bar the measuring used; rendering fills the rest. */
   progressStart: number;
 }
 
 /**
  * Work out the export's {@link AudioGraph}. `measureShare` is how much of the
- * progress bar a measuring pass gets (it's cheap next to a video encode, less
- * so next to an audio one). Throws when the measuring pass fails.
+ * progress bar measuring gets (cheap next to a video encode, less so next to
+ * an audio one). Throws when a measuring pass fails.
  */
 export async function prepareAudioGraph(
   request: AudioRequest | undefined,
+  keepRanges: ReadonlyArray<{ start: number; end: number }>,
   ports: AudioJobPorts,
   { measureShare, onProgress }: { measureShare: number; onProgress: (ratio: number) => void }
 ): Promise<PreparedAudio> {
   if (!request || (!request.curve && request.loudnessTarget === undefined)) {
     return { graph: UNPROCESSED_AUDIO, progressStart: 0 };
   }
+  const ranges = [...keepRanges];
+  const stream = parseAudioStream(await ports.probeSource()) ?? FALLBACK_AUDIO_STREAM;
   let envelope: AudioGraph["envelope"] = null;
   if (request.curve) {
-    const stream = parseAudioStream(await ports.probeSource()) ?? FALLBACK_AUDIO_STREAM;
     const length = Math.ceil((request.duration + ENVELOPE_PAD_S) * ENVELOPE_RATE);
     const samples = renderGainSamples(request.curve, ENVELOPE_RATE, length);
     envelope = { path: await ports.writeEnvelope(samples, ENVELOPE_RATE), stream };
   }
-  if (request.loudnessTarget === undefined) {
-    return { graph: { envelope, gainDb: 0, limit: true }, progressStart: 0 };
+  const base: AudioGraph = {
+    sampleRate: stream.convert ? 48000 : stream.sampleRate,
+    channels: stream.convert ? 2 : stream.channels,
+    ...(stream.layout && !stream.convert ? { layout: stream.layout } : {}),
+    envelope,
+    gainDb: 0,
+    limit: true,
+    oversample: false,
+  };
+
+  // Pass 1: loudness and sample peak of the processed edit, before gain.
+  // With a target a second pass may follow, so this one takes less of the bar.
+  const target = request.loudnessTarget;
+  const firstShare = target === undefined ? measureShare : measureShare * FIRST_PASS_SHARE;
+  const first = readEbur128(
+    await ports.measure(buildLoudnessMeasure(ranges, base), (r) => onProgress(r * firstShare)),
+    "m"
+  );
+  let gainDb = target === undefined ? 0 : loudnessGainDb(first.lufs, target);
+  const peaksNear =
+    first.peakDb === null || first.peakDb + gainDb > LIMITER_CEILING_DB - PEAK_HEADROOM_DB;
+  if (!peaksNear) {
+    onProgress(measureShare);
+    return { graph: { ...base, gainDb }, progressStart: measureShare };
   }
-  const measuring: AudioGraph = { envelope, gainDb: 0, limit: false };
-  const log = await ports.measure(measuring, (ratio) => onProgress(ratio * measureShare));
-  const gainDb = loudnessGainDb(parseEbur128Summary(log), request.loudnessTarget);
+
+  // The limiter will work: oversample it, and (for a target) find the gain
+  // that lands there through it.
+  const graph: AudioGraph = { ...base, oversample: true };
+  if (target !== undefined && first.lufs !== null) {
+    const trials = [gainDb, gainDb + TRIAL_STEP_DB];
+    const log = await ports.measure(buildLoudnessMeasure(ranges, graph, trials), (r) =>
+      onProgress(firstShare + r * (measureShare - firstShare))
+    );
+    gainDb = limitedGainDb(
+      target,
+      { gainDb: trials[0], lufs: readEbur128(log, "t0").lufs },
+      { gainDb: trials[1], lufs: readEbur128(log, "t1").lufs }
+    );
+  }
   onProgress(measureShare);
-  return { graph: { envelope, gainDb, limit: true }, progressStart: measureShare };
+  return { graph: { ...graph, gainDb }, progressStart: measureShare };
 }
 
 /** Map a render's own 0–1 progress onto what's left of the bar after measuring. */

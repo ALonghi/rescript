@@ -6,7 +6,7 @@
  * curve and target (`parseAudioRequest`), never a path or an argument.
  */
 import { open, unlink, writeFile } from "node:fs/promises";
-import { buildLoudnessMeasure, progressRatio, type TimeRange } from "../lib/exportArgs";
+import { progressRatio, type TimeRange } from "../lib/exportArgs";
 import type { AudioRequest } from "../lib/audio/exportGraph";
 import { prepareAudioGraph, type PreparedAudio } from "../lib/audio/exportJob";
 import { floatWavHeader } from "../lib/audio/wav";
@@ -61,6 +61,7 @@ export async function prepareNativeAudio(options: NativeAudioOptions): Promise<N
   try {
     const prepared = await prepareAudioGraph(
       request,
+      keepRanges,
       {
         probeSource: async () => {
           const lines: string[] = [];
@@ -80,8 +81,7 @@ export async function prepareNativeAudio(options: NativeAudioOptions): Promise<N
           }
           return path;
         },
-        measure: async (graph, onRatio) => {
-          const plan = buildLoudnessMeasure(keepRanges, graph);
+        measure: async (plan, onRatio) => {
           const graphPath = tempPath(".txt");
           written.push(graphPath);
           await writeFile(graphPath, plan.filter, "utf8");
