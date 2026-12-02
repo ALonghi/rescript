@@ -4,8 +4,8 @@ import { useEffect, type RefObject } from "react";
 import { useEditorStore } from "@/lib/store";
 import { selectCleanupRequest, selectFillCurves, selectRenderedCleanup } from "@/lib/audio/cleanupDerived";
 import type { CleanupRequest } from "@/lib/audio/cleanupGraph";
-import { attachPreviewGraph, previewGraphFor, resumePreviewAudio } from "@/lib/audio/previewGain";
-import { setPreviewCleanupTrack, setPreviewRoomTone } from "@/lib/audio/previewCleanup";
+import { resumePreviewAudio } from "@/lib/audio/previewGain";
+import { prepareCleanupPreview, setPreviewCleanupTrack, setPreviewRoomTone } from "@/lib/audio/previewCleanup";
 import { renderCleanedTrack, renderRoomToneCycle } from "@/lib/audio/previewRender";
 import { reportError } from "@/lib/sentry";
 
@@ -52,11 +52,11 @@ export function useCleanupPreview(mediaRef: RefObject<HTMLMediaElement | null>, 
       if (track) URL.revokeObjectURL(track.url);
       track = next;
       setPreviewCleanupTrack(next?.url ?? null);
-      // Turned on mid-playback: the render needs the graph now, not at the next play.
+      // Load the render into the graph now, so it's ready when (or while) the media plays.
       const el = mediaRef.current;
-      if (next && el && !el.paused && !previewGraphFor(el)) {
-        attachPreviewGraph(el);
-        resumePreviewAudio();
+      if (next && el) {
+        prepareCleanupPreview(el);
+        if (!el.paused) resumePreviewAudio();
       }
     };
 

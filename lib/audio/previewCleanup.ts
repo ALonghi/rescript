@@ -19,7 +19,7 @@
  * The renders are set from useCleanupPreview; the media element's tick
  * (hooks/usePreviewAudio.ts) calls {@link tickCleanupPreview} every frame.
  */
-import { schedulePreviewGain, type PreviewFrame, type PreviewGraph } from "./previewGain";
+import { attachPreviewGraph, schedulePreviewGain, type PreviewFrame, type PreviewGraph } from "./previewGain";
 import type { GainCurve } from "./envelope";
 import { BLEEP_HZ, type FillCurves } from "./muteFill";
 
@@ -115,7 +115,8 @@ function wire(p: Playback, graph: PreviewGraph, live: boolean): void {
   p.live = live;
 }
 
-function syncTrack(el: HTMLMediaElement, p: Playback, graph: PreviewGraph, frame: PreviewFrame): void {
+/** Point the hidden element at the current render (or clear it), so it loads before it's needed. */
+function loadTrack(p: Playback, graph: PreviewGraph): void {
   if (p.url !== trackUrl) {
     p.url = trackUrl;
     if (trackUrl) {
@@ -129,6 +130,22 @@ function syncTrack(el: HTMLMediaElement, p: Playback, graph: PreviewGraph, frame
       p.shadow.load();
     }
   }
+}
+
+/**
+ * Build `el`'s graph and start loading the current render now, rather than
+ * on the next play: otherwise the first second of that play is the
+ * unprocessed recording while the render loads. Safe before any user
+ * gesture — the context then starts suspended, and the media's `play`
+ * resumes it.
+ */
+export function prepareCleanupPreview(el: HTMLMediaElement): void {
+  const graph = attachPreviewGraph(el);
+  if (graph) loadTrack(playbackFor(el, graph), graph);
+}
+
+function syncTrack(el: HTMLMediaElement, p: Playback, graph: PreviewGraph, frame: PreviewFrame): void {
+  loadTrack(p, graph);
   if (!p.url) return;
   const ready = p.shadow.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA;
   if (!ready) return;
