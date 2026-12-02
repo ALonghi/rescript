@@ -1,8 +1,9 @@
 "use client";
 
 import { useId, useMemo, useState } from "react";
-import { Undo2, VolumeX, WandSparkles, Zap, type LucideIcon } from "lucide-react";
-import { useEditorStore } from "@/lib/store";
+import { Repeat2, Undo2, VolumeX, WandSparkles, Zap, type LucideIcon } from "lucide-react";
+import { selectRetakeSuggestions, useEditorStore } from "@/lib/store";
+import { findRemovedRetakeWordIds } from "@/lib/retakes";
 import { findDeletedFillerWordIds, findFillerWordIds } from "@/lib/fillers";
 import {
   findSilenceCuts,
@@ -23,6 +24,13 @@ type ToolContext = {
   deletedFillerIds: number[];
   silenceRanges: ReturnType<typeof findSilenceRanges>;
   silenceCuts: ReturnType<typeof findSilenceCuts>;
+  /** Retake suggestions still to review (not dismissed). */
+  retakeCount: number;
+  /** Retake suggestions skipped in the review, which it can bring back. */
+  dismissedRetakeCount: number;
+  removedRetakeIds: number[];
+  openRetakeReview: () => void;
+  restoreRetakes: () => void;
   deleteWords: (ids: number[]) => void;
   restoreWords: (ids: number[]) => void;
   cutRanges: (ranges: { start: number; end: number }[]) => void;
@@ -36,6 +44,8 @@ type ToolDef = {
   Icon: LucideIcon;
   /** How much the tool would touch. Zero hides it from the menu entirely. */
   count: (ctx: ToolContext) => number;
+  /** Keeps the tool in the menu at zero (shown without a count). */
+  availableAtZero?: (ctx: ToolContext) => boolean;
   run: (ctx: ToolContext) => void;
 };
 
@@ -73,6 +83,25 @@ const TOOLS: ToolDef[] = [
     count: (ctx) => ctx.silenceCuts.length,
     run: (ctx) => ctx.restoreRanges(ctx.silenceCuts),
   },
+  {
+    // Opens a review instead of cutting outright: retakes are judgment calls.
+    key: "review-retakes",
+    labelKey: "tools.reviewRetakes",
+    titleKey: "tools.reviewRetakesTitle",
+    Icon: Repeat2,
+    count: (ctx) => ctx.retakeCount,
+    // With only skipped ones left, the review is still the way back to them.
+    availableAtZero: (ctx) => ctx.dismissedRetakeCount > 0,
+    run: (ctx) => ctx.openRetakeReview(),
+  },
+  {
+    key: "restore-retakes",
+    labelKey: "tools.restoreRetakes",
+    titleKey: "tools.restoreRetakesTitle",
+    Icon: Undo2,
+    count: (ctx) => ctx.removedRetakeIds.length,
+    run: (ctx) => ctx.restoreRetakes(),
+  },
 ];
 
 /**
@@ -89,6 +118,10 @@ export default function TranscriptToolsMenu() {
   const restoreWords = useEditorStore((s) => s.restoreWords);
   const cutRanges = useEditorStore((s) => s.cutRanges);
   const restoreRanges = useEditorStore((s) => s.restoreRanges);
+  const retakeSuggestions = useEditorStore(selectRetakeSuggestions);
+  const dismissedRetakeCount = useEditorStore((s) => s.dismissedRetakeIds.length);
+  const openRetakeReview = useEditorStore((s) => s.openRetakeReview);
+  const restoreRetakes = useEditorStore((s) => s.restoreRetakes);
 
   const [open, setOpen] = useState(false);
   const panelId = useId();
@@ -99,6 +132,11 @@ export default function TranscriptToolsMenu() {
       deletedFillerIds: findDeletedFillerWordIds(words),
       silenceRanges: findSilenceRanges(words, duration, manualCuts),
       silenceCuts: findSilenceCuts(words, manualCuts),
+      retakeCount: retakeSuggestions.length,
+      dismissedRetakeCount,
+      removedRetakeIds: findRemovedRetakeWordIds(words),
+      openRetakeReview: () => openRetakeReview(),
+      restoreRetakes,
       deleteWords,
       restoreWords,
       cutRanges,
@@ -108,6 +146,10 @@ export default function TranscriptToolsMenu() {
       words,
       duration,
       manualCuts,
+      retakeSuggestions,
+      dismissedRetakeCount,
+      openRetakeReview,
+      restoreRetakes,
       deleteWords,
       restoreWords,
       cutRanges,
@@ -118,7 +160,7 @@ export default function TranscriptToolsMenu() {
   const available = useMemo(
     () =>
       TOOLS.map((tool) => ({ tool, count: tool.count(ctx) })).filter(
-        (t) => t.count > 0
+        (t) => t.count > 0 || t.tool.availableAtZero?.(ctx)
       ),
     [ctx]
   );
@@ -134,6 +176,8 @@ export default function TranscriptToolsMenu() {
             aria-haspopup="menu"
             aria-expanded={open}
             aria-controls={panelId}
+            // The retake review hands focus back here when it closes.
+            data-transcript-tools-trigger
             title={t("tools.bulk")}
             onClick={() => setOpen((v) => !v)}
             className="flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-xs text-zinc-500 transition hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
@@ -170,9 +214,11 @@ export default function TranscriptToolsMenu() {
                 <tool.Icon size={14} />
               </span>
               <span className="flex-1">{t(tool.labelKey)}</span>
-              <span className="shrink-0 text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
-                {count}
-              </span>
+              {count > 0 && (
+                <span className="shrink-0 text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
+                  {count}
+                </span>
+              )}
             </button>
           ))}
         </PopoverContent>

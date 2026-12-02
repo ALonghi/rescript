@@ -46,17 +46,26 @@ import { findActiveWordId, groupWordsBySpeaker } from "@/lib/transcript";
 import { isInModalDialog, isTypingTarget } from "@/lib/keyboard";
 import { useI18n } from "./I18nProvider";
 import { localizeRuntimeMessage } from "@/lib/i18n";
+import RetakeReviewPanel from "./retakes/RetakeReviewPanel";
+import { RETAKE_KEEP_UNDERLINE, retakeWordClass, underlinesOwnText } from "./retakes/retakeStyles";
+import { useRetakeTranscriptMarks } from "@/hooks/useRetakeTranscriptMarks";
 
 const WordSpan = memo(function WordSpan({
   word,
   cutOut,
   active,
+  retake,
+  underlineText,
   onClick,
 }: {
   word: Word;
   /** True when the word is removed from the edited media (deleted or covered by a cut). */
   cutOut: boolean;
   active: boolean;
+  /** Retake review highlight (see retakeWordClass), while the review is open. */
+  retake?: string;
+  /** Last word of a kept take: its text carries the underline, not its space. */
+  underlineText?: boolean;
   onClick: (word: Word, el: HTMLElement) => void;
 }) {
   const { t } = useI18n();
@@ -72,14 +81,16 @@ const WordSpan = memo(function WordSpan({
       onClick={(e) => onClick(word, e.currentTarget)}
       className={`py-0.5 cursor-pointer transition-colors duration-75 ${cutOut
         ? "word-deleted bg-red-50 text-red-600 line-through decoration-red-300 dark:bg-red-950/40 dark:text-red-400 dark:decoration-red-800"
-        : active
-          ? "bg-neutral-200/80 text-zinc-900 dark:bg-neutral-700/80 dark:text-zinc-50"
-          : placeholder
-            ? "font-medium text-amber-700/90 hover:bg-amber-50 dark:text-amber-400/90 dark:hover:bg-amber-950/40"
-            : "text-zinc-800 hover:bg-neutral-50 dark:text-zinc-200 dark:hover:bg-neutral-800/60"
+        : retake
+          ? retake
+          : active
+            ? "bg-neutral-200/80 text-zinc-900 dark:bg-neutral-700/80 dark:text-zinc-50"
+            : placeholder
+              ? "font-medium text-amber-700/90 hover:bg-amber-50 dark:text-amber-400/90 dark:hover:bg-amber-950/40"
+              : "text-zinc-800 hover:bg-neutral-50 dark:text-zinc-200 dark:hover:bg-neutral-800/60"
         }`}
     >
-      {word.text}{" "}
+      {underlineText && !cutOut ? <span className={RETAKE_KEEP_UNDERLINE}>{word.text}</span> : word.text}{" "}
     </span>
   );
 });
@@ -192,13 +203,22 @@ export default function TranscriptPanel() {
     activeWordId,
   });
 
-  // Clicking a word seeks — resume following so playback stays in view.
+  const {
+    marks: retakeMarks,
+    claimWordClick,
+    panelRef: retakePanelRef,
+    inset: retakeInset,
+  } = useRetakeTranscriptMarks(scrollRef);
+
+  // Clicking a word seeks — resume following so playback stays in view. In
+  // the retake review, a click on another suggestion focuses it instead.
   const onWordClick = useCallback(
     (word: Word, el: HTMLElement) => {
       resumeFollowPlayhead();
-      handleWordClick(word, el);
+      if (claimWordClick(word)) clearSelection();
+      else handleWordClick(word, el);
     },
-    [handleWordClick, resumeFollowPlayhead]
+    [handleWordClick, resumeFollowPlayhead, claimWordClick, clearSelection]
   );
 
   const toolbarOpen = !!(selection && !correcting && !assigningSpeaker);
@@ -412,6 +432,8 @@ export default function TranscriptPanel() {
         </div>
       </div>
 
+      {status === "ready" && <RetakeReviewPanel panelRef={retakePanelRef} />}
+
       {status === "ready" && words.length > 0 && (
         <TranscriptTextLayer cutOutIds={cutOutIds} onCorrect={openCorrectFromText} />
       )}
@@ -420,7 +442,12 @@ export default function TranscriptPanel() {
         ref={scrollRef}
         className="scrollbar-none relative min-h-0 flex-1 overflow-y-auto pt-10 scroll-pt-10"
       >
-        <div ref={containerRef} className="relative mx-auto max-w-2xl px-4 py-6 sm:px-8 sm:py-8">
+        <div
+          ref={containerRef}
+          className="relative mx-auto max-w-2xl px-4 py-6 sm:px-8 sm:py-8"
+          // Room to scroll the last lines clear of the retake review panel.
+          style={retakeInset ? { paddingBottom: retakeInset + 32 } : undefined}
+        >
           {busy && (
             <div className="flex flex-col items-start gap-4">
               <div className="w-full bg-zinc-50 p-2 dark:bg-zinc-800/60">
@@ -483,6 +510,7 @@ export default function TranscriptPanel() {
                     <p className="select-text text-[15px] leading-8">
                       {visible.map((w) => {
                         const split = splitBeforeWordId.get(w.id);
+                        const mark = retakeMarks?.get(w.id);
                         return (
                           <React.Fragment key={w.id}>
                             {split && (
@@ -492,6 +520,8 @@ export default function TranscriptPanel() {
                               word={w}
                               cutOut={cutOutIds.has(w.id)}
                               active={w.id === activeWordId}
+                              retake={mark && retakeWordClass(mark, w.id === activeWordId)}
+                              underlineText={underlinesOwnText(mark)}
                               onClick={onWordClick}
                             />
                           </React.Fragment>
@@ -602,6 +632,7 @@ export default function TranscriptPanel() {
           type="button"
           onClick={resumeFollowPlayhead}
           title={t("transcript.scrollWithPlayhead")}
+          style={retakeInset ? { bottom: retakeInset + 12 } : undefined}
           className="absolute bottom-5 left-1/2 z-20 flex -translate-x-1/2 cursor-pointer items-center gap-1.5 rounded-full border border-zinc-200 bg-white/95 px-3 py-1.5 text-xs font-medium text-zinc-700 backdrop-blur-sm transition hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800/95 dark:text-zinc-200 dark:hover:bg-zinc-700"
         >
           {followDirection === "up" && <ArrowUp size={13} />}

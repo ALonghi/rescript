@@ -55,6 +55,13 @@ import {
 import { en } from "@/lib/i18n/messages/en";
 import { detectMediaKind, type MediaKind } from "./media";
 import { buildWaveformPeaks, type WaveformPeaks } from "./waveform";
+import { createRetakesSlice, CLEARED_RETAKE_REVIEW, type RetakesSlice } from "./store/retakesSlice";
+import { pushHistory, snapshotOf, snapshotsEqual } from "./store/history";
+export {
+  RETAKE_PREVIEW_PAD_S,
+  selectRetakeSuggestions,
+  type RetakePreview,
+} from "./store/retakesSlice";
 import {
   deleteProject,
   fileFromProject,
@@ -102,9 +109,12 @@ export type HomeNotice = {
   name: string;
 };
 
-// Burned-in captions live in their own slice (lib/store/captionsSlice.ts).
+// Burned-in captions and the retake review live in their own slices
+// (lib/store/captionsSlice.ts, lib/store/retakesSlice.ts).
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export interface EditorState extends CaptionsSlice {}
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface EditorState extends RetakesSlice {}
 export interface EditorState {
   // Media
   videoFile: File | null;
@@ -303,6 +313,7 @@ export interface EditorState {
   setExportResult: (result: ExportResult | null) => void;
   setExportOpen: (open: boolean) => void;
   setHomeNotice: (notice: HomeNotice | null) => void;
+
   reset: () => void;
 }
 
@@ -327,46 +338,6 @@ function bumpAutosave() {
   // Not loaded yet (it registers as it does). A dynamic import avoids a
   // circular dependency with lib/autosave.ts.
   void import("./autosave").then((m) => m.scheduleProjectAutosave());
-}
-
-/**
- * How many undo steps to keep.
- *
- * Snapshots share structure with the live state, but every edit replaces the
- * words array wholesale, so each entry pins a distinct copy — on an hour-long
- * transcript that is a few megabytes per step. Unbounded, a long editing
- * session grows without limit and never gives any of it back. A hundred steps
- * is far more than anyone walks back through interactively.
- */
-const MAX_UNDO_STEPS = 100;
-
-/** Append to the undo stack, dropping the oldest entries past the cap. */
-function pushHistory(past: EditSnapshot[], entry: EditSnapshot): EditSnapshot[] {
-  const next = [...past, entry];
-  return next.length > MAX_UNDO_STEPS ? next.slice(next.length - MAX_UNDO_STEPS) : next;
-}
-
-function snapshotOf(s: {
-  words: Word[];
-  speakers: SpeakerInfo[];
-  manualCuts: ManualCut[];
-  sceneBoundaries: SceneBoundary[];
-}): EditSnapshot {
-  return {
-    words: s.words,
-    speakers: s.speakers,
-    manualCuts: s.manualCuts,
-    sceneBoundaries: s.sceneBoundaries,
-  };
-}
-
-function snapshotsEqual(a: EditSnapshot, b: EditSnapshot): boolean {
-  return (
-    a.words === b.words &&
-    a.speakers === b.speakers &&
-    a.manualCuts === b.manualCuts &&
-    a.sceneBoundaries === b.sceneBoundaries
-  );
 }
 
 function maxId(items: Array<{ id: number }>, fallback = 1): number {
@@ -449,6 +420,8 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
   playbackRate: DEFAULT_PLAYBACK_RATE,
   playbackRateNudge: { seq: 0, direction: 1, blocked: false },
 
+  ...createRetakesSlice(set, get, api),
+
   exportResult: null,
   exportOpen: false,
   ...createCaptionsSlice(bumpAutosave)(set, get, api),
@@ -503,6 +476,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       hasAudio: false,
       duration: 0,
       ...CAPTIONS_INITIAL,
+      ...CLEARED_RETAKE_REVIEW,
     });
   },
 
@@ -563,6 +537,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       exportOpen: false,
       waveform: null,
       hasAudio: false,
+      ...CLEARED_RETAKE_REVIEW,
     });
   },
 
@@ -615,6 +590,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       selectedClipIndex: null,
       selectedCutIndex: null,
       selectedWordIds: [],
+      ...CLEARED_RETAKE_REVIEW,
     });
     if (get().status === "ready") bumpAutosave();
   },
@@ -646,6 +622,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       progress: { message: "", value: null },
       skipTranscription: true,
       source: "import",
+      ...CLEARED_RETAKE_REVIEW,
     });
     bumpAutosave();
   },
@@ -1052,7 +1029,8 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
   seekTo: (time) => {
     const media = get().videoEl;
     if (media) media.currentTime = time;
-    set({ currentTime: time });
+    // Jumping elsewhere ends an audition; it would otherwise stop mid-sentence.
+    set({ currentTime: time, retakePreview: null });
   },
   setPlaying: (playing) => set({ playing }),
   setVideoEl: (videoEl) => {
@@ -1084,6 +1062,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
     const s = get();
     const media = s.videoEl;
     if (!media) return;
+    if (s.retakePreview) set({ retakePreview: null });
     if (media.paused) {
       const cuts = getCutRanges(s.words, s.duration, s.manualCuts);
       const cut = cutRangeAt(media.currentTime, cuts);
@@ -1144,6 +1123,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       exportResult: null,
       exportOpen: false,
       ...CAPTIONS_INITIAL,
+      ...CLEARED_RETAKE_REVIEW,
     });
   },
 }));
