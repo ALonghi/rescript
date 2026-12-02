@@ -1,5 +1,5 @@
 {
-  "$comment": "High/critical advisories scripts/audit-deps.mjs lets through. Only for ones a dependency's range blocks us from fixing AND that don't apply to how we use the package. Say why, and remove the entry once a fix lands (the audit notes stale entries). Reviewed 2026-12-01.",
+  "$comment": "High/critical advisories scripts/audit-deps.mjs lets through. Only for ones a dependency's range blocks us from fixing AND that don't apply to how we use the package. Say why, and remove the entry once a fix lands (the audit notes stale entries). Reviewed 2026-12-02.",
   "advisories": [
     {
       "id": "GHSA-xcpc-8h2w-3j85",
@@ -40,6 +40,86 @@
       "id": "GHSA-wq5f-xc86-pv6w",
       "package": "sharp",
       "reason": "As GHSA-f88m-g3jw-g9cj: transformers' unused Node image path."
+    },
+    {
+      "id": "GHSA-25mm-r35j-6hgm",
+      "package": "tar",
+      "reason": "tar@7 only via electron-builder (app-builder-lib and node-gyp both pin ^7; tar 8 came out 2026-11-28 and no electron-builder release takes it yet, so 7.5.24, the newest 7.x, is installed). Build-time only, never shipped in the app: app-builder-lib uses tar.create on our own build output and tar.extract on electron-builder's toolset downloads, which it checks against a known SHA-256/SHA-512 before extracting; node-gyp only runs to rebuild native modules, which the build turns off (--config.npmRebuild=false). None of these extract an archive an attacker controls. Remove once electron-builder moves to tar 8."
+    },
+    {
+      "id": "GHSA-wpwg-r92p-fjjh",
+      "package": "tar",
+      "reason": "As GHSA-25mm-r35j-6hgm: build-time tar under electron-builder, extracting only checksum-verified archives."
+    },
+    {
+      "id": "GHSA-rgjp-p5j7-w36x",
+      "package": "tar",
+      "reason": "As GHSA-25mm-r35j-6hgm: build-time tar under electron-builder, extracting only checksum-verified archives."
+    },
+    {
+      "id": "GHSA-qv2w-fc3h-pm27",
+      "package": "tar",
+      "reason": "As GHSA-25mm-r35j-6hgm: build-time tar under electron-builder, extracting only checksum-verified archives."
+    },
+    {
+      "id": "GHSA-mpg7-vg3p-wc3m",
+      "package": "tar",
+      "reason": "As GHSA-25mm-r35j-6hgm: build-time tar under electron-builder, extracting only checksum-verified archives."
+    },
+    {
+      "id": "GHSA-mhqm-9wj8-w7r4",
+      "package": "tar",
+      "reason": "As GHSA-25mm-r35j-6hgm: build-time tar under electron-builder, extracting only checksum-verified archives."
+    },
+    {
+      "id": "GHSA-jmj2-9c5q-vw73",
+      "package": "tar",
+      "reason": "As GHSA-25mm-r35j-6hgm: build-time tar under electron-builder, extracting only checksum-verified archives."
+    },
+    {
+      "id": "GHSA-hqgx-p3r3-2cfg",
+      "package": "tar",
+      "reason": "As GHSA-25mm-r35j-6hgm: build-time tar under electron-builder, extracting only checksum-verified archives."
+    },
+    {
+      "id": "GHSA-gvrf-jx37-rjv5",
+      "package": "tar",
+      "reason": "As GHSA-25mm-r35j-6hgm: build-time tar under electron-builder, extracting only checksum-verified archives."
+    },
+    {
+      "id": "GHSA-6wwr-g865-f46r",
+      "package": "tar",
+      "reason": "As GHSA-25mm-r35j-6hgm: build-time tar under electron-builder, extracting only checksum-verified archives."
+    },
+    {
+      "id": "GHSA-4pf9-5fpx-xmr6",
+      "package": "tar",
+      "reason": "As GHSA-25mm-r35j-6hgm: build-time tar under electron-builder, extracting only checksum-verified archives."
+    },
+    {
+      "id": "GHSA-3wwj-8j6r-q339",
+      "package": "tar",
+      "reason": "As GHSA-25mm-r35j-6hgm: build-time tar under electron-builder, extracting only checksum-verified archives."
+    },
+    {
+      "id": "GHSA-98v3-7xjr-fg83",
+      "package": "tar",
+      "reason": "As GHSA-25mm-r35j-6hgm: build-time tar under electron-builder, extracting only checksum-verified archives."
+    },
+    {
+      "id": "GHSA-ffhw-4r4q-5cwv",
+      "package": "tar",
+      "reason": "As GHSA-25mm-r35j-6hgm: build-time tar under electron-builder, extracting only checksum-verified archives."
+    },
+    {
+      "id": "GHSA-7c32-79xj-j3jp",
+      "package": "tar",
+      "reason": "As GHSA-25mm-r35j-6hgm: build-time tar under electron-builder, extracting only checksum-verified archives."
+    },
+    {
+      "id": "GHSA-72fp-85cc-g945",
+      "package": "tar",
+      "reason": "As GHSA-25mm-r35j-6hgm: build-time tar under electron-builder, extracting only checksum-verified archives."
     }
   ]
 }
