@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  useId,
   useRef,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -20,23 +19,47 @@ import { useI18n } from "../I18nProvider";
 export const FOCUS_RING =
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500";
 
-/** The 11px caption-style label used above option groups across the app. */
-export function FieldLabel({
+/** Grows a section open to its own height (0fr → 1fr); inert while closed. */
+export function Collapsible({
   id,
+  open,
   children,
-  aside,
 }: {
   id?: string;
+  open: boolean;
   children: ReactNode;
-  /** Something small on the right of the label row (a value, a toggle). */
-  aside?: ReactNode;
 }) {
   return (
-    <div className="mb-1.5 flex min-h-5 items-center gap-2">
-      <p id={id} className="min-w-0 truncate text-[11px] font-medium tracking-wide text-zinc-400 dark:text-zinc-500">
-        {children}
-      </p>
-      {aside && <div className="ml-auto flex shrink-0 items-center">{aside}</div>}
+    <div
+      id={id}
+      inert={!open}
+      className={`grid transition-[grid-template-rows,opacity] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none ${
+        open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
+      }`}
+    >
+      {/* Padding inside the clip keeps focus rings visible. */}
+      <div className="-mx-1 min-h-0 overflow-hidden px-1">{children}</div>
+    </div>
+  );
+}
+
+/** One labelled row of settings: the name on the left, its controls on the right. */
+export function Row({
+  label,
+  labelId,
+  children,
+}: {
+  label: string;
+  /** Set when the controls take their name from the label. */
+  labelId?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="grid min-h-9 grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-x-3 pointer-coarse:min-h-11">
+      <span id={labelId} className="truncate text-[12px] text-zinc-500 dark:text-zinc-400">
+        {label}
+      </span>
+      <div className="flex min-w-0 items-center gap-3">{children}</div>
     </div>
   );
 }
@@ -104,16 +127,14 @@ export function Segmented<T extends string | number>({
   value,
   options,
   onChange,
-  columns,
   className = "",
-  optionClassName = "h-8",
+  optionClassName = "h-7",
 }: {
   label?: string;
   labelledBy?: string;
   value: T;
   options: SegmentedOption<T>[];
   onChange: (value: T) => void;
-  columns?: number;
   className?: string;
   optionClassName?: string;
 }) {
@@ -122,7 +143,6 @@ export function Segmented<T extends string | number>({
     value,
     onChange
   );
-  const cols = Math.min(columns ?? options.length, options.length);
   return (
     <div
       role="radiogroup"
@@ -130,7 +150,7 @@ export function Segmented<T extends string | number>({
       aria-labelledby={labelledBy}
       onKeyDown={roving.onKeyDown}
       className={`grid gap-0.5 rounded-lg bg-zinc-100 p-0.5 dark:bg-zinc-800 ${className}`}
-      style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
+      style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
     >
       {options.map((opt, i) => {
         const selected = opt.value === value;
@@ -146,7 +166,7 @@ export function Segmented<T extends string | number>({
             onClick={() => onChange(opt.value)}
             className={`flex min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-md px-1.5 text-xs font-medium transition-[background-color,color,box-shadow] duration-150 ease-out pointer-coarse:min-h-10 ${FOCUS_RING} ${optionClassName} ${
               selected
-                ? "bg-white text-zinc-900 shadow-sm dark:bg-zinc-700 dark:text-zinc-50"
+                ? "bg-white text-zinc-900 shadow-sm dark:bg-zinc-600 dark:text-zinc-50"
                 : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
             }`}
           >
@@ -195,81 +215,112 @@ export function Switch({
   );
 }
 
-/** A labelled slider with its value read out on the right. */
-export function RangeField({
+/** A slider: a thin track filled up to a round thumb, with optional marks at its ends. */
+export function Slider({
   label,
   value,
   min,
   max,
   step,
-  display,
+  valueText,
   onChange,
+  start,
+  end,
 }: {
   label: string;
   value: number;
   min: number;
   max: number;
   step: number;
-  /** The value as shown (and spoken). */
-  display: string;
+  /** The value as a screen reader says it. */
+  valueText: string;
   onChange: (value: number) => void;
+  /** Small marks at either end of the track (decorative). */
+  start?: ReactNode;
+  end?: ReactNode;
 }) {
-  const id = useId();
   const fill = ((value - min) / (max - min)) * 100;
   return (
-    <div className="flex items-center gap-3">
-      <label
-        htmlFor={id}
-        className="w-[4.5rem] shrink-0 truncate text-[12px] text-zinc-600 dark:text-zinc-300"
-      >
-        {label}
-      </label>
+    <span className="flex min-w-0 flex-1 items-center gap-2 text-zinc-400 dark:text-zinc-500">
+      {start}
       <input
-        id={id}
         type="range"
+        aria-label={label}
         min={min}
         max={max}
         step={step}
         value={value}
-        aria-valuetext={display}
+        aria-valuetext={valueText}
         onChange={(e) => onChange(Number(e.target.value))}
         className="caption-range min-w-0 flex-1"
         style={{ "--fill": `${fill}%` } as CSSProperties}
       />
-      <output
-        htmlFor={id}
-        className="w-10 shrink-0 text-right font-mono text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400"
-      >
-        {display}
-      </output>
-    </div>
+      {end}
+    </span>
   );
 }
 
-/** The colour choices every colour field offers, plus a custom picker. */
+/** The colours every palette offers (Apple's system hues), then a custom picker. */
 const PALETTE: { value: HexColor; name: MessageKey }[] = [
   { value: "#ffffff", name: "captions.color.white" },
   { value: "#000000", name: "captions.color.black" },
-  { value: "#ffe14d", name: "captions.color.yellow" },
-  { value: "#4ade80", name: "captions.color.green" },
-  { value: "#7dd3fc", name: "captions.color.blue" },
-  { value: "#f472b6", name: "captions.color.pink" },
-  { value: "#a78bfa", name: "captions.color.violet" },
-  { value: "#fb923c", name: "captions.color.orange" },
+  { value: "#ffd60a", name: "captions.color.yellow" },
+  { value: "#ff9f0a", name: "captions.color.orange" },
+  { value: "#ff375f", name: "captions.color.pink" },
+  { value: "#bf5af2", name: "captions.color.violet" },
+  { value: "#64d2ff", name: "captions.color.blue" },
+  { value: "#30d158", name: "captions.color.green" },
 ];
 
 const SWATCH =
-  "relative flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full transition-[scale,box-shadow] duration-150 ease-out motion-safe:active:scale-90 pointer-coarse:h-7 pointer-coarse:w-7";
+  "relative flex h-[22px] w-[22px] shrink-0 cursor-pointer items-center justify-center rounded-full transition-[scale,box-shadow] duration-150 ease-out motion-safe:active:scale-90 pointer-coarse:h-8 pointer-coarse:w-8";
 const SWATCH_SELECTED =
   "ring-2 ring-indigo-500 ring-offset-2 ring-offset-white dark:ring-indigo-400 dark:ring-offset-zinc-900";
 
-/** A row of colour swatches (one radio group) and a custom colour picker. */
-export function ColorField({
+/**
+ * A small round button wearing a colour; it opens that colour's
+ * {@link ColorPalette} under its row.
+ */
+export function ColorWell({
+  label,
+  value,
+  expanded,
+  controls,
+  disabled,
+  onToggle,
+}: {
+  label: string;
+  value: HexColor;
+  expanded: boolean;
+  /** The palette's id. */
+  controls: string;
+  disabled?: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      aria-expanded={expanded}
+      aria-controls={controls}
+      disabled={disabled}
+      onClick={onToggle}
+      className={`h-[22px] w-[22px] shrink-0 cursor-pointer rounded-full transition-[scale,box-shadow,opacity] duration-150 ease-out motion-safe:active:scale-90 disabled:cursor-not-allowed disabled:opacity-30 pointer-coarse:h-8 pointer-coarse:w-8 ${FOCUS_RING} ${
+        expanded ? SWATCH_SELECTED : "shadow-[inset_0_0_0_1px_rgb(0_0_0/0.14)] dark:shadow-[inset_0_0_0_1px_rgb(255_255_255/0.2)]"
+      }`}
+      style={{ backgroundColor: value }}
+    />
+  );
+}
+
+/** A colour's choices: the palette (one radio group) and a custom colour picker. */
+export function ColorPalette({
   label,
   value,
   onChange,
 }: {
-  /** Accessible name of the field ("Text color"). */
+  /** Accessible name of the colour ("Text color"). */
   label: string;
   value: HexColor;
   onChange: (value: HexColor) => void;
@@ -283,12 +334,12 @@ export function ColorField({
     onChange
   );
   return (
-    <div className="flex items-center gap-1.5 pointer-coarse:gap-1">
+    <div className="flex flex-wrap items-center gap-1.5 py-2">
       <div
         role="radiogroup"
         aria-label={label}
         onKeyDown={roving.onKeyDown}
-        className="flex items-center gap-1.5 pointer-coarse:gap-1"
+        className="flex flex-wrap items-center gap-1.5"
       >
         {PALETTE.map((c, i) => {
           const selected = c.value === current;
@@ -302,7 +353,7 @@ export function ColorField({
               title={t(c.name)}
               {...roving.item(i)}
               onClick={() => onChange(c.value)}
-              className={`${SWATCH} ${FOCUS_RING} border border-black/15 dark:border-white/20 ${
+              className={`${SWATCH} ${FOCUS_RING} shadow-[inset_0_0_0_1px_rgb(0_0_0/0.14)] dark:shadow-[inset_0_0_0_1px_rgb(255_255_255/0.2)] ${
                 selected ? SWATCH_SELECTED : ""
               }`}
               style={{ backgroundColor: c.value }}
@@ -318,15 +369,13 @@ export function ColorField({
         }`}
         style={{
           background: inPalette
-            ? "conic-gradient(from 90deg, #f87171, #facc15, #4ade80, #38bdf8, #a78bfa, #f472b6, #f87171)"
+            ? "conic-gradient(from 90deg, #ff453a, #ffd60a, #30d158, #64d2ff, #bf5af2, #ff375f, #ff453a)"
             : value,
         }}
         title={t("captions.color.custom")}
       >
-        {inPalette ? (
+        {inPalette && (
           <Plus size={12} strokeWidth={3} aria-hidden className="text-white drop-shadow-[0_1px_1px_rgb(0_0_0/0.5)]" />
-        ) : (
-          <span aria-hidden className="absolute inset-0 rounded-full border border-black/15 dark:border-white/20" />
         )}
         <input
           type="color"

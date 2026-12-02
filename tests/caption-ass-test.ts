@@ -23,6 +23,7 @@ import {
   assTime,
   buildCaptionAss,
   captionEventAt,
+  captionEventNear,
   captionEvents,
   escapeAssText,
   parseCaptionBurnIn,
@@ -118,29 +119,38 @@ function eventTests() {
   eq(captionEventAt(word, 2.49)?.active, 2, "last word held to the cue's end");
   eq(captionEventAt(word, 3), null, "between captions");
   eq(captionEventAt(word, 5), null, "end is exclusive");
+  eq(captionEventNear(word, 1.5)?.active, 1, "near: the event showing");
+  eq(captionEventNear(word, 0.2), word[0], "near: before everything, the first");
+  eq(captionEventNear(word, 3), word[2], "near: closer to the end of the first caption…");
+  eq(captionEventNear(word, 3.6), word[3], "…or to the start of the next");
+  eq(captionEventNear(word, 9), word[3], "near: after everything, the last");
+  eq(captionEventNear([], 1), null, "near: nothing without events");
   console.log("caption events: ok");
 }
 
 function assScriptTests() {
+  // A background without measured widths: libass's own square box.
   const style: CaptionStyle = { ...CAPTION_PRESETS.boxed, highlight: "word", highlightColor: "#ff0000" };
   const ass = buildCaptionAss({ style, track });
   assert(ass.includes("PlayResX: 1280\nPlayResY: 720"), "PlayRes is the frame");
   assert(ass.includes("ScaledBorderAndShadow: yes"), "borders scale with the frame");
+  assert(ass.includes("WrapStyle: 2"), "our line breaks are kept: no re-wrapping");
   const styleLine = ass.split("\n").find((l) => l.startsWith("Style: Caption,"));
   assert(styleLine, "has the Caption style");
   const f = styleLine.slice("Style: ".length).split(",");
   eq(f[1], CAPTION_FONTS.inter.assFamily, "font family");
-  eq(f[5], assColor("#000000", 0), "glyph outline invisible in box mode");
-  eq(f[6], assColor("#000000", 0.75), "box colour carried as BackColour");
+  eq(f[5], assColor("#000000", 0), "glyph outline invisible under libass's box");
+  eq(f[6], assColor("#000000", style.boxOpacity), "box colour carried as BackColour");
   eq(f[7], "700", "weight");
   eq(f[15], "4", "BorderStyle 4: one box behind the whole caption");
+  eq(f[17], "0", "libass casts no shadow of its own");
   eq(f[18], "2", "bottom centre");
   const dialogue = ass.split("\n").filter((l) => l.startsWith("Dialogue:"));
-  eq(dialogue.length, 4, "one dialogue per event");
+  eq(dialogue.length, 4, "one dialogue per event: no drawn box, no shadow layer");
   eq(
     dialogue[0],
-    "Dialogue: 0,0:00:01.00,0:00:01.40,Caption,,0,0,0,,{\\1c&H0000FF&}Hello {\\1c&HFFFFFF&}\\{big\\}\\Nworld\\\u2060N",
-    "highlighted first word (its space rides along), escaped text, \\N between lines"
+    "Dialogue: 2,0:00:01.00,0:00:01.40,Caption,,0,0,0,,{\\an2\\pos(640,670)}{\\1c&H0000FF&}Hello {\\1c&HFFFFFF&}\\{big\\}\\Nworld\\⁠N",
+    "pinned above the bottom margin; highlighted first word (its space rides along), escaped text, \\N between lines"
   );
   assert(dialogue[2].includes("{\\1c&H0000FF&}world"), "third word lit in the third event");
 
@@ -157,6 +167,7 @@ function assScriptTests() {
   eq(o[15], "1", "BorderStyle 1 for an outline");
   eq(o[18], "5", "middle");
   eq(o[21], "0", "no vertical margin in the middle");
+  assert(outline.includes("{\\an5\\pos(640,360)}"), "middle captions pinned to the centre");
   console.log("ass script: ok");
 }
 
@@ -178,8 +189,18 @@ function validationTests() {
     ["word text", { style: classic, track: { ...track, cues: [{ start: 1, end: 2, lines: [[{ text: 5, start: 1 }]] }] } }],
     ["long word", { style: classic, track: { ...track, cues: [{ start: 1, end: 2, lines: [[{ text: "x".repeat(300), start: 1 }]] }] } }],
     ["too many lines", { style: classic, track: { ...track, cues: [{ start: 1, end: 2, lines: Array(5).fill([{ text: "a", start: 1 }]) }] } }],
+    ["widths per line", { style: classic, track: { ...track, cues: [{ ...track.cues[1], widths: [10, 20] }] } }],
+    ["NaN width", { style: classic, track: { ...track, cues: [{ ...track.cues[1], widths: [Number.NaN] }] } }],
+    ["negative width", { style: classic, track: { ...track, cues: [{ ...track.cues[1], widths: [-1] }] } }],
+    ["huge width", { style: classic, track: { ...track, cues: [{ ...track.cues[1], widths: [1e9] }] } }],
+    ["width type", { style: classic, track: { ...track, cues: [{ ...track.cues[1], widths: ["9"] }] } }],
   ];
   for (const [label, value] of bad) eq(parseCaptionBurnIn(value), null, `rejects ${label}`);
+  const measured: CaptionBurnIn = {
+    style: classic,
+    track: { ...track, cues: track.cues.map((c) => ({ ...c, widths: c.lines.map(() => 321.5) })) },
+  };
+  eq(parseCaptionBurnIn(JSON.parse(JSON.stringify(measured))), measured, "measured widths round-trip");
 
   const request = {
     kind: "video",

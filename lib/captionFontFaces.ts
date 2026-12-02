@@ -12,6 +12,28 @@ import { FALLBACK_FONTS, fallbackUnicodeRange, type DownloadedKey } from "./capt
 import { CAPTION_FONT_IDS, CAPTION_FONT_URL_BASE, CAPTION_FONTS } from "./captionStyle";
 
 let registered = false;
+let loading: Promise<void> | null = null;
+
+/**
+ * Register the fonts and fetch the four styled ones, resolving once each has
+ * loaded or failed — so a picker can show its samples in their real faces
+ * rather than flashing a stand-in first.
+ */
+export function loadCaptionFonts(): Promise<void> {
+  registerCaptionFontFaces();
+  if (!loading) {
+    loading =
+      typeof document === "undefined" || !document.fonts
+        ? Promise.resolve()
+        : Promise.allSettled(
+            CAPTION_FONT_IDS.map((id) => {
+              const font = CAPTION_FONTS[id];
+              return document.fonts.load(`${font.weight} 16px "${font.cssFamily}"`);
+            })
+          ).then(() => undefined);
+  }
+  return loading;
+}
 
 export function registerCaptionFontFaces(): void {
   if (registered || typeof document === "undefined" || typeof FontFace === "undefined") return;

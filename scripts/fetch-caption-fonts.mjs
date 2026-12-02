@@ -22,7 +22,7 @@
  * panel and Export dialog warn about them.
  */
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -98,8 +98,22 @@ async function fetchFont({ file, url, sha256: expected }) {
   copyFileSync(dst, join(PUBLIC_DIR, file));
 }
 
+/**
+ * Serve the fonts already in git too. copy-assets does it on install, but a
+ * checkout that pulled new caption fonts without reinstalling would otherwise
+ * serve none, and the preview would fall back to system faces. Every script
+ * that starts the app runs this one, so it keeps them in step.
+ */
+function syncCommittedFonts() {
+  mkdirSync(PUBLIC_DIR, { recursive: true });
+  for (const file of readdirSync(FONT_DIR)) {
+    if (/\.(ttf|ttc|txt)$/.test(file)) copyFileSync(join(FONT_DIR, file), join(PUBLIC_DIR, file));
+  }
+}
+
 async function main() {
   const optional = process.argv.includes("--optional");
+  syncCommittedFonts();
   try {
     for (const font of FONTS) await fetchFont(font);
   } catch (err) {

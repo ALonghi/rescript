@@ -2,7 +2,8 @@
 
 import { useMemo } from "react";
 import { useCutRanges } from "@/hooks/useCutRanges";
-import { captionEventAt, captionEvents } from "@/lib/captionAss";
+import { useCaptionPanel } from "@/hooks/useCaptionPanel";
+import { captionEventAt, captionEventNear, captionEvents } from "@/lib/captionAss";
 import type { FrameSize } from "@/lib/captionStyle";
 import { buildCaptionTrack } from "@/lib/captionTrack";
 import { useEditorStore } from "@/lib/store";
@@ -21,6 +22,9 @@ export default function CaptionOverlay({ frame }: { frame: FrameSize }) {
   const settings = useEditorStore((s) => s.captions);
   const words = useEditorStore((s) => s.words);
   const cuts = useCutRanges();
+  // While a style is being tuned, a paused playhead between captions still
+  // shows the nearest one, so there's always something to judge it by.
+  const tuning = useCaptionPanel((s) => s.open);
   const { style } = settings;
 
   const track = useMemo(
@@ -29,7 +33,11 @@ export default function CaptionOverlay({ frame }: { frame: FrameSize }) {
   );
   const events = useMemo(() => (track ? captionEvents(track, style) : []), [track, style]);
   // Only re-render when the picture changes, not on every playback tick.
-  const event = useEditorStore((s) => captionEventAt(events, s.currentTime));
+  const event = useEditorStore((s) =>
+    tuning && !s.playing
+      ? captionEventNear(events, s.currentTime)
+      : captionEventAt(events, s.currentTime)
+  );
 
   if (!track) return null;
   // Turning captions on fades the layer in (a UI change, not part of the

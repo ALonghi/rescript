@@ -4,6 +4,7 @@ import { useEffect, useId, useMemo, useRef } from "react";
 import { useEditorStore } from "@/lib/store";
 import { captionPresetModified } from "@/lib/captionStyle";
 import { useCaptionPanel } from "@/hooks/useCaptionPanel";
+import { useCaptionSnapshot } from "@/hooks/useCaptionSnapshot";
 import { useI18n } from "../I18nProvider";
 import CaptionGlyphWarning from "../captions/CaptionGlyphWarning";
 import { CaptionOffSwatch, CaptionSwatch } from "../captions/CaptionSwatch";
@@ -21,7 +22,9 @@ export default function CaptionOptions({ disabled }: { disabled: boolean }) {
   const hasWords = useEditorStore((s) => s.words.length > 0);
   const setEnabled = useEditorStore((s) => s.setCaptionsEnabled);
   const labelId = useId();
-  const sample = useMemo(() => t("captions.sample").split(/\s+/).filter(Boolean), [t]);
+  const { poster, sample: spoken } = useCaptionSnapshot(true);
+  const fallbackSample = useMemo(() => t("captions.sample").split(/\s+/).filter(Boolean), [t]);
+  const sample = spoken.length > 0 ? spoken : fallbackSample;
 
   const name = captionPresetName(t, captions.preset);
   const summary = !hasWords
@@ -45,9 +48,9 @@ export default function CaptionOptions({ disabled }: { disabled: boolean }) {
       <div className="flex items-center gap-3 rounded-xl bg-zinc-50 p-2 pr-3 dark:bg-zinc-800/60">
         <span className="relative aspect-video w-20 shrink-0 overflow-hidden rounded-md ring-1 ring-zinc-900/10 dark:ring-white/10">
           {captions.enabled && hasWords ? (
-            <CaptionSwatch style={captions.style} sample={sample} />
+            <CaptionSwatch style={captions.style} sample={sample} poster={poster} />
           ) : (
-            <CaptionOffSwatch />
+            <CaptionOffSwatch poster={poster} />
           )}
         </span>
         <div className="min-w-0 flex-1">

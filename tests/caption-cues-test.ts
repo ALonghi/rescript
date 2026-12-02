@@ -15,8 +15,10 @@ import {
 import {
   CAPTION_PRESETS,
   CAPTION_PRESET_IDS,
+  captionHasBox,
   captionMetrics,
   captionPresetModified,
+  captionShadow,
   DEFAULT_CAPTION_SETTINGS,
   normalizeCaptionSettings,
   parseCaptionStyle,
@@ -271,6 +273,8 @@ function styleTests() {
     ["color injection", { color: "#ffffff}{\\b1" }],
     ["outline", { outlineWidth: -1 }],
     ["opacity", { boxOpacity: 2 }],
+    ["shadow", { shadow: 1.5 }],
+    ["on/off shadow", { shadow: true }],
     ["position", { position: "left" }],
     ["lines", { lines: 3 }],
     ["highlight", { highlight: "glow" }],
@@ -295,6 +299,21 @@ function styleTests() {
   eq(restored.style.color, CAPTION_PRESETS.karaoke.color, "invalid field from preset");
   assert(!("extra" in restored.style), "unknown fields dropped");
   eq(normalizeCaptionSettings({ preset: "nope" }).preset, "classic", "unknown preset → default");
+  // Earlier builds saved an on/off shadow and a box switch beside its opacity.
+  const legacy = normalizeCaptionSettings({
+    enabled: true,
+    preset: "classic",
+    style: { ...classic, shadow: true, box: false, boxOpacity: 0.75 },
+  });
+  eq(legacy.style.shadow, 0.6, "an old shadow switch reads as a medium shadow");
+  eq(legacy.style.boxOpacity, 0, "a switched-off box reads as no background");
+  assert(!("box" in legacy.style), "the old box switch isn't kept");
+  const legacyBox = normalizeCaptionSettings({
+    preset: "boxed",
+    style: { ...CAPTION_PRESETS.boxed, shadow: false, box: true, boxOpacity: 0.75 },
+  });
+  eq(legacyBox.style.boxOpacity, 0.75, "a switched-on box keeps its opacity");
+  eq(legacyBox.style.shadow, 0, "a switched-off shadow reads as none");
   assert(captionPresetModified(restored), "tweaked style reads as modified");
   assert(
     !captionPresetModified({ enabled: true, preset: "boxed", style: CAPTION_PRESETS.boxed }),
@@ -305,13 +324,22 @@ function styleTests() {
   // same type size as a landscape 1920×1080 one.
   const l = captionMetrics(classic, LANDSCAPE);
   const p = captionMetrics(classic, PORTRAIT);
-  near(l.emPx, 1080 * 0.055, "em is size% of the short side");
+  near(l.emPx, (1080 * classic.size) / 100, "em is size% of the short side");
   near(p.emPx, l.emPx, "same em portrait / landscape");
   assert(p.marginYPx > l.marginYPx, "portrait keeps captions higher above the bottom");
   near(l.assFontSize * 2048 / (1984 + 494), l.emPx, "libass size converts to the same em");
-  const boxed = captionMetrics(CAPTION_PRESETS.boxed, LANDSCAPE);
-  eq(boxed.outlinePx, 0, "no outline with a box");
-  assert(boxed.boxPaddingPx > 0, "box padding");
+  const boxed = captionMetrics({ ...CAPTION_PRESETS.boxed, outlineWidth: 6 }, LANDSCAPE);
+  near(boxed.outlinePx, boxed.emPx * 0.06, "an outline and a background can be combined");
+  assert(boxed.boxPadXPx > boxed.boxPadYPx && boxed.boxPadYPx > 0, "box padding, wider at the sides");
+  assert(boxed.boxRadiusPx > 0 && boxed.boxPaddingPx > 0, "rounded corners; padding for libass's box");
+  assert(captionHasBox(CAPTION_PRESETS.boxed) && !captionHasBox(classic), "a background is any opacity");
+  eq(captionShadow(0, 50), null, "no shadow at 0");
+  const soft = captionShadow(0.2, 50)!;
+  const strong = captionShadow(1, 50)!;
+  assert(strong.opacity > soft.opacity, "a stronger shadow is darker…");
+  assert(strong.blurSigmaPx > soft.blurSigmaPx && strong.offsetYPx > soft.offsetYPx, "…softer and deeper");
+  near(captionShadow(1, 100)!.blurSigmaPx, 2 * strong.blurSigmaPx, "in proportion to the type");
+  eq(l.shadow, captionShadow(classic.shadow, l.emPx), "metrics carry the style's shadow");
   console.log("caption style: ok");
 }
 

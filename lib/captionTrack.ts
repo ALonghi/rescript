@@ -13,9 +13,12 @@
 import {
   buildCues,
   displayWidth,
+  endsSentence,
   graphemes,
   hasWideChars,
+  joinCueWords,
   splitCueLines,
+  wordSeparator,
   type CueLayout,
 } from "./captionCues";
 import {
@@ -288,6 +291,72 @@ export function exportCaptions(
     width: video.videoWidth,
     height: video.videoHeight,
   });
+}
+
+/**
+ * Whether cue building starts afresh at word `i`: after a speaker change, a
+ * pause longer than `gap` (edited time) or the end of a sentence, no cue runs
+ * on and none absorbs the next one (see `buildCues`).
+ */
+function hardBreakBefore(words: CaptionWord[], i: number, gap: number): boolean {
+  if (i <= 0 || i >= words.length) return true;
+  const prev = words[i - 1];
+  const word = words[i];
+  return prev.speaker !== word.speaker || word.start - prev.end > gap || endsSentence(prev.text);
+}
+
+/** How many words either side of the playhead a thumbnail sample looks at, at most. */
+const SAMPLE_REACH = 400;
+
+/**
+ * A few words to draw caption style thumbnails with: the start of the caption
+ * `style` shows around `time` (original media seconds) — the one with the
+ * word being said, or the nearest — up to `columns` wide (see
+ * `displayWidth`), in the transcript's own letter case. Empty when nothing is
+ * captionable.
+ *
+ * Only the stretch between the hard breaks either side of the playhead is
+ * grouped into cues: grouping restarts at each, so that stretch comes out
+ * exactly as in the whole track, without laying out an hour of transcript on
+ * every change.
+ */
+export function captionSampleWords(
+  words: Word[],
+  cuts: TimeRange[],
+  style: CaptionStyle,
+  frame: FrameSize,
+  time: number,
+  columns = 16
+): string[] {
+  // Original case; the line budget below still follows the style's capitals.
+  const kept = captionWords(words, cuts);
+  if (kept.length === 0) return [];
+  let at = kept.findIndex((w) => w.sourceEnd > time);
+  if (at < 0) at = kept.length - 1;
+  // Between two words, the one nearer in time.
+  if (at > 0 && time < kept[at].sourceStart && time - kept[at - 1].sourceEnd < kept[at].sourceStart - time) {
+    at -= 1;
+  }
+  const layout = captionCueLayout(style, frame, { wide: hasWideChars(joinCueWords(kept)) });
+  let from = at;
+  while (at - from < SAMPLE_REACH && !hardBreakBefore(kept, from, layout.gap)) from--;
+  let to = at + 1;
+  while (to - at < SAMPLE_REACH && !hardBreakBefore(kept, to, layout.gap)) to++;
+  const cues = buildCues(splitLongWords(kept.slice(from, to), layout.lineChars), layout);
+  const source = kept[at].source;
+  const cue = cues.find((c) => c.words.some((w) => w.source === source)) ?? cues[0];
+  if (!cue) return [];
+  const line = splitCueLines(cue.words, layout.lineChars)[0];
+  const out: string[] = [];
+  let width = 0;
+  for (let i = 0; i < line.length && out.length < 4; i++) {
+    const next = i > 0 ? wordSeparator(line[i - 1].text, line[i].text) + line[i].text : line[i].text;
+    const w = displayWidth(next);
+    if (out.length > 0 && width + w > columns) break;
+    out.push(line[i].text);
+    width += w;
+  }
+  return out;
 }
 
 /**

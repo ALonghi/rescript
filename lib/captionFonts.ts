@@ -274,8 +274,12 @@ export function lineLayout(texts: readonly string[], primary: CaptionFontId): Li
   return { ascent, descent, cssBaseline };
 }
 
-/** CSS `font-family` for a caption: the primary font, then the same fallbacks. */
+/**
+ * CSS `font-family` for a caption: the primary font, then the same fallbacks,
+ * then a system face of the same kind in case the bundled files didn't load.
+ */
 export function captionFontStack(primary: CaptionFontId): string {
   const families = [CAPTION_FONTS[primary].cssFamily, ...FALLBACK_FONTS.map((f) => f.cssFamily)];
-  return [...new Set(families)].map((f) => `"${f}"`).join(", ");
+  const bundled = [...new Set(families)].map((f) => `"${f}"`).join(", ");
+  return `${bundled}, ${CAPTION_FONTS[primary].cssFallback}`;
 }
