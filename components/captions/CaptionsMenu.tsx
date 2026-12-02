@@ -43,13 +43,15 @@ export default function CaptionsMenu() {
   // this project's editor closes it and forgets its remembered tweaks.
   useEffect(() => () => useCaptionPanel.getState().reset(), []);
 
-  // Opening puts focus on the chosen style, so arrow keys browse styles.
+  // Opening puts focus on the chosen style, so arrow keys browse styles —
+  // or, with captions off, on the switch that turns them on.
   useEffect(() => {
     if (!open) return;
     const panel = document.getElementById(panelId);
-    panel
-      ?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')
-      ?.focus({ preventScroll: true });
+    const target =
+      panel?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]') ??
+      panel?.querySelector<HTMLElement>('[role="switch"]');
+    target?.focus({ preventScroll: true });
   }, [open, panelId]);
 
   // The panel has no click-catching backdrop (the preview behind it stays
@@ -140,9 +142,9 @@ export default function CaptionsMenu() {
           onKeyDown={onPanelKeyDown}
           // z-50: above the transcript's own popovers (word toolbar, speaker
           // menus), which it covers.
-          className="z-50 w-[calc(100vw-1rem)] origin-top-right sm:w-[22rem] overflow-y-auto overscroll-contain transition-[opacity,scale] duration-150 ease-out starting:opacity-0 motion-safe:starting:scale-[0.97]"
+          className="z-50 w-[calc(100vw-1rem)] origin-top-right sm:w-[22.5rem] overflow-y-auto overscroll-contain transition-[opacity,scale] duration-150 ease-out starting:opacity-0 motion-safe:starting:scale-[0.97]"
         >
-          <CaptionStylePanel titleId={titleId} onClose={close} />
+          <CaptionStylePanel titleId={titleId} open={open} />
         </PopoverContent>
       </div>
     </Popover>

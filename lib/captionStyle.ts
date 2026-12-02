@@ -32,6 +32,12 @@ export interface CaptionFont {
   assFamily: string;
   /** CSS `font-family` the preview registers the same file under. */
   cssFamily: string;
+  /**
+   * What the preview draws with if the bundled file can't be loaded (a dev
+   * checkout whose `public/vendor` is stale): a system face of the same
+   * kind, never the browser's default serif.
+   */
+  cssFallback: string;
   weight: number;
   metrics: FontMetrics;
   /**
@@ -49,6 +55,12 @@ export function emPerAssUnit(m: FontMetrics): number {
   return m.upem / (m.winAscent + m.winDescent);
 }
 
+/** System faces the preview falls back to, by kind (see {@link CaptionFont.cssFallback}). */
+const SANS_FALLBACK =
+  'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+const CONDENSED_FALLBACK = 'Impact, "Arial Narrow", "Helvetica Neue", Arial, sans-serif';
+const SERIF_FALLBACK = 'Georgia, "Iowan Old Style", "Palatino Linotype", serif';
+
 /**
  * Metrics measured from the font files (head / hhea / OS/2 / hmtx). The
  * preview needs them to line up with libass; regenerate if a file changes.
@@ -60,6 +72,7 @@ export const CAPTION_FONTS: Record<CaptionFontId, CaptionFont> = {
     file: "Inter-Bold.ttf",
     assFamily: "Inter",
     cssFamily: "Rescript Caption Inter",
+    cssFallback: SANS_FALLBACK,
     weight: 700,
     metrics: { upem: 2048, winAscent: 1984, winDescent: 494, hheaAscent: 1984, hheaDescent: 494 },
     emPerAssUnit: 2048 / (1984 + 494),
@@ -71,6 +84,7 @@ export const CAPTION_FONTS: Record<CaptionFontId, CaptionFont> = {
     file: "Montserrat-ExtraBold.ttf",
     assFamily: "Montserrat ExtraBold",
     cssFamily: "Rescript Caption Montserrat",
+    cssFallback: SANS_FALLBACK,
     weight: 800,
     metrics: { upem: 1000, winAscent: 1109, winDescent: 453, hheaAscent: 968, hheaDescent: 251 },
     emPerAssUnit: 1000 / (1109 + 453),
@@ -82,6 +96,7 @@ export const CAPTION_FONTS: Record<CaptionFontId, CaptionFont> = {
     file: "Anton-Regular.ttf",
     assFamily: "Anton",
     cssFamily: "Rescript Caption Anton",
+    cssFallback: CONDENSED_FALLBACK,
     weight: 400,
     metrics: { upem: 2048, winAscent: 2876, winDescent: 674, hheaAscent: 2409, hheaDescent: 674 },
     emPerAssUnit: 2048 / (2876 + 674),
@@ -93,6 +108,7 @@ export const CAPTION_FONTS: Record<CaptionFontId, CaptionFont> = {
     file: "DMSerifDisplay-Regular.ttf",
     assFamily: "DM Serif Display",
     cssFamily: "Rescript Caption DM Serif Display",
+    cssFallback: SERIF_FALLBACK,
     weight: 400,
     metrics: { upem: 1000, winAscent: 1036, winDescent: 335, hheaAscent: 1036, hheaDescent: 335 },
     emPerAssUnit: 1000 / (1036 + 335),
@@ -128,15 +144,14 @@ export interface CaptionStyle {
   /** Render the text in capitals. */
   uppercase: boolean;
   outlineColor: HexColor;
-  /** Outline thickness as a percentage of the font size; 0 for none. Ignored with `box`. */
+  /** Outline thickness as a percentage of the font size; 0 for none. */
   outlineWidth: number;
-  /** A filled box behind each line instead of an outline. */
-  box: boolean;
+  /** Soft drop shadow under the text, 0 (none) to 1 (strong). */
+  shadow: number;
+  /** The rounded background behind each caption: its colour… */
   boxColor: HexColor;
-  /** 0 (clear) to 1 (opaque). */
+  /** …and opacity, 0 (no background) to 1 (opaque). */
   boxOpacity: number;
-  /** Soft drop shadow under the text (ignored with `box`). */
-  shadow: boolean;
   position: CaptionPosition;
   /** Most lines one caption may take. */
   lines: 1 | 2;
@@ -148,82 +163,46 @@ export interface CaptionStyle {
 export const CAPTION_SIZE_RANGE = { min: 2, max: 15 } as const;
 export const CAPTION_OUTLINE_RANGE = { min: 0, max: 25 } as const;
 
-export type CaptionPresetId = "classic" | "boxed" | "spotlight" | "karaoke" | "elegant";
+export type CaptionPresetId = "classic" | "boxed" | "elegant" | "spotlight" | "karaoke" | "pop";
 
 /**
- * Ready-made looks. Names / descriptions live in i18n as
- * `captions.preset.<id>` (and `.description`).
+ * Ready-made looks, in picker order: three for subtitles, then three for
+ * short-form video. Names live in i18n as `captions.preset.<id>`.
  */
 export const CAPTION_PRESETS: Record<CaptionPresetId, CaptionStyle> = {
-  /** Plain white subtitles with a black outline. */
+  /** White subtitles; a hairline outline and a soft shadow keep them legible on anything. */
   classic: {
-    font: "inter",
-    size: 5.5,
-    color: "#ffffff",
-    uppercase: false,
-    outlineColor: "#000000",
-    outlineWidth: 12,
-    box: false,
-    boxColor: "#000000",
-    boxOpacity: 0.75,
-    shadow: false,
-    position: "bottom",
-    lines: 2,
-    highlight: "none",
-    highlightColor: "#ffe14d",
-  },
-  /** White on a dark box, active word lit — podcast / interview captions. */
-  boxed: {
     font: "inter",
     size: 5,
     color: "#ffffff",
     uppercase: false,
     outlineColor: "#000000",
+    outlineWidth: 5,
+    shadow: 0.5,
+    boxColor: "#000000",
+    boxOpacity: 0,
+    position: "bottom",
+    lines: 2,
+    highlight: "none",
+    highlightColor: "#ffd60a",
+  },
+  /** White on a soft, translucent rounded box, the spoken word lit — interviews, podcasts. */
+  boxed: {
+    font: "inter",
+    size: 4.6,
+    color: "#ffffff",
+    uppercase: false,
+    outlineColor: "#000000",
     outlineWidth: 0,
-    box: true,
+    shadow: 0,
     boxColor: "#000000",
-    boxOpacity: 0.75,
-    shadow: false,
+    boxOpacity: 0.6,
     position: "bottom",
     lines: 2,
     highlight: "word",
-    highlightColor: "#7dd3fc",
+    highlightColor: "#64d2ff",
   },
-  /** Bold capitals with the spoken word in yellow — short-form social. */
-  spotlight: {
-    font: "montserrat",
-    size: 7,
-    color: "#ffffff",
-    uppercase: true,
-    outlineColor: "#000000",
-    outlineWidth: 14,
-    box: false,
-    boxColor: "#000000",
-    boxOpacity: 0.75,
-    shadow: true,
-    position: "bottom",
-    lines: 2,
-    highlight: "word",
-    highlightColor: "#ffe14d",
-  },
-  /** One big line at a time, filling in green as it's spoken. */
-  karaoke: {
-    font: "anton",
-    size: 9,
-    color: "#ffffff",
-    uppercase: true,
-    outlineColor: "#000000",
-    outlineWidth: 10,
-    box: false,
-    boxColor: "#000000",
-    boxOpacity: 0.75,
-    shadow: true,
-    position: "middle",
-    lines: 1,
-    highlight: "fill",
-    highlightColor: "#4ade80",
-  },
-  /** Serif with a soft shadow, no outline — documentary / quote cards. */
+  /** Serif with a soft shadow and no outline — documentary, quotes. */
   elegant: {
     font: "dm-serif",
     size: 6,
@@ -231,14 +210,61 @@ export const CAPTION_PRESETS: Record<CaptionPresetId, CaptionStyle> = {
     uppercase: false,
     outlineColor: "#000000",
     outlineWidth: 0,
-    box: false,
+    shadow: 0.8,
     boxColor: "#000000",
-    boxOpacity: 0.75,
-    shadow: true,
+    boxOpacity: 0,
     position: "bottom",
     lines: 2,
     highlight: "none",
-    highlightColor: "#ffe14d",
+    highlightColor: "#ffd60a",
+  },
+  /** Bold capitals with the spoken word in yellow — short-form social. */
+  spotlight: {
+    font: "montserrat",
+    size: 6.4,
+    color: "#ffffff",
+    uppercase: true,
+    outlineColor: "#000000",
+    outlineWidth: 9,
+    shadow: 0.6,
+    boxColor: "#000000",
+    boxOpacity: 0,
+    position: "bottom",
+    lines: 2,
+    highlight: "word",
+    highlightColor: "#ffd60a",
+  },
+  /** One big line at a time, filling in green as it's spoken. */
+  karaoke: {
+    font: "anton",
+    size: 8.5,
+    color: "#ffffff",
+    uppercase: true,
+    outlineColor: "#000000",
+    outlineWidth: 7,
+    shadow: 0.6,
+    boxColor: "#000000",
+    boxOpacity: 0,
+    position: "middle",
+    lines: 1,
+    highlight: "fill",
+    highlightColor: "#30d158",
+  },
+  /** Dark text on a bright rounded label, the spoken word in pink. */
+  pop: {
+    font: "montserrat",
+    size: 5.2,
+    color: "#000000",
+    uppercase: false,
+    outlineColor: "#000000",
+    outlineWidth: 0,
+    shadow: 0,
+    boxColor: "#ffffff",
+    boxOpacity: 1,
+    position: "bottom",
+    lines: 2,
+    highlight: "word",
+    highlightColor: "#ff375f",
   },
 };
 
@@ -269,6 +295,11 @@ export function captionStylesEqual(a: CaptionStyle, b: CaptionStyle): boolean {
   return (Object.keys(a) as (keyof CaptionStyle)[]).every((k) => a[k] === b[k]);
 }
 
+/** Whether the style draws a background behind its captions. */
+export function captionHasBox(style: CaptionStyle): boolean {
+  return style.boxOpacity > 0;
+}
+
 // --- Validation -------------------------------------------------------------
 
 const HEX_RE = /^#[0-9a-fA-F]{6}$/;
@@ -293,12 +324,11 @@ export function parseCaptionStyle(value: unknown): CaptionStyle | null {
   if (!inRange(v.size, CAPTION_SIZE_RANGE.min, CAPTION_SIZE_RANGE.max)) return null;
   if (!isHex(v.color) || !isHex(v.outlineColor) || !isHex(v.boxColor)) return null;
   if (!isHex(v.highlightColor)) return null;
-  if (typeof v.uppercase !== "boolean" || typeof v.box !== "boolean") return null;
-  if (typeof v.shadow !== "boolean") return null;
+  if (typeof v.uppercase !== "boolean") return null;
   if (!inRange(v.outlineWidth, CAPTION_OUTLINE_RANGE.min, CAPTION_OUTLINE_RANGE.max)) {
     return null;
   }
-  if (!inRange(v.boxOpacity, 0, 1)) return null;
+  if (!inRange(v.shadow, 0, 1) || !inRange(v.boxOpacity, 0, 1)) return null;
   if (!CAPTION_POSITIONS.includes(v.position as CaptionPosition)) return null;
   if (v.lines !== 1 && v.lines !== 2) return null;
   if (!CAPTION_HIGHLIGHTS.includes(v.highlight as CaptionHighlight)) return null;
@@ -309,16 +339,18 @@ export function parseCaptionStyle(value: unknown): CaptionStyle | null {
     uppercase: v.uppercase,
     outlineColor: v.outlineColor,
     outlineWidth: v.outlineWidth,
-    box: v.box,
+    shadow: v.shadow,
     boxColor: v.boxColor,
     boxOpacity: v.boxOpacity,
-    shadow: v.shadow,
     position: v.position as CaptionPosition,
     lines: v.lines,
     highlight: v.highlight as CaptionHighlight,
     highlightColor: v.highlightColor,
   };
 }
+
+/** What an on/off shadow from an earlier build reads as. */
+const LEGACY_SHADOW = 0.6;
 
 /**
  * Read caption settings back from a saved project. Lenient: a missing or
@@ -332,7 +364,11 @@ export function normalizeCaptionSettings(value: unknown): CaptionSettings {
     ? (v.preset as CaptionPresetId)
     : DEFAULT_CAPTION_PRESET;
   const base = CAPTION_PRESETS[preset];
-  const raw = v.style && typeof v.style === "object" ? (v.style as Record<string, unknown>) : {};
+  const raw: Record<string, unknown> =
+    v.style && typeof v.style === "object" ? { ...(v.style as Record<string, unknown>) } : {};
+  // Earlier builds had an on/off shadow and a box switch beside its opacity.
+  if (typeof raw.shadow === "boolean") raw.shadow = raw.shadow ? LEGACY_SHADOW : 0;
+  if (raw.box === false) raw.boxOpacity = 0;
   const style = { ...base };
   for (const key of Object.keys(base) as (keyof CaptionStyle)[]) {
     if (!(key in raw)) continue;
@@ -350,6 +386,16 @@ export interface FrameSize {
   height: number;
 }
 
+/** A soft drop shadow, in frame pixels. */
+export interface CaptionShadow {
+  /** Straight down. */
+  offsetYPx: number;
+  /** Standard deviation of the Gaussian blur. */
+  blurSigmaPx: number;
+  /** 0–1, black. */
+  opacity: number;
+}
+
 /** Everything about caption placement, in frame pixels. */
 export interface CaptionMetrics {
   /** libass `Fontsize` (the ASS script's PlayRes is the frame size, so pixels). */
@@ -362,12 +408,21 @@ export interface CaptionMetrics {
    * `lineExtentEm` in lib/captionFonts.ts.
    */
   lineHeightPx: number;
-  /** Outline drawn outside the glyphs; 0 with a box. */
+  /** Outline drawn outside the glyphs; 0 for none. */
   outlinePx: number;
-  /** Box padding around each line (libass draws it as the outline width). */
+  /** The background box's padding left and right of the widest line… */
+  boxPadXPx: number;
+  /** …above the first line and below the last… */
+  boxPadYPx: number;
+  /** …and its corner radius. */
+  boxRadiusPx: number;
+  /**
+   * Uniform padding when libass draws the box itself instead (BorderStyle 4,
+   * square corners): a track without measured line widths.
+   */
   boxPaddingPx: number;
-  /** Drop shadow offset (down and right); 0 for none. */
-  shadowPx: number;
+  /** The soft shadow, or null for none. */
+  shadow: CaptionShadow | null;
   /** Left / right margin. */
   marginXPx: number;
   /** Bottom margin for `bottom`, top margin for `top`; unused for `middle`. */
@@ -376,10 +431,12 @@ export interface CaptionMetrics {
   lineChars: number;
 }
 
-/** Box padding, as a share of the font size. */
+/** Background padding and corner radius, as shares of the font size. */
+const BOX_PAD_X_EM = 0.4;
+const BOX_PAD_Y_EM = 0.06;
+const BOX_RADIUS_EM = 0.3;
+/** libass's own box (no measured widths): one padding all round. */
 const BOX_PADDING_EM = 0.22;
-/** Shadow offset, as a share of the font size. */
-const SHADOW_EM = 0.06;
 /** Side margins, as a share of the frame width. */
 const MARGIN_X = 0.06;
 /**
@@ -398,6 +455,20 @@ const MAX_LINE_CHARS: Record<1 | 2, number> = { 1: 22, 2: 42 };
 const MIN_LINE_CHARS = 8;
 
 /**
+ * The shadow a strength draws: stronger is darker, softer and drops a little
+ * further, all in proportion to the type.
+ */
+export function captionShadow(strength: number, emPx: number): CaptionShadow | null {
+  if (!(strength > 0)) return null;
+  const s = Math.min(1, strength);
+  return {
+    offsetYPx: (0.02 + 0.04 * s) * emPx,
+    blurSigmaPx: (0.04 + 0.08 * s) * emPx,
+    opacity: 0.35 + 0.5 * s,
+  };
+}
+
+/**
  * `wide`: the text includes East Asian wide characters, which are 1 em each
  * (2 columns): a column is then never narrower than half an em, or a line of
  * them would overflow in a narrow font like Anton.
@@ -412,14 +483,14 @@ export function captionMetrics(
   const height = Math.max(1, frame.height);
   const emPx = (style.size / 100) * Math.min(width, height);
   const assFontSize = emPx / font.emPerAssUnit;
-  const outlinePx = style.box ? 0 : (style.outlineWidth / 100) * emPx;
-  const boxPaddingPx = style.box ? BOX_PADDING_EM * emPx : 0;
-  const shadowPx = style.shadow && !style.box ? SHADOW_EM * emPx : 0;
+  const outlinePx = (style.outlineWidth / 100) * emPx;
+  const box = captionHasBox(style);
+  const boxPadXPx = BOX_PAD_X_EM * emPx;
   const marginXPx = MARGIN_X * width;
   const portrait = height > width;
   const marginY = portrait ? MARGIN_Y_PORTRAIT : MARGIN_Y_LANDSCAPE;
   const marginYPx = (style.position === "top" ? marginY.top : marginY.bottom) * height;
-  const usable = width - 2 * marginXPx - 2 * Math.max(outlinePx, boxPaddingPx);
+  const usable = width - 2 * marginXPx - 2 * Math.max(outlinePx, box ? boxPadXPx : 0);
   const advance = style.uppercase ? font.avgCharEm.upper : font.avgCharEm.lower;
   const charPx = emPx * (wide ? Math.max(advance, 0.5) : advance) * 1.05;
   const lineChars = Math.max(
@@ -431,8 +502,11 @@ export function captionMetrics(
     emPx,
     lineHeightPx: assFontSize,
     outlinePx,
-    boxPaddingPx,
-    shadowPx,
+    boxPadXPx,
+    boxPadYPx: BOX_PAD_Y_EM * emPx,
+    boxRadiusPx: BOX_RADIUS_EM * emPx,
+    boxPaddingPx: BOX_PADDING_EM * emPx,
+    shadow: captionShadow(style.shadow, emPx),
     marginXPx,
     marginYPx,
     lineChars,

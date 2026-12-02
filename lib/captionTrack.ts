@@ -16,6 +16,7 @@ import {
   graphemes,
   hasWideChars,
   splitCueLines,
+  wordSeparator,
   type CueLayout,
 } from "./captionCues";
 import {
@@ -288,6 +289,42 @@ export function exportCaptions(
     width: video.videoWidth,
     height: video.videoHeight,
   });
+}
+
+/**
+ * A few words to draw caption style thumbnails with: the start of the caption
+ * showing at `time` (original media seconds) under `style` — or of the
+ * nearest one — up to `columns` wide (see `displayWidth`), in the
+ * transcript's own letter case. Empty when nothing is captionable.
+ */
+export function captionSampleWords(
+  words: Word[],
+  cuts: TimeRange[],
+  style: CaptionStyle,
+  frame: FrameSize,
+  time: number,
+  columns = 16
+): string[] {
+  const { cues } = buildCaptionTrack(words, cuts, { ...style, uppercase: false }, frame);
+  if (cues.length === 0) return [];
+  let best = cues[0];
+  for (const cue of cues) {
+    const distance = time < cue.start ? cue.start - time : time >= cue.end ? time - cue.end : 0;
+    const bestDistance = time < best.start ? best.start - time : time >= best.end ? time - best.end : 0;
+    if (distance < bestDistance) best = cue;
+    if (cue.start > time) break;
+  }
+  const line = best.lines[0];
+  const out: string[] = [];
+  let width = 0;
+  for (let i = 0; i < line.length && out.length < 4; i++) {
+    const next = i > 0 ? wordSeparator(line[i - 1].text, line[i].text) + line[i].text : line[i].text;
+    const w = displayWidth(next);
+    if (out.length > 0 && width + w > columns) break;
+    out.push(line[i].text);
+    width += w;
+  }
+  return out;
 }
 
 /**

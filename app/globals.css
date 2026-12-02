@@ -20,16 +20,17 @@ body {
 }
 
 /*
- * Caption style swatches: a dim, video-like scene (sky, a warm light, a darker
- * foreground) that outlines, boxes and shadows all read against, in either
- * theme.
+ * Caption style thumbnails: a still of the user's video (set inline), or until
+ * there is one a quiet, neutral stand-in that light and dark captions both
+ * read against.
  */
 .caption-scene {
-  background:
-    radial-gradient(70% 60% at 80% 18%, rgb(255 186 128 / 0.5), transparent 70%),
-    radial-gradient(55% 50% at 12% 28%, rgb(118 156 232 / 0.32), transparent 72%),
-    radial-gradient(120% 60% at 50% 115%, rgb(14 12 20 / 0.85), transparent 70%),
-    linear-gradient(175deg, #56658c 0%, #3f4769 40%, #352f49 66%, #26212f 100%);
+  background-color: #3f4249;
+  background-image:
+    radial-gradient(90% 70% at 50% 20%, rgb(255 255 255 / 0.16), transparent 70%),
+    linear-gradient(180deg, #6b6f78 0%, #464a52 55%, #2c2e33 100%);
+  background-position: center;
+  background-size: cover;
 }
 
 /*

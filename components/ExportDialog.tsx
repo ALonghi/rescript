@@ -30,7 +30,7 @@ import {
 } from "./exportDialog/options";
 import CaptionOptions, { useClearRenderOnCaptionChange } from "./exportDialog/CaptionOptions";
 import { activeMediaEngine, exportMedia, type MediaEngine } from "@/lib/mediaEngine";
-import { exportCaptions } from "@/lib/captionTrack";
+import { measuredExportCaptions } from "@/lib/captionMeasure";
 import {
   discardNativeExport,
   revealNativeExport,
@@ -224,7 +224,7 @@ export default function ExportDialog() {
       setRenderEngine(await activeMediaEngine());
       const keeps = getKeepRanges(cuts, duration);
       const captions =
-        activeTab === "video" ? exportCaptions(useEditorStore.getState(), cuts, sourceVideo) : null;
+        activeTab === "video" ? await measuredExportCaptions(useEditorStore.getState(), cuts, sourceVideo) : null;
       const result = await exportMedia(
         videoFile,
         keeps,
