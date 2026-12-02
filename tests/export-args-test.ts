@@ -10,7 +10,9 @@ import {
   buildVideoExport,
   createProgressParser,
   defaultExportResolution,
+  frameRateArgs,
   parseExportRequest,
+  parseVideoFrameRate,
   progressRatio,
   scaleFilter,
 } from "../lib/exportArgs";
@@ -110,6 +112,38 @@ function main() {
     eq([plan.ext, plan.mime], ["webm", "video/webm"], "webm container");
   }
 
+  // Source frame rate: an output -r (native ffmpeg 6.1+ loses the rate at
+  // setpts and falls back to 25 fps). The filtergraph never changes, and an
+  // unknown rate leaves the command exactly as it was.
+  {
+    eq(buildVideoExport(ranges, { frameRate: null }), buildVideoExport(ranges, {}), "unknown rate changes nothing");
+    const plan = buildVideoExport(ranges, { frameRate: { num: 30000, den: 1001 } });
+    eq(plan.filter, buildVideoExport(ranges, {}).filter, "frame rate leaves the filtergraph alone");
+    eq(plan.codecArgs.slice(0, 4), ["-r", "30000/1001", "-c:v", "libx264"], "mp4 keeps the source rate");
+    const webm = buildVideoExport(ranges, { format: "webm", frameRate: { num: 25, den: 1 } });
+    eq(webm.codecArgs.slice(0, 4), ["-r", "25/1", "-c:v", "libvpx-vp9"], "webm keeps the source rate");
+    const vt = buildVideoExport(ranges, { frameRate: { num: 60, den: 1 } }, { h264Encoder: "h264_videotoolbox" });
+    eq(vt.codecArgs.slice(0, 3), ["-r", "60/1", "-c:v"], "VideoToolbox keeps the source rate");
+    eq(frameRateArgs({ num: 240, den: 1 }), ["-r", "240/1"], "240 fps slow motion is kept");
+    eq(frameRateArgs({ num: 1000, den: 1 }), [], "a 1k tbr timebase is not a frame rate");
+    eq(frameRateArgs({ num: 0, den: 1 }), [], "zero rate is unknown");
+    eq(frameRateArgs({ num: 30, den: 0 }), [], "zero denominator is unknown");
+    eq(frameRateArgs({ num: 29.97, den: 1 }), [], "non-integer ratio is unknown");
+    eq(frameRateArgs(null), [], "no rate");
+    // A still image held for minutes: ffmpeg prints four decimals. Unknown,
+    // never a zero rate that parseExportRequest would reject outright.
+    const still = "  Stream #0:0: Video: h264, yuv420p, 640x360, 1 kb/s, 0.0033 fps, 0.0033 tbr, 16k tbn";
+    eq(parseVideoFrameRate(still), null, "a sub-0.005 fps rate reads as unknown");
+    const stillRequest = parseExportRequest({
+      kind: "video",
+      keepRanges: ranges,
+      editedDuration: 3.25,
+      options: { withAudio: true, format: "mp4", resolution: "original", frameRate: parseVideoFrameRate(still) },
+    });
+    assert(stillRequest?.kind === "video", "a still-image video still exports natively");
+    eq(stillRequest.options.frameRate, null, "a still-image video exports with an unknown rate");
+  }
+
   eq(scaleFilter("original"), null, "original is not scaled");
   assert(scaleFilter("2160")?.includes("2160/min(iw,ih)"), "4K caps the short side at 2160");
   assert(scaleFilter("720")?.includes("720/min(iw,ih)"), "720p caps the short side at 720");
@@ -154,9 +188,22 @@ function main() {
       kind: "video",
       keepRanges: ranges,
       editedDuration: 3.25,
-      options: { withAudio: true, format: "mp4", resolution: "720" },
+      options: {
+        withAudio: true,
+        format: "mp4",
+        resolution: "720",
+        frameRate: { num: 30000, den: 1001 },
+      },
     };
     eq(parseExportRequest(video), video, "valid video request round-trips");
+    const unknownRate = { ...video, options: { ...video.options, frameRate: null } };
+    eq(parseExportRequest(unknownRate), unknownRate, "an unknown frame rate round-trips");
+    const withoutRate = { withAudio: true, format: "mp4", resolution: "720" };
+    eq(
+      parseExportRequest({ ...video, options: withoutRate })?.options,
+      unknownRate.options,
+      "a missing frame rate reads as unknown"
+    );
     const audio = {
       kind: "audio",
       keepRanges: ranges,
@@ -178,6 +225,10 @@ function main() {
       { ...video, options: { ...video.options, format: "mov" } },
       { ...video, options: { ...video.options, resolution: "480" } },
       { ...video, options: { ...video.options, withAudio: "yes" } },
+      { ...video, options: { ...video.options, frameRate: "30" } },
+      { ...video, options: { ...video.options, frameRate: { num: 30, den: 0 } } },
+      { ...video, options: { ...video.options, frameRate: { num: 29.97, den: 1 } } },
+      { ...video, options: { ...video.options, frameRate: { num: "30,scale=1:1", den: 1 } } },
       { ...audio, options: { format: "flac" } },
       { ...video, keepRanges: Array.from({ length: 20_001 }, (_, i) => ({ start: i, end: i + 0.5 })) },
     ];

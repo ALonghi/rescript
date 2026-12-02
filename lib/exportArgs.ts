@@ -34,6 +34,11 @@ export interface VideoExportOptions {
   withAudio?: boolean;
   format?: VideoExportFormat;
   resolution?: VideoExportResolution;
+  /**
+   * The source video's frame rate ({@link parseVideoFrameRate}), kept in the
+   * output. Null when unknown: ffmpeg then picks the rate itself.
+   */
+  frameRate?: FrameRate | null;
 }
 
 export interface AudioExportOptions {
@@ -114,7 +119,10 @@ function rateFromPrinted(value: string): FrameRate | null {
     if (Math.abs(n - (base * 1000) / 1001) < 0.006) return { num: base * 1000, den: 1001 };
   }
   if (Number.isInteger(n)) return { num: n, den: 1 };
-  return { num: Math.round(n * 100), den: 100 };
+  // Under 0.005 fps (a still held for minutes, printed "0.0033 tbr") rounds to
+  // 0/100: unknown, not a rate the export request would then refuse.
+  const num = Math.round(n * 100);
+  return num > 0 ? { num, den: 100 } : null;
 }
 
 /**
@@ -157,6 +165,38 @@ export function defaultExportResolution(
 ): VideoExportResolution {
   const shortSide = Math.min(width, height);
   return shortSide > 0 && shortSide <= SHORT_SIDE["1080"] ? "original" : "1080";
+}
+
+/**
+ * Fastest frame rate an export keeps. Phones film slow motion at 240; anything
+ * faster is a container's timestamp resolution rather than a real rate (a
+ * browser's MediaRecorder WebM reads as "1k tbr"), and an MP4 held at that
+ * would repeat every frame dozens of times.
+ */
+export const MAX_EXPORT_FRAME_RATE = 240;
+
+/**
+ * Output option that keeps the source's frame rate, or nothing when the rate
+ * is unknown or implausible (see {@link MAX_EXPORT_FRAME_RATE}).
+ *
+ * `setpts` clears the frame rate on its output in ffmpeg 6.1 and later, so the
+ * concat that joins the trims has none either and the encoder falls back to
+ * 25 fps: a 30 fps source lost every sixth frame. That's the desktop app's
+ * Windows, Intel Mac (both 6.1.1) and Linux (7.0.2) builds. The Apple Silicon
+ * build (6.0) and the wasm core (5.1) keep the rate, and there this changes
+ * nothing. An output `-r` rather than an `fps` filter: the encoder
+ * absorbs the sub-frame offset each cut between frames leaves, where the
+ * filter repeats a frame to fill it. Variable-frame-rate phone video is held
+ * at its nominal rate (the `tbr` parseVideoFrameRate prefers) instead of 25.
+ */
+export function frameRateArgs(rate: FrameRate | null | undefined): string[] {
+  if (!rate) return [];
+  const { num, den } = rate;
+  if (!Number.isSafeInteger(num) || !Number.isSafeInteger(den) || num <= 0 || den <= 0) {
+    return [];
+  }
+  if (num / den > MAX_EXPORT_FRAME_RATE) return [];
+  return ["-r", `${num}/${den}`];
 }
 
 /** Where an engine put the caption files, as paths its ffmpeg can open. */
@@ -210,7 +250,12 @@ export function captionFilter({ assPath, fontsDir, displaySize }: CaptionFiles):
  */
 export function buildVideoExport(
   keepRanges: TimeRange[],
-  { withAudio = true, format = "mp4", resolution = "original" }: VideoExportOptions = {},
+  {
+    withAudio = true,
+    format = "mp4",
+    resolution = "original",
+    frameRate = null,
+  }: VideoExportOptions = {},
   { x264Preset = "ultrafast", h264Encoder = "libx264" }: EncoderTuning = {},
   captions: CaptionFiles | null = null
 ): ExportPlan {
@@ -248,9 +293,11 @@ export function buildVideoExport(
   // yuv420p: a 10-bit or 4:2:2 source (HEVC from a phone, ProRes) otherwise
   // carries its pixel format through, and High10 / 4:2:2 H.264 or VP9 profile 2
   // doesn't play in QuickTime or most browsers.
+  const rate = frameRateArgs(frameRate);
   const codecArgs =
     format === "webm"
       ? [
+          ...rate,
           "-c:v", "libvpx-vp9",
           "-crf", "35",
           "-b:v", "0",
@@ -260,6 +307,7 @@ export function buildVideoExport(
           ...(withAudio ? ["-c:a", "libopus", "-b:a", "128k"] : []),
         ]
       : [
+          ...rate,
           ...(h264Encoder === "h264_videotoolbox"
             ? ["-c:v", "h264_videotoolbox", "-q:v", String(VIDEOTOOLBOX_QUALITY)]
             : ["-c:v", "libx264", "-preset", x264Preset, "-crf", "22"]),
@@ -346,6 +394,18 @@ function isFiniteNonNegative(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+/** A frame rate from across a process boundary: null (unknown) or a positive ratio. */
+function parseFrameRate(value: unknown): FrameRate | null | undefined {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "object") return undefined;
+  const { num, den } = value as Record<string, unknown>;
+  return isPositiveInteger(num) && isPositiveInteger(den) ? { num, den } : undefined;
+}
+
 /**
  * Validate an export request that crossed a process boundary. Returns null for
  * anything malformed, so the main process never builds a filtergraph out of
@@ -376,6 +436,8 @@ export function parseExportRequest(value: unknown): ExportRequest | null {
   if (kind === "video") {
     const { withAudio, format, resolution } = opts;
     if (typeof withAudio !== "boolean") return null;
+    const frameRate = parseFrameRate(opts.frameRate);
+    if (frameRate === undefined) return null;
     if (!VIDEO_FORMATS.includes(format as VideoExportFormat)) return null;
     if (!VIDEO_RESOLUTIONS.includes(resolution as VideoExportResolution)) return null;
     const rawCaptions = (value as Record<string, unknown>).captions;
@@ -389,6 +451,7 @@ export function parseExportRequest(value: unknown): ExportRequest | null {
         withAudio,
         format: format as VideoExportFormat,
         resolution: resolution as VideoExportResolution,
+        frameRate,
       },
       ...(captions ? { captions } : {}),
     };

@@ -19,6 +19,7 @@ import type {
 } from "./exportArgs";
 import type { TimeRange } from "./types";
 import type { CaptionBurnIn } from "./captionAss";
+import { videoFrameRateFor } from "./media";
 import {
   disableNativeMedia,
   nativeExtractAudio,
@@ -96,6 +97,8 @@ export async function exportMedia(
   onProgress: (ratio: number) => void,
   options: MediaExportOptions
 ): Promise<MediaExportResult> {
+  // Read while extracting the audio; both engines keep it in the output.
+  const frameRate = options.kind === "video" ? videoFrameRateFor(file) : null;
   if ((await activeMediaEngine()) === "native") {
     const request: ExportRequest =
       options.kind === "video"
@@ -107,6 +110,7 @@ export async function exportMedia(
               withAudio: options.withAudio,
               format: options.format,
               resolution: options.resolution,
+              frameRate,
             },
             ...(options.captions ? { captions: options.captions } : {}),
           }
@@ -133,6 +137,7 @@ export async function exportMedia(
             withAudio: options.withAudio,
             format: options.format,
             resolution: options.resolution,
+            frameRate,
           },
           options.captions ?? null
         );

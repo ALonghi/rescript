@@ -40,6 +40,12 @@ function assert(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
 }
 
+function eq(actual: unknown, expected: unknown, message: string) {
+  const a = JSON.stringify(actual);
+  const e = JSON.stringify(expected);
+  if (a !== e) throw new Error(`${message}\n  expected ${e}\n  actual   ${a}`);
+}
+
 const root = join(import.meta.dirname, "..");
 
 /** Duration of a media file, as ffmpeg itself reads it back. */
@@ -51,6 +57,28 @@ function probeDuration(bin: string, file: string): number {
   const last = matches.at(-1);
   assert(last, `could not read back ${file}:\n${out.stderr.slice(-2000)}`);
   return Number(last[1]) * 3600 + Number(last[2]) * 60 + Number(last[3]);
+}
+
+/**
+ * Video frame timestamps in seconds (one packet each; no decode) and the rate
+ * ffmpeg reads for `file`.
+ */
+function videoFrames(bin: string, file: string): { times: number[]; rate: FrameRate | null } {
+  const out = spawnSync(
+    bin,
+    ["-hide_banner", "-i", file, "-map", "0:v", "-c", "copy", "-f", "framecrc", "-"],
+    { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }
+  );
+  assert(out.status === 0, `could not count frames of ${file}:\n${out.stderr.slice(-2000)}`);
+  const tb = /^#tb 0: (\d+)\/(\d+)$/m.exec(out.stdout);
+  assert(tb, `no time base for ${file}`);
+  const times = out.stdout
+    .split("\n")
+    .filter((l) => /^\s*0,/.test(l))
+    .map((l) => (Number(l.split(",")[2]) * Number(tb[1])) / Number(tb[2]))
+    .sort((a, b) => a - b);
+  const rate = out.stderr.split(/\r?\n/).map(parseVideoFrameRate).find(Boolean) ?? null;
+  return { times, rate };
 }
 
 function staticChecks() {
@@ -271,6 +299,86 @@ async function main() {
       const plan = buildVideoExport(many, {}, { x264Preset: "veryfast" });
       assert(plan.filter.length > 32_768, "graph is past Windows' command-line limit");
       await render(bin, dir, input, plan, "many-cuts");
+    }
+
+    // Frame rate: a cut export keeps the source's rate and every frame of the
+    // kept ranges. setpts clears the rate in ffmpeg 6.1+, and without
+    // frameRate the encoder falls back to 25 fps, dropping every sixth frame
+    // of a 30 fps source.
+    {
+      const source = (name: string, video: string, extra: string[] = []) => {
+        const file = join(dir, `${name}.mp4`);
+        const made = spawnSync(bin, [
+          "-hide_banner", "-loglevel", "error",
+          "-f", "lavfi", "-i", video,
+          "-f", "lavfi", "-i", "sine=frequency=440:duration=6",
+          ...extra,
+          "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+          "-c:a", "aac", "-shortest", "-y", file,
+        ]);
+        assert(made.status === 0, `${name} fixture: ${made.stderr}`);
+        return file;
+      };
+      // Source frames whose timestamps fall in the kept ranges.
+      const keptFrames = (times: number[]) =>
+        times.filter((t) => ranges.some((r) => t >= r.start - 1e-6 && t < r.end - 1e-6)).length;
+
+      const cfr: Array<[string, string, FrameRate, string]> = [
+        ["30fps", "testsrc=size=320x240:rate=30:duration=6", { num: 30, den: 1 }, "mp4"],
+        ["30fps-webm", "testsrc=size=320x240:rate=30:duration=6", { num: 30, den: 1 }, "webm"],
+        ["ntsc", "testsrc=size=320x240:rate=30000/1001:duration=6", { num: 30000, den: 1001 }, "mp4"],
+      ];
+      for (const [name, video, expected, format] of cfr) {
+        const src = source(name, video);
+        const { times, rate: read } = videoFrames(bin, src);
+        eq(read, expected, `${name}: source rate as extraction reads it`);
+        const plan = buildVideoExport(ranges, { frameRate: read, format: format as "mp4" | "webm" }, { x264Preset: "veryfast" });
+        const { out } = await render(bin, dir, src, plan, `${name}-cut`);
+        const got = videoFrames(bin, out);
+        eq(got.rate, expected, `${name}: export keeps the source frame rate`);
+        const want = keptFrames(times);
+        assert(got.times.length === want, `${name}: expected ${want} frames, got ${got.times.length}`);
+        assert(Math.abs(probeDuration(bin, out) - kept) < 0.05, `${name}: duration unchanged`);
+      }
+
+      // Variable frame rate (a phone dipping under load): every fourth frame
+      // missing from 2–4 s. It reads as its nominal 30 (tbr), and comes out
+      // constant at that rate, gaps filled, instead of resampled to 25.
+      const vfr = source(
+        "vfr",
+        "testsrc=size=320x240:rate=30:duration=6,select='not(between(t,2,4)*eq(mod(n,4),0))'",
+        ["-fps_mode", "vfr"]
+      );
+      const vfrRate = videoFrames(bin, vfr).rate;
+      eq(vfrRate, { num: 30, den: 1 }, "VFR source reads as its nominal rate");
+      {
+        const plan = buildVideoExport(ranges, { frameRate: vfrRate }, { x264Preset: "veryfast" });
+        const got = videoFrames(bin, (await render(bin, dir, vfr, plan, "vfr-cut")).out);
+        eq(got.rate, { num: 30, den: 1 }, "VFR export is constant at the nominal rate");
+        const frames = got.times.length;
+        assert(Math.abs(frames - kept * 30) <= ranges.length, `VFR export: ~${kept * 30} frames, got ${frames}`);
+      }
+
+      // Unknown rate: the graph ffmpeg always ran, and ffmpeg's own choice.
+      // From 6.1 `setpts` clears the rate and the encoder falls back to 25 fps
+      // (the Windows, Intel Mac and Linux builds); 6.0 (Apple Silicon) keeps
+      // the source's 30.
+      {
+        const plan = buildVideoExport(ranges, { frameRate: null }, { x264Preset: "veryfast" });
+        const src = join(dir, "30fps.mp4");
+        const got = videoFrames(bin, (await render(bin, dir, src, plan, "unknown-rate")).out);
+        const version = /version n?(\d+)\.(\d+)/.exec(
+          spawnSync(bin, ["-hide_banner", "-version"], { encoding: "utf8" }).stdout
+        );
+        assert(version, "ffmpeg -version names a version");
+        const [major, minor] = [Number(version[1]), Number(version[2])];
+        const clearsRate = major > 6 || (major === 6 && minor >= 1);
+        eq(
+          got.rate,
+          clearsRate ? { num: 25, den: 1 } : { num: 30, den: 1 },
+          `unknown rate keeps ffmpeg ${major}.${minor}'s own choice`
+        );
+      }
     }
 
     // Extraction: 16 kHz mono f32 — 6s is 96000 samples.

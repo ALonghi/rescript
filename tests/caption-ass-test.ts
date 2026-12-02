@@ -38,6 +38,7 @@ import {
   captionFilter,
   escapeFilterValue,
   parseExportRequest,
+  parseVideoFrameRate,
 } from "../lib/exportArgs";
 import {
   nativeExportArgs,
@@ -381,6 +382,28 @@ function makeSource(bin: string, dir: string): string {
   return src;
 }
 
+/** The source's frame rate, as extraction reads it (30 fps). */
+const RATE = { num: 30, den: 1 };
+
+/**
+ * A cut export keeps the source's 30 fps, with every source frame of the kept
+ * ranges: the engines differ (native ffmpeg 7, wasm 5.1), the output must not.
+ */
+function verifyFrameRate(bin: string, label: string, file: string) {
+  const out = spawnSync(bin, ["-hide_banner", "-i", file, "-map", "0:v", "-c", "copy", "-f", "framecrc", "-"], {
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  assert(out.status === 0, `${label}: read back frames: ${out.stderr.slice(-1000)}`);
+  const rate = out.stderr.split(/\r?\n/).map(parseVideoFrameRate).find(Boolean) ?? null;
+  eq(rate, RATE, `${label}: export keeps the source frame rate`);
+  const frames = out.stdout.split("\n").filter((l) => /^\s*0,/.test(l)).length;
+  // Source frames at k/30 s that fall in [start, end) of a kept range.
+  const first = (t: number) => Math.ceil(t * 30 - 1e-6);
+  const want = keeps.reduce((n, r) => n + first(r.end) - first(r.start), 0);
+  eq(frames, want, `${label}: every kept frame, no more`);
+}
+
 function grabFrame(bin: string, file: string, t: number): Uint8Array {
   const out = spawnSync(bin, [
     "-hide_banner", "-loglevel", "error", "-ss", t.toFixed(3), "-i", file,
@@ -397,7 +420,7 @@ async function nativeRender(bin: string, dir: string) {
   const job = await prepareCaptionJob(jobDir, burnIn, resolveCaptionFontsDir({
     packaged: false, resourcesPath: "", repoRoot: root,
   }));
-  const plan = buildVideoExport(keeps, { withAudio: true }, { x264Preset: "veryfast" }, job.files);
+  const plan = buildVideoExport(keeps, { withAudio: true, frameRate: RATE }, { x264Preset: "veryfast" }, job.files);
   const graph = join(dir, "graph.txt");
   writeFileSync(graph, plan.filter);
   const out = join(dir, "native.mp4");
@@ -410,6 +433,7 @@ async function nativeRender(bin: string, dir: string) {
   assert(outcome.ok, `native caption export failed:\n${outcome.ok ? "" : outcome.stderrTail}`);
   assert(!logs.some((l) => /fontconfig (error|warning)/i.test(l)), "private fontconfig: no host config noise");
   verifyFrames("native", checks.map((c) => grabFrame(bin, out, c.t)));
+  verifyFrameRate(bin, "native", out);
   return out;
 }
 
@@ -441,7 +465,7 @@ async function wasmRender(dir: string, grabber: string) {
   core.FS.mkdir("/caption-fonts");
   core.FS.writeFile(`/caption-fonts/${font.file}`, readFileSync(join(root, "assets", "caption-fonts", font.file)));
   core.FS.writeFile("/captions.ass", new TextEncoder().encode(buildCaptionAss(burnIn)));
-  const plan = buildVideoExport(keeps, { withAudio: true }, {}, {
+  const plan = buildVideoExport(keeps, { withAudio: true, frameRate: RATE }, {}, {
     assPath: "/captions.ass",
     fontsDir: "/caption-fonts",
     displaySize: burnIn.track.frame,
@@ -454,6 +478,7 @@ async function wasmRender(dir: string, grabber: string) {
   const out = join(dir, "wasm.mp4");
   writeFileSync(out, core.FS.readFile("/out.mp4"));
   verifyFrames("wasm", checks.map((c) => grabFrame(grabber, out, c.t)));
+  verifyFrameRate(grabber, "wasm", out);
 }
 
 async function renderTests() {

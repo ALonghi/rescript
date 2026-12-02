@@ -501,6 +501,7 @@ export async function exportVideo(
     withAudio = true,
     format = "mp4",
     resolution = "original",
+    frameRate = null,
   }: VideoExportOptions = {},
   captions: CaptionBurnIn | null = null
 ): Promise<Blob> {
@@ -514,7 +515,7 @@ export async function exportVideo(
   const captionFiles = captions ? await writeCaptionFiles(ffmpeg, captions) : [];
   const plan = buildVideoExport(
     keepRanges,
-    { withAudio, format, resolution },
+    { withAudio, format, resolution, frameRate },
     {},
     captions
       ? { assPath: CAPTION_ASS_PATH, fontsDir: CAPTION_FONTS_DIR, displaySize: captions.track.frame }
