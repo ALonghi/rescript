@@ -1,10 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useEditorStore } from "@/lib/store";
 import { cutRangeAt, PLAYHEAD_EPSILON_S } from "@/lib/edits";
 import { useCutRanges } from "@/hooks/useCutRanges";
 import { PlaybackRateHud } from "./PlaybackSpeedControl";
+import CaptionOverlay from "./CaptionOverlay";
+import type { FrameSize } from "@/lib/captionStyle";
 
 /**
  * Owns the <video>/<audio> element and the cut-skipping playback loop.
@@ -22,6 +24,8 @@ export default function MediaPreview() {
 
   const mediaRef = useRef<HTMLMediaElement | null>(null);
   const isAudio = mediaKind === "audio";
+  /** The video's frame size, once known: the caption overlay's coordinate space. */
+  const [frame, setFrame] = useState<FrameSize | null>(null);
   const cutsRef = useRef(cuts);
   useEffect(() => {
     cutsRef.current = cuts;
@@ -91,17 +95,28 @@ export default function MediaPreview() {
           from inside the frame below, which shrink-wraps the picture: overlays
           then sit on the video itself, not on the letterbox around it. */}
       <div className="flex min-h-0 flex-1 items-center justify-center [container-type:size]">
-        <div className="relative">
+        {/* data-playback: pressing the video (play / pause) leaves the caption
+            panel open, so captions can be watched while they're tuned. */}
+        <div className="relative" data-playback>
           <video
             ref={refCb}
             src={mediaUrl}
             playsInline
             onClick={togglePlay}
-            onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+            onLoadedMetadata={(e) => {
+              const video = e.currentTarget;
+              setDuration(video.duration);
+              setFrame(
+                video.videoWidth > 0 && video.videoHeight > 0
+                  ? { width: video.videoWidth, height: video.videoHeight }
+                  : null
+              );
+            }}
             onPlay={() => setPlaying(true)}
             onPause={() => setPlaying(false)}
             className="block max-h-[100cqh] max-w-[100cqw] cursor-pointer rounded-sm bg-black shadow-lg shadow-zinc-900/10 dark:shadow-black/40"
           />
+          {frame && <CaptionOverlay frame={frame} />}
           <PlaybackRateHud />
         </div>
       </div>

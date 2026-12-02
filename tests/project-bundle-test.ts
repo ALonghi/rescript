@@ -6,6 +6,7 @@
  */
 
 import type { Word } from "../lib/types";
+import { CAPTION_PRESETS } from "../lib/captionStyle";
 import { createFakeIndexedDb } from "./fakeIndexedDb";
 import { BundleError, type BundleErrorCode } from "../lib/bundle/errors";
 import { bundleErrorMessage, bundlePhaseLabel } from "../lib/bundle/messages";
@@ -253,6 +254,28 @@ async function manifestTests() {
     const parsed = parseManifest(text);
     assert(parsed.project.manualCuts.length === 0 && parsed.project.speakers.length === 0, "defaults");
     assert(({} as Record<string, unknown>).polluted === undefined, "no prototype pollution");
+    assert(!("captions" in parsed.project), "no captions in, none out");
+  }
+  // Caption settings travel with the project, read leniently.
+  {
+    const captions = {
+      enabled: true,
+      preset: "karaoke" as const,
+      style: { ...CAPTION_PRESETS.karaoke, size: 11 },
+    };
+    const built = buildManifest({ ...source(), captions }, {
+      includeMedia: false,
+      sampleHash: null,
+      appVersion: "9.9.9",
+    });
+    const parsed = parseManifest(JSON.stringify(built));
+    assert(JSON.stringify(parsed.project.captions) === JSON.stringify(captions), "captions round-trip");
+    const m = JSON.parse(JSON.stringify(built)) as LooseJson;
+    m.project.captions.style.size = 999;
+    m.project.captions.style.font = "unknown-font";
+    const lenient = parseManifest(JSON.stringify(m)).project.captions;
+    assert(lenient?.enabled === true && lenient.preset === "karaoke", "valid fields kept");
+    assert(lenient?.style.size === CAPTION_PRESETS.karaoke.size, "an invalid field falls back, not the file");
   }
 }
 

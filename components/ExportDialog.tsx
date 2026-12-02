@@ -19,7 +19,18 @@ import {
   type VideoExportFormat,
   type VideoExportResolution,
 } from "@/lib/exportArgs";
+import {
+  AUDIO_FORMATS,
+  DOC_FORMATS,
+  SUBTITLE_FORMATS,
+  TEXT_FORMATS,
+  TIMELINE_HELP_KEY,
+  VIDEO_FORMATS,
+  VIDEO_RESOLUTIONS,
+} from "./exportDialog/options";
+import CaptionOptions, { useClearRenderOnCaptionChange } from "./exportDialog/CaptionOptions";
 import { activeMediaEngine, exportMedia, type MediaEngine } from "@/lib/mediaEngine";
+import { exportCaptions } from "@/lib/captionTrack";
 import {
   discardNativeExport,
   revealNativeExport,
@@ -57,59 +68,6 @@ export function revealLabelKey():
   if (platform === "win32") return "export.showInExplorer";
   return "export.showInFolder";
 }
-
-/** Document formats that support an optional timestamps toggle. */
-const DOC_FORMATS = new Set<TranscriptFormat>(["txt", "md", "docx", "pdf"]);
-/** Caption formats that support the short-cues toggle. */
-const SUBTITLE_FORMATS = new Set<TranscriptFormat>(["srt", "vtt"]);
-
-const VIDEO_FORMATS: { value: VideoExportFormat; label: string }[] = [
-  { value: "mp4", label: "MP4" },
-  { value: "webm", label: "WebM" },
-];
-
-const VIDEO_RESOLUTIONS: { value: VideoExportResolution; label: string }[] = [
-  { value: "original", label: "Original" },
-  { value: "720", label: "720p" },
-  { value: "1080", label: "1080p" },
-  { value: "2160", label: "4K" },
-];
-
-const AUDIO_FORMATS: { value: AudioExportFormat; label: string }[] = [
-  { value: "m4a", label: "M4A" },
-  { value: "mp3", label: "MP3" },
-  { value: "wav", label: "WAV" },
-];
-
-/** Transcript + subtitle formats in one list (timestamps optional on docs). */
-const TEXT_FORMATS: { value: TranscriptFormat; label: string }[] = [
-  { value: "txt", label: "TXT" },
-  { value: "md", label: "MD" },
-  { value: "docx", label: "DOCX" },
-  { value: "pdf", label: "PDF" },
-  { value: "srt", label: "SRT" },
-  { value: "vtt", label: "VTT" },
-  { value: "json", label: "JSON" },
-];
-
-const TIMELINE_HELP_KEY: Record<
-  TimelineExportFormat,
-  | "export.timelineHelpResolve"
-  | "export.timelineHelpPremiere"
-  | "export.timelineHelpFcpx"
-  | "export.timelineHelpAaf"
-  | "export.timelineHelpReaper"
-  | "export.timelineHelpSamplitude"
-  | "export.timelineHelpBlender"
-> = {
-  resolve: "export.timelineHelpResolve",
-  premiere: "export.timelineHelpPremiere",
-  fcpx: "export.timelineHelpFcpx",
-  aaf: "export.timelineHelpAaf",
-  reaper: "export.timelineHelpReaper",
-  samplitude: "export.timelineHelpSamplitude",
-  blender: "export.timelineHelpBlender",
-};
 
 export default function ExportDialog() {
   const { t } = useI18n();
@@ -204,6 +162,7 @@ export default function ExportDialog() {
     setExportResult(null);
     setProgress(0);
   }, [setExportResult]);
+  useClearRenderOnCaptionChange(activeTab === "video", clearMediaExport);
 
   const selectTab = useCallback(
     (next: ExportTab) => {
@@ -264,6 +223,8 @@ export default function ExportDialog() {
     try {
       setRenderEngine(await activeMediaEngine());
       const keeps = getKeepRanges(cuts, duration);
+      const captions =
+        activeTab === "video" ? exportCaptions(useEditorStore.getState(), cuts, sourceVideo) : null;
       const result = await exportMedia(
         videoFile,
         keeps,
@@ -276,6 +237,7 @@ export default function ExportDialog() {
               withAudio: hasAudioTrack,
               format: videoFormat,
               resolution,
+              captions,
             }
       );
       setRenderEngine(result.engine);
@@ -310,6 +272,7 @@ export default function ExportDialog() {
     audioFormat,
     videoFormat,
     resolution,
+    sourceVideo,
     setStatus,
     setExportResult,
   ]);
@@ -538,6 +501,7 @@ export default function ExportDialog() {
               disabled={exporting}
               onChange={setResolutionOption}
             />
+            <CaptionOptions disabled={exporting} />
           </div>
         )}
 

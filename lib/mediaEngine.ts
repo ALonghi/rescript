@@ -18,6 +18,7 @@ import type {
   VideoExportResolution,
 } from "./exportArgs";
 import type { TimeRange } from "./types";
+import type { CaptionBurnIn } from "./captionAss";
 import {
   disableNativeMedia,
   nativeExtractAudio,
@@ -41,6 +42,8 @@ export type MediaExportOptions =
       withAudio: boolean;
       format: VideoExportFormat;
       resolution: VideoExportResolution;
+      /** Captions to burn in (`captionBurnIn` in lib/captionTrack.ts); null for none. */
+      captions?: CaptionBurnIn | null;
     }
   | { kind: "audio"; format: AudioExportFormat };
 
@@ -105,6 +108,7 @@ export async function exportMedia(
               format: options.format,
               resolution: options.resolution,
             },
+            ...(options.captions ? { captions: options.captions } : {}),
           }
         : { kind: "audio", keepRanges, editedDuration, options: { format: options.format } };
     try {
@@ -120,10 +124,17 @@ export async function exportMedia(
       ? await wasm.exportAudio(file, keepRanges, editedDuration, onProgress, {
           format: options.format,
         })
-      : await wasm.exportVideo(file, keepRanges, editedDuration, onProgress, {
-          withAudio: options.withAudio,
-          format: options.format,
-          resolution: options.resolution,
-        });
+      : await wasm.exportVideo(
+          file,
+          keepRanges,
+          editedDuration,
+          onProgress,
+          {
+            withAudio: options.withAudio,
+            format: options.format,
+            resolution: options.resolution,
+          },
+          options.captions ?? null
+        );
   return { engine: "wasm", blob };
 }

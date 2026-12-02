@@ -19,6 +19,7 @@ import { FloatingPortal } from "@floating-ui/react";
 import { useEditorStore } from "@/lib/store";
 import { isDisfluencyPlaceholder } from "@/lib/disfluencies";
 import TranscriptToolsMenu from "./TranscriptToolsMenu";
+import CaptionsMenu from "./captions/CaptionsMenu";
 import {
   isTranscriptFile,
   parseTranscriptFile,
@@ -374,6 +375,7 @@ export default function TranscriptPanel() {
               )}
             </span>
           )}
+          <CaptionsMenu />
           {status === "ready" && <TranscriptToolsMenu />}
           {(status === "ready" || status === "error" || status === "transcribing") && (
             <>

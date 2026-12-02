@@ -1,0 +1,322 @@
+/**
+ * Burned-in caption layout: the shared cue builder (lib/captionCues.ts), the
+ * mapping of words across cuts, and how a transcript becomes a caption track
+ * (lib/captionTrack.ts) — grouped on the edited timeline, timed in original
+ * media time. Also the style model's validation and metrics.
+ */
+import { buildCues, splitCueLines, wrapCueLines, type CueLayout } from "../lib/captionCues";
+import {
+  buildCaptionTrack,
+  captionBurnIn,
+  captionCueLayout,
+  captionWords,
+  editedClock,
+} from "../lib/captionTrack";
+import {
+  CAPTION_PRESETS,
+  CAPTION_PRESET_IDS,
+  captionMetrics,
+  captionPresetModified,
+  DEFAULT_CAPTION_SETTINGS,
+  normalizeCaptionSettings,
+  parseCaptionStyle,
+  type CaptionStyle,
+} from "../lib/captionStyle";
+import { getCutRanges, originalToEdited } from "../lib/edits";
+import type { Word } from "../lib/types";
+
+function assert(value: unknown, message: string): asserts value {
+  if (!value) throw new Error(message);
+}
+
+function eq(actual: unknown, expected: unknown, message: string) {
+  const a = JSON.stringify(actual);
+  const e = JSON.stringify(expected);
+  if (a !== e) throw new Error(`${message}\n  expected ${e}\n  actual   ${a}`);
+}
+
+function near(actual: number, expected: number, message: string, eps = 1e-6) {
+  if (Math.abs(actual - expected) > eps) {
+    throw new Error(`${message}: expected ${expected}, got ${actual}`);
+  }
+}
+
+let nextId = 0;
+function word(text: string, start: number, end: number, extra: Partial<Word> = {}): Word {
+  return { id: nextId++, text, start, end, speaker: 0, deleted: false, ...extra };
+}
+
+/** Evenly spoken words, `step` apart, each `len` long. */
+function sentence(text: string, start: number, step = 0.4, len = 0.3): Word[] {
+  return text.split(" ").map((t, i) => word(t, start + i * step, start + i * step + len));
+}
+
+const LANDSCAPE = { width: 1920, height: 1080 };
+const PORTRAIT = { width: 1080, height: 1920 };
+const classic = CAPTION_PRESETS.classic;
+
+function cueLayoutTests() {
+  // A one-line budget is a hard budget: no cue wraps past it.
+  const layout: CueLayout = { lineChars: 20, maxLines: 1, maxDuration: 10, gap: 0.75 };
+  const words = sentence(
+    "so today we are going to talk about the new caption exporter and why it matters now.",
+    0
+  );
+  const cues = buildCues(words, layout);
+  assert(cues.length > 1, "long text splits into several one-line cues");
+  for (const cue of cues) {
+    eq(wrapCueLines(cue.text, 20).length, 1, `"${cue.text}" fits one 20-char line`);
+    eq(cue.words.map((w) => w.text).join(" "), cue.text, "cue keeps its words");
+  }
+  eq(
+    cues.flatMap((c) => c.words.map((w) => w.id)),
+    words.map((w) => w.id),
+    "every word lands in exactly one cue, in order"
+  );
+
+  // Sentence ends and pauses split; speaker changes split.
+  const mixed = [
+    ...sentence("Hello there.", 0),
+    ...sentence("How are", 1),
+    word("you", 3.5, 3.8),
+    word("fine", 3.9, 4.2, { speaker: 1 }),
+  ];
+  eq(
+    buildCues(mixed, { lineChars: 42, maxLines: 2, maxDuration: 5, gap: 0.75 }).map(
+      (c) => c.text
+    ),
+    ["Hello there.", "How are", "you", "fine"],
+    "sentence end, pause and speaker change each start a cue"
+  );
+
+  // Balanced lines: no stub on the last line.
+  const lines = splitCueLines(
+    "the quick brown fox jumps over".split(" ").map((text) => ({ text })),
+    25
+  );
+  eq(
+    lines.map((l) => l.map((w) => w.text).join(" ")),
+    ["the quick brown", "fox jumps over"],
+    "lines are balanced"
+  );
+  eq(
+    splitCueLines([{ text: "short" }], 10).map((l) => l.length),
+    [1],
+    "a single word is one line"
+  );
+  eq(
+    splitCueLines([{ text: "unbreakablylongword" }, { text: "x" }], 8).map((l) => l.length),
+    [1, 1],
+    "an over-long word gets its own line"
+  );
+  console.log("cue layout: ok");
+}
+
+function timeMappingTests() {
+  // editedClock agrees with lib/edits originalToEdited everywhere.
+  let seed = 3;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  for (let trial = 0; trial < 50; trial++) {
+    const cuts = [];
+    let t = rnd() * 2;
+    for (let i = 0; i < 30; i++) {
+      const len = 0.05 + rnd() * 2;
+      cuts.push({ start: t, end: t + len });
+      t += len + 0.01 + rnd() * 3;
+    }
+    const clock = editedClock(cuts);
+    for (let i = 0; i < 200; i++) {
+      const x = rnd() * (t + 2);
+      near(clock.toEdited(x), originalToEdited(x, cuts), `toEdited(${x})`, 1e-9);
+      eq(clock.inCut(x), cuts.some((c) => x >= c.start && x < c.end), `inCut(${x})`);
+    }
+  }
+
+  // Which words caption, and their edited times.
+  const words = [
+    word("keep", 0, 0.5),
+    word("gone", 0.6, 1.0, { deleted: true }),
+    word("...", 1.1, 1.6),
+    word("after", 2.0, 2.4),
+    word("bladed", 3.0, 3.4), // midpoint inside a manual cut → dropped
+    word("half", 3.9, 4.5), // midpoint 4.2 outside the cut ending at 4.0 → kept
+    word("   ", 5, 5.2), // empty text
+  ];
+  const cuts = getCutRanges(words, 10, [{ id: 1, start: 2.9, end: 4.0 }]);
+  const cw = captionWords(words, cuts);
+  eq(
+    cw.map((w) => w.text),
+    ["keep", "after", "half"],
+    "deleted, placeholder, cut-out and empty words are excluded"
+  );
+  for (const w of cw) {
+    near(w.start, originalToEdited(w.source.start, cuts), `${w.text} start maps through cuts`);
+    near(w.end, originalToEdited(w.source.end, cuts), `${w.text} end maps through cuts`);
+  }
+  eq(captionWords(words, cuts, { uppercase: true })[0].text, "KEEP", "uppercase");
+  console.log("time mapping: ok");
+}
+
+function trackTests() {
+  // A long pause that was cut away doesn't split the caption; one that's
+  // kept does. Grouping runs on the edited timeline…
+  const words = [
+    ...sentence("we cut the", 0), // 0.0 … 1.1
+    ...sentence("pause here", 4), // 4.0 … 4.7 — a 2.9 s pause before it
+  ];
+  const pause = { start: 1.15, end: 3.95 };
+  const cutTrack = buildCaptionTrack(words, [pause], classic, LANDSCAPE);
+  eq(cutTrack.cues.length, 1, "a cut-out pause doesn't split the caption");
+  const keptTrack = buildCaptionTrack(words, [], classic, LANDSCAPE);
+  eq(keptTrack.cues.length, 2, "a kept pause splits the caption");
+
+  // …but the times are original media times, for frames before the trim.
+  const cue = cutTrack.cues[0];
+  eq(cue.start, 0, "cue starts at its first word's source time");
+  const flat = cue.lines.flat();
+  eq(flat.map((w) => w.text), ["we", "cut", "the", "pause", "here"], "words in order");
+  eq(
+    flat.map((w) => w.start),
+    words.map((w) => w.start),
+    "word times stay in original media time"
+  );
+  assert(cue.end >= words[words.length - 1].end, "cue lasts through its last word");
+
+  // Kept pause: the first cue lingers a little, then clears before the next.
+  const [a, b] = keptTrack.cues;
+  assert(a.end > words[2].end && a.end <= words[2].end + 0.4 + 1e-9, "lingers ≤ 0.4 s");
+  assert(a.end <= b.start, "cues don't overlap");
+
+  // A short pause holds the caption until the next one, without a blank frame.
+  const held = buildCaptionTrack(
+    [...sentence("First sentence here.", 0), ...sentence("Second one.", 1.5)],
+    [],
+    classic,
+    LANDSCAPE
+  );
+  eq(held.cues.length, 2, "sentence split");
+  eq(held.cues[0].end, held.cues[1].start, "held through a short pause");
+
+  // Sorted, non-overlapping, word times inside their cue — over a big random edit.
+  let seed = 11;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const many: Word[] = [];
+  let t = 0;
+  const vocab = ["alpha", "beta.", "gamma", "delta", "...", "epsilon,", "zeta?", "eta"];
+  for (let i = 0; i < 2000; i++) {
+    const d = 0.1 + rnd() * 0.5;
+    many.push(
+      word(vocab[Math.floor(rnd() * vocab.length)], t, t + d, {
+        deleted: rnd() < 0.1,
+        speaker: rnd() < 0.03 ? 1 : 0,
+      })
+    );
+    t += d + rnd() * (rnd() < 0.1 ? 2 : 0.2);
+  }
+  const manual = Array.from({ length: 40 }, (_, i) => ({ id: i, start: i * 20 + 3, end: i * 20 + 4.5 }));
+  const manyCuts = getCutRanges(many, t, manual);
+  for (const style of CAPTION_PRESET_IDS.map((id) => CAPTION_PRESETS[id])) {
+    for (const frame of [LANDSCAPE, PORTRAIT]) {
+      const track = buildCaptionTrack(many, manyCuts, style, frame);
+      const { lineChars } = captionCueLayout(style, frame);
+      let prevEnd = 0;
+      for (const c of track.cues) {
+        assert(c.start >= prevEnd - 1e-9, "sorted and non-overlapping");
+        assert(c.end > c.start, "positive duration");
+        prevEnd = c.end;
+        assert(c.lines.length >= 1 && c.lines.length <= style.lines, "within the line budget");
+        for (const line of c.lines) {
+          const text = line.map((w) => w.text).join(" ");
+          assert(text.length <= lineChars || line.length === 1, `"${text}" fits ${lineChars}`);
+        }
+        let prevWord = c.start;
+        for (const w of c.lines.flat()) {
+          assert(w.start >= c.start && w.start <= c.end, "word inside its cue");
+          assert(w.start >= prevWord - 1e-9, "word times ascend");
+          prevWord = w.start;
+          assert(!w.text.includes("..."), "no disfluency placeholders");
+        }
+      }
+      const shown = track.cues.flatMap((c) => c.lines.flat()).length;
+      eq(shown, captionWords(many, manyCuts).length, "every captioned word appears once");
+    }
+  }
+
+  // Aspect ratio: a vertical video gets shorter lines than a landscape one.
+  const land = captionCueLayout(classic, LANDSCAPE).lineChars;
+  const port = captionCueLayout(classic, PORTRAIT).lineChars;
+  assert(port < land, `portrait lines (${port}) shorter than landscape (${land})`);
+  assert(land <= 42 && port >= 8, "line length clamped");
+  assert(
+    captionCueLayout(CAPTION_PRESETS.karaoke, LANDSCAPE).lineChars <= 22,
+    "one-line styles show a short phrase at a time"
+  );
+
+  // Nothing to burn in.
+  eq(captionBurnIn([], [], classic, LANDSCAPE), null, "no words → null");
+  eq(captionBurnIn(words, [], classic, { width: 0, height: 0 }), null, "unknown frame → null");
+  assert(captionBurnIn(words, [], classic, LANDSCAPE), "words → burn-in");
+  console.log("caption track: ok");
+}
+
+function styleTests() {
+  for (const id of CAPTION_PRESET_IDS) {
+    eq(parseCaptionStyle(CAPTION_PRESETS[id]), CAPTION_PRESETS[id], `preset ${id} is valid`);
+  }
+  const bad: Array<[string, Partial<Record<keyof CaptionStyle, unknown>>]> = [
+    ["font", { font: "comic-sans" }],
+    ["size", { size: 99 }],
+    ["size NaN", { size: Number.NaN }],
+    ["color", { color: "red" }],
+    ["color injection", { color: "#ffffff}{\\b1" }],
+    ["outline", { outlineWidth: -1 }],
+    ["opacity", { boxOpacity: 2 }],
+    ["position", { position: "left" }],
+    ["lines", { lines: 3 }],
+    ["highlight", { highlight: "glow" }],
+    ["uppercase", { uppercase: "yes" }],
+  ];
+  for (const [label, patch] of bad) {
+    eq(parseCaptionStyle({ ...classic, ...patch }), null, `rejects bad ${label}`);
+  }
+  eq(parseCaptionStyle(null), null, "rejects null");
+
+  // Saved projects: missing → defaults; partial / invalid fields fall back field by field.
+  eq(normalizeCaptionSettings(undefined), DEFAULT_CAPTION_SETTINGS, "older saves get defaults");
+  const restored = normalizeCaptionSettings({
+    enabled: true,
+    preset: "karaoke",
+    style: { size: 12, color: "nope", font: "inter", extra: 1 },
+  });
+  eq(restored.enabled, true, "enabled restored");
+  eq(restored.preset, "karaoke", "preset restored");
+  eq(restored.style.size, 12, "valid field kept");
+  eq(restored.style.font, "inter", "valid font kept");
+  eq(restored.style.color, CAPTION_PRESETS.karaoke.color, "invalid field from preset");
+  assert(!("extra" in restored.style), "unknown fields dropped");
+  eq(normalizeCaptionSettings({ preset: "nope" }).preset, "classic", "unknown preset → default");
+  assert(captionPresetModified(restored), "tweaked style reads as modified");
+  assert(
+    !captionPresetModified({ enabled: true, preset: "boxed", style: CAPTION_PRESETS.boxed }),
+    "untouched preset isn't modified"
+  );
+
+  // Metrics follow the short side, so a portrait 1080×1920 frame gets the
+  // same type size as a landscape 1920×1080 one.
+  const l = captionMetrics(classic, LANDSCAPE);
+  const p = captionMetrics(classic, PORTRAIT);
+  near(l.emPx, 1080 * 0.055, "em is size% of the short side");
+  near(p.emPx, l.emPx, "same em portrait / landscape");
+  assert(p.marginYPx > l.marginYPx, "portrait keeps captions higher above the bottom");
+  near(l.assFontSize * 2048 / (1984 + 494), l.emPx, "libass size converts to the same em");
+  const boxed = captionMetrics(CAPTION_PRESETS.boxed, LANDSCAPE);
+  eq(boxed.outlinePx, 0, "no outline with a box");
+  assert(boxed.boxPaddingPx > 0, "box padding");
+  console.log("caption style: ok");
+}
+
+cueLayoutTests();
+timeMappingTests();
+trackTests();
+styleTests();
+console.log("ALL CAPTION CUE TESTS PASSED");

@@ -27,6 +27,14 @@ import {
   trimEdgeResult,
 } from "./edits";
 import { isModelId, loadModelPreference, saveModelPreference } from "./models";
+import { normalizeCaptionSettings } from "./captionStyle";
+import { CAPTIONS_INITIAL, createCaptionsSlice, type CaptionsSlice } from "./store/captionsSlice";
+import {
+  disposeExportResult,
+  releaseMediaResources,
+  sameExportResource,
+  type ExportResult,
+} from "./store/exportResult";
 import {
   applyPlaybackRate,
   DEFAULT_PLAYBACK_RATE,
@@ -53,12 +61,7 @@ import {
   getProject,
   type SaveError,
 } from "./projects";
-import {
-  cancelNativeJobs,
-  discardNativeExport,
-  releaseNativeMedia,
-  setSourceHint,
-} from "./nativeMedia";
+import { setSourceHint } from "./nativeMedia";
 import {
   addSpeaker as addSpeakerEntry,
   findSpeakerByName,
@@ -70,37 +73,7 @@ import {
   speakersFromWords,
 } from "./speakers";
 
-/**
- * A finished media export. The web build holds it as a Blob URL; the desktop
- * app's native engine leaves it as a file in the main process's temp dir until
- * the user saves it (`savedName` once they have).
- */
-export type ExportResult =
-  | { kind: "blob"; url: string }
-  | { kind: "file"; outputId: string; size: number; savedName?: string };
-
-/** Whether two results refer to the same underlying URL / rendered file. */
-function sameExportResource(a: ExportResult, b: ExportResult): boolean {
-  if (a.kind === "blob") return b.kind === "blob" && a.url === b.url;
-  return b.kind === "file" && a.outputId === b.outputId;
-}
-
-/** Free whatever an export result holds onto. */
-function disposeExportResult(result: ExportResult | null): void {
-  if (!result) return;
-  if (result.kind === "blob") URL.revokeObjectURL(result.url);
-  else discardNativeExport(result.outputId);
-}
-
-/**
- * Leaving a file behind: stop its native jobs, drop its render and hand back
- * its registration (deleting the staged copy, if one was made).
- */
-function releaseMediaResources(file: File | null, result: ExportResult | null): void {
-  cancelNativeJobs();
-  disposeExportResult(result);
-  releaseNativeMedia(file);
-}
+export type { ExportResult } from "./store/exportResult";
 
 interface PendingTranscript {
   name: string;
@@ -129,7 +102,10 @@ export type HomeNotice = {
   name: string;
 };
 
-interface EditorState {
+// Burned-in captions live in their own slice (lib/store/captionsSlice.ts).
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface EditorState extends CaptionsSlice {}
+export interface EditorState {
   // Media
   videoFile: File | null;
   mediaUrl: string | null;
@@ -433,7 +409,7 @@ function pushEdit(
   bumpAutosave();
 }
 
-export const useEditorStore = create<EditorState>((set, get) => ({
+export const useEditorStore = create<EditorState>((set, get, api) => ({
   videoFile: null,
   mediaUrl: null,
   mediaKind: null,
@@ -475,6 +451,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   exportResult: null,
   exportOpen: false,
+  ...createCaptionsSlice(bumpAutosave)(set, get, api),
 
   loadVideo: (file, options) => {
     const kind = detectMediaKind(file);
@@ -525,6 +502,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       waveform: null,
       hasAudio: false,
       duration: 0,
+      ...CAPTIONS_INITIAL,
     });
   },
 
@@ -568,6 +546,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       manualCuts,
       sceneBoundaries,
       showDeleted: record.showDeleted,
+      captions: normalizeCaptionSettings(record.captions),
       past: [],
       future: [],
       selectedClipIndex: null,
@@ -1164,6 +1143,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       playing: false,
       exportResult: null,
       exportOpen: false,
+      ...CAPTIONS_INITIAL,
     });
   },
 }));

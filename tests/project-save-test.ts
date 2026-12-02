@@ -351,6 +351,35 @@ async function main() {
   const created = [...idb.rows("projects").values()].at(-1) as { words: Word[] };
   assert(created.words[0].deleted === true, "with the edit");
 
+  // ── Caption settings are saved per project ────────────────────────────────
+
+  const captioned = await savedProject();
+  store().setCaptionsEnabled(true);
+  store().applyCaptionPreset("karaoke");
+  store().updateCaptionStyle({ size: 11, highlightColor: "#ff00aa" });
+  assert((await autosave.flushProjectAutosave()) === "saved", "caption changes save");
+  // Loading new media starts it with captions off (and this test's
+  // showProject keeps whatever the store holds).
+  globalThis.URL.createObjectURL ??= () => "blob:test/new";
+  store().loadVideo(new File(["new"], "new.wav", { type: "audio/wav" }));
+  assert(store().captions.enabled === false, "new media starts without captions");
+  const plain = await savedProject();
+  await store().openProject(captioned);
+  const restored = store().captions;
+  assert(restored.enabled && restored.preset === "karaoke", "captions reopen on, with their preset");
+  assert(
+    restored.style.size === 11 && restored.style.highlightColor === "#ff00aa",
+    "and with their tweaks"
+  );
+  await store().openProject(plain);
+  assert(store().captions.enabled === false, "the other project keeps its own settings");
+  // An older save has no captions field at all.
+  const legacy = idb.rows("projects").get(plain) as Record<string, unknown>;
+  delete legacy.captions;
+  await store().openProject(captioned);
+  await store().openProject(plain);
+  assert(store().captions.preset === "classic", "a save without captions gets the defaults");
+
   otherTab.close();
   console.log("ALL PROJECT SAVE TESTS PASSED");
 }

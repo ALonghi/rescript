@@ -15,6 +15,7 @@ import {
 } from "./languages";
 import type { MediaKind } from "./media";
 import type { ManualCut, SceneBoundary, SpeakerInfo, Word } from "./types";
+import type { CaptionSettings } from "./captionStyle";
 import { notifyProjectsChanged, notifyProjectsDeleted } from "./projectSync";
 
 const DB_NAME = "rescript-projects";
@@ -58,6 +59,11 @@ export interface ProjectRecord extends ProjectMeta {
   sceneBoundaries?: SceneBoundary[];
   /** Named speakers (optional for older saves — derived from words when missing). */
   speakers?: SpeakerInfo[];
+  /**
+   * Burned-in caption choices (optional for older saves). Read back through
+   * `normalizeCaptionSettings`, which tolerates partial or unknown values.
+   */
+  captions?: CaptionSettings;
   /** Original media bytes. */
   media: Blob;
   /** MIME type used when reconstructing a File. */
@@ -349,6 +355,7 @@ export async function putProject(input: ProjectWrite): Promise<string> {
     manualCuts: input.manualCuts ?? [],
     sceneBoundaries: input.sceneBoundaries ?? [],
     speakers: input.speakers ?? [],
+    ...(input.captions ? { captions: input.captions } : {}),
     media: input.media,
     mediaType: input.mediaType,
     ...(input.sourcePath

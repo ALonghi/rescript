@@ -5,10 +5,14 @@ import {
   flip,
   offset,
   shift,
+  size,
   useFloating,
   type Placement,
   type UseFloatingReturn,
 } from "@floating-ui/react";
+
+/** The least height a {@link usePopover} `shrinkToFit` panel is squeezed to. */
+const MIN_FIT_HEIGHT = 240;
 
 type PopoverPosition = {
   /** Callback ref for the trigger / anchor element. */
@@ -34,6 +38,7 @@ export function usePopover({
   offsetMain = 8,
   padding = 8,
   flipAlignment = true,
+  shrinkToFit = false,
 }: {
   open: boolean;
   placement?: Placement;
@@ -41,6 +46,11 @@ export function usePopover({
   padding?: number;
   /** Allow flipping `-start` ↔ `-end` when the preferred alignment overflows. */
   flipAlignment?: boolean;
+  /**
+   * Stay on the preferred side and cap the panel's height to the room there
+   * (it scrolls), instead of flipping to the other side when it's too tall.
+   */
+  shrinkToFit?: boolean;
 }): PopoverPosition {
   const { refs, floatingStyles } = useFloating({
     open,
@@ -53,8 +63,18 @@ export function usePopover({
     whileElementsMounted: autoUpdate,
     middleware: [
       offset(offsetMain),
-      flip({ padding, flipAlignment }),
+      flip({ padding, flipAlignment, mainAxis: !shrinkToFit }),
       shift({ padding }),
+      shrinkToFit &&
+        size({
+          padding,
+          apply({ availableHeight, elements }) {
+            elements.floating.style.maxHeight = `${Math.max(
+              MIN_FIT_HEIGHT,
+              Math.floor(availableHeight)
+            )}px`;
+          },
+        }),
     ],
   });
 

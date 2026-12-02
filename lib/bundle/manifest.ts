@@ -20,6 +20,7 @@ import {
 } from "../languages";
 import type { MediaKind } from "../media";
 import type { ManualCut, SceneBoundary, SpeakerInfo, Word } from "../types";
+import { normalizeCaptionSettings, type CaptionSettings } from "../captionStyle";
 import { BundleError } from "./errors";
 
 export const BUNDLE_FORMAT = "rescript-project";
@@ -67,6 +68,12 @@ export interface BundleProject {
   manualCuts: ManualCut[];
   sceneBoundaries: SceneBoundary[];
   speakers: SpeakerInfo[];
+  /**
+   * Burned-in caption settings, when the project has any. Optional and
+   * read leniently (normalizeCaptionSettings), so bundles from before
+   * captions, or from a newer build with more caption options, still open.
+   */
+  captions?: CaptionSettings;
   /** Library poster frame (JPEG/PNG data URL), when the project had one. */
   thumbnail?: string;
 }
@@ -328,6 +335,7 @@ function parseProject(value: unknown, notices: ManifestNotice[]): BundleProject 
     sceneBoundaries:
       p.sceneBoundaries === undefined ? [] : parseSceneBoundaries(p.sceneBoundaries),
     speakers: p.speakers === undefined ? [] : parseSpeakers(p.speakers),
+    ...(p.captions !== undefined ? { captions: normalizeCaptionSettings(p.captions) } : {}),
     ...(thumbnail ? { thumbnail } : {}),
   };
 }
@@ -450,6 +458,7 @@ export interface ManifestSource {
   manualCuts?: ManualCut[];
   sceneBoundaries?: SceneBoundary[];
   speakers?: SpeakerInfo[];
+  captions?: CaptionSettings;
   thumbnail?: string;
   media: { type: string; size: number };
 }
@@ -497,6 +506,7 @@ export function buildManifest(
       manualCuts: (project.manualCuts ?? []).map(({ id, start, end }) => ({ id, start, end })),
       sceneBoundaries: (project.sceneBoundaries ?? []).map(({ id, time }) => ({ id, time })),
       speakers: (project.speakers ?? []).map(({ id, name }) => ({ id, name })),
+      ...(project.captions ? { captions: normalizeCaptionSettings(project.captions) } : {}),
       ...(thumbnail ? { thumbnail } : {}),
     },
     media: {
