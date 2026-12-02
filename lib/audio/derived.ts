@@ -165,25 +165,35 @@ export function selectLevelingPassages(s: AudioStateView): LevelingPassage[] {
   return passagesOf(selectLeveling(s));
 }
 
+const fullPassagesOf = memoLast((full: LevelingCurve | null) => (full ? levelingPassages(full) : []));
+
+/**
+ * Full-strength passages the edit still plays at least 0.3 s of. Leveling
+ * counts cut words as speech (so cutting doesn't re-level), which means a
+ * quiet passage can sit entirely inside a cut — it mustn't be suggested.
+ */
+const keptPassagesOf = memoLast((passages: LevelingPassage[], keep: TimeRange[]) =>
+  passages.filter((p) => {
+    let kept = 0;
+    for (const r of keep) kept += Math.max(0, Math.min(p.end, r.end) - Math.max(p.start, r.start));
+    return kept >= 0.3;
+  })
+);
+
 const suggestionsOf = memoLast(
   (
-    full: LevelingCurve | null,
+    passages: LevelingPassage[],
     estimateLufs: number | null,
     settings: AudioSettings,
     mediaKind: AudioStateView["mediaKind"]
   ): AudioSuggestion[] =>
-    audioSuggestions({
-      settings,
-      mediaKind,
-      fullLevelingPassages: full ? levelingPassages(full) : [],
-      estimateLufs,
-    })
+    audioSuggestions({ settings, mediaKind, fullLevelingPassages: passages, estimateLufs })
 );
 
 /** What to offer the user next (see lib/audio/suggestions.ts). */
 export function selectAudioSuggestions(s: AudioStateView): AudioSuggestion[] {
   return suggestionsOf(
-    fullLeveling(s),
+    keptPassagesOf(fullPassagesOf(fullLeveling(s)), selectKeepRanges(s)),
     selectLoudness(s).currentLufs,
     s.audioSettings,
     s.mediaKind

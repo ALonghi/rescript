@@ -70,6 +70,15 @@ async function main() {
   assert(passages.some((p) => p.gainDb > 4 && p.start < 10 && p.end > 7), `lifted passage shown: ${JSON.stringify(passages)}`);
   assert(!derived.selectAudioSuggestions(s1).some((x) => x.kind === "level-voice"), "suggestion gone once applied");
 
+  // A quiet passage that's cut away entirely isn't suggested any more.
+  store.getState().setLevelingEnabled(false);
+  store.getState().deleteWords([4, 5]);
+  const afterCut = derived.selectAudioSuggestions(store.getState()).find((x) => x.kind === "level-voice");
+  assert(!afterCut, `cut passages aren't suggested: ${JSON.stringify(afterCut)}`);
+  store.getState().undo();
+  assert(derived.selectAudioSuggestions(store.getState()).some((x) => x.kind === "level-voice"), "restored, suggested again");
+  store.getState().setLevelingEnabled(true);
+
   // Cutting and restoring words doesn't re-level: cut speech never plays, and
   // re-leveling an hour of media on every edit froze the editor for ~1 s.
   const levelingBefore = derived.selectLeveling(store.getState());
