@@ -48,7 +48,11 @@ export const REQUIRED_ENCODERS = [
   "libmp3lame",
   "pcm_s16le",
 ];
-export const REQUIRED_FILTERS = ["trim", "atrim", "concat", "scale", "split", "ass"];
+export const REQUIRED_FILTERS = [
+  "trim", "atrim", "concat", "scale", "split", "ass",
+  // Audio tools (lib/audio/exportGraph.ts).
+  "amultiply", "aresample", "pan", "asplit", "afade", "volume", "alimiter", "ebur128",
+];
 
 const STDERR_TAIL_BYTES = 64 * 1024;
 
@@ -349,6 +353,8 @@ export function nativeExportArgs(
     // stream VideoToolbox can't decode quietly falls back to software.
     ...(hardwareDecode ? ["-hwaccel", "videotoolbox"] : []),
     "-i", input,
+    // The gain envelope, when the audio is processed (lib/audio/exportGraph.ts).
+    ...plan.inputArgs,
     "-filter_complex_script", graphPath,
     ...plan.streamArgs,
     ...plan.codecArgs,

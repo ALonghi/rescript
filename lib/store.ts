@@ -56,7 +56,20 @@ import { en } from "@/lib/i18n/messages/en";
 import { detectMediaKind, type MediaKind } from "./media";
 import { buildWaveformPeaks, type WaveformPeaks } from "./waveform";
 import { createRetakesSlice, CLEARED_RETAKE_REVIEW, type RetakesSlice } from "./store/retakesSlice";
-import { pushHistory, snapshotOf, snapshotsEqual } from "./store/history";
+import {
+  analysisOf,
+  AUDIO_INITIAL,
+  audioStateFromProject,
+  createAudioSlice,
+  type AudioSlice,
+} from "./store/audioSlice";
+import {
+  beginGestureEdit,
+  commitEdit,
+  endGestureEdit,
+  redoEdit,
+  undoEdit,
+} from "./store/history";
 export {
   RETAKE_PREVIEW_PAD_S,
   selectRetakeSuggestions,
@@ -109,12 +122,14 @@ export type HomeNotice = {
   name: string;
 };
 
-// Burned-in captions and the retake review live in their own slices
-// (lib/store/captionsSlice.ts, lib/store/retakesSlice.ts).
+// Burned-in captions, the retake review and the audio tools live in their own
+// slices (lib/store/captionsSlice.ts, retakesSlice.ts, audioSlice.ts).
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export interface EditorState extends CaptionsSlice {}
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export interface EditorState extends RetakesSlice {}
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface EditorState extends AudioSlice {}
 export interface EditorState {
   // Media
   videoFile: File | null;
@@ -344,39 +359,13 @@ function maxId(items: Array<{ id: number }>, fallback = 1): number {
   return items.reduce((m, x) => Math.max(m, x.id), fallback - 1) + 1;
 }
 
+/** Apply an undoable edit (see lib/store/history.ts) and schedule its save. */
 function pushEdit(
   get: () => EditorState,
-  set: (
-    partial:
-      | Partial<EditorState>
-      | ((s: EditorState) => Partial<EditorState>)
-  ) => void,
-  next: Partial<
-    Pick<
-      EditorState,
-      | "words"
-      | "speakers"
-      | "manualCuts"
-      | "sceneBoundaries"
-      | "selectedClipIndex"
-      | "selectedCutIndex"
-      | "selectedWordIds"
-      | "nextManualCutId"
-      | "nextBoundaryId"
-    >
-  >
+  set: (partial: Partial<EditorState>) => void,
+  next: Partial<EditorState>
 ) {
-  const s = get();
-  if (s.gestureActive) {
-    // Coalesce into the snapshot already pushed by beginGesture.
-    set({ future: [], ...next });
-  } else {
-    set({
-      past: pushHistory(s.past, snapshotOf(s)),
-      future: [],
-      ...next,
-    });
-  }
+  set(commitEdit(get(), next));
   bumpAutosave();
 }
 
@@ -425,6 +414,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
   exportResult: null,
   exportOpen: false,
   ...createCaptionsSlice(bumpAutosave)(set, get, api),
+  ...createAudioSlice(bumpAutosave)(set, get, api),
 
   loadVideo: (file, options) => {
     const kind = detectMediaKind(file);
@@ -476,6 +466,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       hasAudio: false,
       duration: 0,
       ...CAPTIONS_INITIAL,
+      ...AUDIO_INITIAL,
       ...CLEARED_RETAKE_REVIEW,
     });
   },
@@ -521,6 +512,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       sceneBoundaries,
       showDeleted: record.showDeleted,
       captions: normalizeCaptionSettings(record.captions),
+      ...audioStateFromProject(record),
       past: [],
       future: [],
       selectedClipIndex: null,
@@ -571,6 +563,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
     set({
       waveform: audio && audio.length > 0 ? buildWaveformPeaks(audio) : null,
       hasAudio: audio !== null,
+      audioAnalysis: analysisOf(audio),
     }),
   setStatus: (status) => {
     set({ status });
@@ -958,66 +951,26 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
     }),
 
   beginGesture: () => {
-    const s = get();
-    if (s.gestureActive) return;
-    set({
-      gestureActive: true,
-      past: pushHistory(s.past, snapshotOf(s)),
-      future: [],
-    });
+    const update = beginGestureEdit(get());
+    if (update) set(update);
   },
   endGesture: () => {
-    const s = get();
-    if (!s.gestureActive) return;
-    const last = s.past[s.past.length - 1];
-    if (last && snapshotsEqual(last, snapshotOf(s))) {
-      // No net change — drop the empty undo entry.
-      set({ gestureActive: false, past: s.past.slice(0, -1) });
-    } else {
-      set({ gestureActive: false });
-      bumpAutosave();
-    }
+    const ended = endGestureEdit(get());
+    if (!ended) return;
+    set(ended.update);
+    if (ended.changed) bumpAutosave();
   },
 
   undo: () => {
-    const { past, future, words, speakers, manualCuts, sceneBoundaries } =
-      get();
-    if (past.length === 0) return;
-    const prev = past[past.length - 1];
-    set({
-      words: prev.words,
-      speakers: prev.speakers,
-      manualCuts: prev.manualCuts,
-      sceneBoundaries: prev.sceneBoundaries,
-      past: past.slice(0, -1),
-      future: [
-        { words, speakers, manualCuts, sceneBoundaries },
-        ...future,
-      ],
-      selectedClipIndex: null,
-      selectedCutIndex: null,
-      selectedWordIds: [],
-      gestureActive: false,
-    });
+    const update = undoEdit(get());
+    if (!update) return;
+    set(update);
     bumpAutosave();
   },
   redo: () => {
-    const { past, future, words, speakers, manualCuts, sceneBoundaries } =
-      get();
-    if (future.length === 0) return;
-    const next = future[0];
-    set({
-      words: next.words,
-      speakers: next.speakers,
-      manualCuts: next.manualCuts,
-      sceneBoundaries: next.sceneBoundaries,
-      future: future.slice(1),
-      past: pushHistory(past, { words, speakers, manualCuts, sceneBoundaries }),
-      selectedClipIndex: null,
-      selectedCutIndex: null,
-      selectedWordIds: [],
-      gestureActive: false,
-    });
+    const update = redoEdit(get());
+    if (!update) return;
+    set(update);
     bumpAutosave();
   },
   toggleShowDeleted: () => {
@@ -1123,6 +1076,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       exportResult: null,
       exportOpen: false,
       ...CAPTIONS_INITIAL,
+      ...AUDIO_INITIAL,
       ...CLEARED_RETAKE_REVIEW,
     });
   },

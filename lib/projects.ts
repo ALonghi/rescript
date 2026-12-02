@@ -16,6 +16,8 @@ import {
 import type { MediaKind } from "./media";
 import type { ManualCut, SceneBoundary, SpeakerInfo, Word } from "./types";
 import type { CaptionSettings } from "./captionStyle";
+import type { AudioSettings } from "./audio/settings";
+import type { VolumeRegion } from "./audio/regions";
 import { notifyProjectsChanged, notifyProjectsDeleted } from "./projectSync";
 
 const DB_NAME = "rescript-projects";
@@ -64,6 +66,13 @@ export interface ProjectRecord extends ProjectMeta {
    * `normalizeCaptionSettings`, which tolerates partial or unknown values.
    */
   captions?: CaptionSettings;
+  /**
+   * Voice leveling and loudness target (optional for older saves). Read back
+   * through `normalizeAudioSettings`.
+   */
+  audio?: AudioSettings;
+  /** Volume set on selections (optional for older saves; `normalizeVolumeRegions`). */
+  volumeRegions?: VolumeRegion[];
   /** Original media bytes. */
   media: Blob;
   /** MIME type used when reconstructing a File. */
@@ -356,6 +365,8 @@ export async function putProject(input: ProjectWrite): Promise<string> {
     sceneBoundaries: input.sceneBoundaries ?? [],
     speakers: input.speakers ?? [],
     ...(input.captions ? { captions: input.captions } : {}),
+    ...(input.audio ? { audio: input.audio } : {}),
+    ...(input.volumeRegions ? { volumeRegions: input.volumeRegions } : {}),
     media: input.media,
     mediaType: input.mediaType,
     ...(input.sourcePath

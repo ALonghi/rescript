@@ -277,6 +277,27 @@ async function manifestTests() {
     assert(lenient?.enabled === true && lenient.preset === "karaoke", "valid fields kept");
     assert(lenient?.style.size === CAPTION_PRESETS.karaoke.size, "an invalid field falls back, not the file");
   }
+  // Audio settings and selection volume travel too, read leniently.
+  {
+    const audio = { leveling: { enabled: true, amount: 0.6 }, loudnessTarget: "podcast" as const };
+    const volumeRegions = [{ id: 3, start: 1, end: 2, gainDb: -6, muted: false }];
+    const built = buildManifest({ ...source(), audio, volumeRegions }, {
+      includeMedia: false,
+      sampleHash: null,
+      appVersion: "9.9.9",
+    });
+    const parsed = parseManifest(JSON.stringify(built));
+    assert(JSON.stringify(parsed.project.audio) === JSON.stringify(audio), "audio settings round-trip");
+    assert(JSON.stringify(parsed.project.volumeRegions) === JSON.stringify(volumeRegions), "volume regions round-trip");
+    const m = JSON.parse(JSON.stringify(built)) as LooseJson;
+    m.project.audio.loudnessTarget = "cinema";
+    m.project.volumeRegions.push({ start: "x" });
+    const lenient = parseManifest(JSON.stringify(m)).project;
+    assert(lenient.audio?.loudnessTarget === "off" && lenient.audio.leveling.amount === 0.6, "unknown target falls back");
+    assert(lenient.volumeRegions?.length === 1, "a malformed region is dropped, not the file");
+    const none = parseManifest(JSON.stringify(buildManifest(source(), { includeMedia: false, sampleHash: null, appVersion: "9.9.9" })));
+    assert(!("audio" in none.project) && !("volumeRegions" in none.project), "no audio in, none out");
+  }
 }
 
 function identityTests() {

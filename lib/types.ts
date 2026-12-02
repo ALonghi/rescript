@@ -50,6 +50,8 @@ export interface EditSnapshot {
   manualCuts: ManualCut[];
   sceneBoundaries: SceneBoundary[];
   speakers: SpeakerInfo[];
+  /** Volume set on selections, mutes included (lib/audio/regions.ts). */
+  volumeRegions: import("./audio/regions").VolumeRegion[];
 }
 
 /** A contiguous kept segment of media, optionally subdivided by scene boundaries. */

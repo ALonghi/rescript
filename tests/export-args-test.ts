@@ -39,9 +39,13 @@ function main() {
     eq(
       plan.filter,
       "[0:v]trim=start=0.000:end=1.500,setpts=PTS-STARTPTS[v0];" +
-        "[0:a]atrim=start=0.000:end=1.500,asetpts=PTS-STARTPTS[a0];" +
         "[0:v]trim=start=2.250:end=4.000,setpts=PTS-STARTPTS[v1];" +
-        "[0:a]atrim=start=2.250:end=4.000,asetpts=PTS-STARTPTS[a1];" +
+        // Every cut fades its audio over 5 ms, inside the segment: no clicks,
+        // and no change to the segment's length.
+        "[0:a]atrim=start=0.000:end=1.500,asetpts=PTS-STARTPTS," +
+        "afade=t=in:d=0.0050,afade=t=out:st=1.4950:d=0.0050[a0];" +
+        "[0:a]atrim=start=2.250:end=4.000,asetpts=PTS-STARTPTS," +
+        "afade=t=in:d=0.0050,afade=t=out:st=1.7450:d=0.0050[a1];" +
         "[v0][a0][v1][a1]concat=n=2:v=1:a=1[outv][outa]",
       "video filtergraph"
     );
@@ -195,8 +199,10 @@ function main() {
     const m4a = buildAudioExport(ranges, {});
     eq(
       m4a.filter,
-      "[0:a]atrim=start=0.000:end=1.500,asetpts=PTS-STARTPTS[a0];" +
-        "[0:a]atrim=start=2.250:end=4.000,asetpts=PTS-STARTPTS[a1];" +
+      "[0:a]atrim=start=0.000:end=1.500,asetpts=PTS-STARTPTS," +
+        "afade=t=in:d=0.0050,afade=t=out:st=1.4950:d=0.0050[a0];" +
+        "[0:a]atrim=start=2.250:end=4.000,asetpts=PTS-STARTPTS," +
+        "afade=t=in:d=0.0050,afade=t=out:st=1.7450:d=0.0050[a1];" +
         "[a0][a1]concat=n=2:v=0:a=1[outa]",
       "audio filtergraph"
     );

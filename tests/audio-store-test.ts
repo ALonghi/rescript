@@ -1,0 +1,116 @@
+/**
+ * The audio tools through the editor store: the analysis kept from the PCM,
+ * leveling and loudness settings, selection volume with undo, suggestions,
+ * and the request the export gets — all read through lib/audio/derived.ts,
+ * the same selectors preview and export use.
+ * Run: bun tests/audio-store-test.ts
+ */
+import type { Word } from "../lib/types";
+
+function assert(cond: unknown, msg: string): asserts cond {
+  if (!cond) throw new Error(msg);
+}
+
+const SR = 16000;
+
+/** A quiet recording: phrases of noise at `levels` dB, 1.6 s each with 0.4 s pauses; one word per phrase. */
+function recording(levels: number[]) {
+  let x = 12345;
+  const rand = () => ((x = (x * 1664525 + 1013904223) >>> 0) / 2 ** 31) - 1;
+  const total = levels.length * 2;
+  const pcm = new Float32Array(total * SR);
+  for (let i = 0; i < pcm.length; i++) {
+    const t = i / SR;
+    const k = Math.floor(t / 2);
+    pcm[i] = t - k * 2 < 1.6 ? 0.02 * Math.pow(10, levels[k] / 20) * rand() : 1e-5 * rand();
+  }
+  const words: Word[] = levels.map((_, k) => ({
+    id: k + 1, text: `w${k}`, start: k * 2, end: k * 2 + 1.6, speaker: 0, deleted: false,
+  }));
+  return { pcm, words, duration: total };
+}
+
+async function main() {
+  const { useEditorStore, registerAutosaveScheduler } = await import("../lib/store");
+  const derived = await import("../lib/audio/derived");
+  let saves = 0;
+  registerAutosaveScheduler(() => saves++);
+  const store = useEditorStore;
+
+  const { pcm, words, duration } = recording([0, 0, 0, -12, -12, 0, 0, 0]);
+  store.setState({ duration, mediaKind: "audio", status: "ready" });
+  store.getState().setWords(words);
+  store.getState().setAudio(pcm);
+  const s0 = store.getState();
+  assert(s0.audioAnalysis !== null && s0.audioAnalysis.speechPower.length === duration * 100, "analysis kept, 100 hops/s");
+
+  // Nothing on: preview and export leave the audio alone.
+  assert(derived.selectGainCurve(s0) === null, "no curve by default");
+  assert(derived.exportAudioRequest(s0) === undefined, "plain export by default");
+
+  // Suggestions find the quiet passage and a target.
+  const suggestions = derived.selectAudioSuggestions(s0);
+  assert(derived.selectAudioSuggestions(store.getState()) === suggestions, "suggestions are memoised");
+  const level = suggestions.find((x) => x.kind === "level-voice");
+  assert(level?.kind === "level-voice" && level.quietestAt >= 5 && level.quietestAt < 10, `level-voice ${JSON.stringify(suggestions)}`);
+  const target = suggestions.find((x) => x.kind === "loudness-target");
+  assert(target?.kind === "loudness-target" && target.target === "podcast", "podcast target for an audio project");
+
+  // Accepting a suggestion switches leveling on; it's a setting, not an edit.
+  const pastBefore = store.getState().past.length;
+  saves = 0;
+  store.getState().applyAudioSuggestion(level);
+  const s1 = store.getState();
+  assert(s1.audioSettings.leveling.enabled, "leveling on");
+  assert(s1.past.length === pastBefore && saves === 1, "settings save but don't add undo steps");
+  const curve = derived.selectGainCurve(s1);
+  assert(curve !== null, "leveling makes a curve");
+  assert(derived.selectGainCurve(store.getState()) === curve, "curve is memoised");
+  const passages = derived.selectLevelingPassages(s1);
+  assert(passages.some((p) => p.gainDb > 4 && p.start < 10 && p.end > 7), `lifted passage shown: ${JSON.stringify(passages)}`);
+  assert(!derived.selectAudioSuggestions(s1).some((x) => x.kind === "level-voice"), "suggestion gone once applied");
+
+  // The loudness readout moves with leveling and the target.
+  store.getState().setLoudnessTarget("podcast");
+  const readout = derived.selectLoudness(store.getState());
+  assert(readout.currentLufs !== null && readout.targetLufs === -16, `readout ${JSON.stringify(readout)}`);
+  assert(Math.abs(readout.changeDb! - (-16 - readout.currentLufs)) < 1e-9, "change = target - current");
+
+  // Amount: clamped, and a new curve.
+  store.getState().setLevelingAmount(5);
+  assert(store.getState().audioSettings.leveling.amount === 1, "amount clamped");
+  assert(derived.selectGainCurve(store.getState()) !== curve, "new amount, new curve");
+
+  // Mute a word: an undoable edit, silent in the curve, kept in the timeline.
+  store.getState().setWordsVolume([2], { gainDb: 0, muted: true });
+  const s2 = store.getState();
+  assert(s2.volumeRegions.length === 1 && s2.volumeRegions[0].muted, "one mute");
+  assert(s2.past.length === pastBefore + 1, "one undo step");
+  const muted = derived.selectGainCurve(s2)!;
+  const { gainAt } = await import("../lib/audio/envelope");
+  assert(gainAt(muted, 2.8) === 0, "muted inside the word");
+  assert(derived.selectKeepRanges(s2).length === 1, "mute doesn't cut time");
+  const request = derived.exportAudioRequest(s2)!;
+  assert(request.curve === muted && request.loudnessTarget === -16 && request.duration === duration, "export request carries curve and target");
+
+  // Undo / redo.
+  store.getState().undo();
+  assert(store.getState().volumeRegions.length === 0, "undo removes the mute");
+  store.getState().redo();
+  assert(store.getState().volumeRegions.length === 1, "redo brings it back");
+  const id = store.getState().volumeRegions[0].id;
+  store.getState().removeVolumeRegion(id);
+  assert(store.getState().volumeRegions.length === 0, "remove");
+
+  // A new file starts clean.
+  store.getState().reset();
+  const s3 = store.getState();
+  assert(!s3.audioSettings.leveling.enabled && s3.volumeRegions.length === 0 && s3.audioAnalysis === null, "reset clears audio state");
+
+  console.log("ALL AUDIO STORE TESTS PASSED");
+}
+
+void main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
