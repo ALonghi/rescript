@@ -36,9 +36,30 @@ const pauseNoiseOf = memoLast(
       : null
 );
 
-/** The background, measured in the transcript's pauses; null before there's a transcript. */
+/**
+ * The analysis is of the mono downmix, which halves a one-sided recording's
+ * live channel (-6.02 dB). The denoiser, the compressor and the bleep work on
+ * that channel's own level, so its measurements are put back there.
+ */
+const ONE_SIDED_DOWNMIX_DB = 20 * Math.log10(2);
+
+const pauseNoiseForChannels = memoLast((noise: PauseNoise | null, oneSided: OneSided | null): PauseNoise | null => {
+  if (!noise || !oneSided) return noise;
+  const up = (db: number | null) => (db === null ? null : db + ONE_SIDED_DOWNMIX_DB);
+  return {
+    ...noise,
+    sample: noise.sample ? { ...noise.sample, levelDb: noise.sample.levelDb + ONE_SIDED_DOWNMIX_DB } : null,
+    noiseFloorDb: up(noise.noiseFloorDb),
+    speechLevelDb: up(noise.speechLevelDb),
+  };
+});
+
+/**
+ * The background, measured in the transcript's pauses, at the level of the
+ * channel the voice is on; null before there's a transcript.
+ */
 export function selectPauseNoise(s: CleanupStateView): PauseNoise | null {
-  return pauseNoiseOf(s.words, s.audioAnalysis, s.duration);
+  return pauseNoiseForChannels(pauseNoiseOf(s.words, s.audioAnalysis, s.duration), selectOneSided(s));
 }
 
 const oneSidedOf = memoLast((stats: ChannelStats[] | null) => detectOneSided(stats));

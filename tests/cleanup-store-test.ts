@@ -58,8 +58,9 @@ async function main() {
   const s0 = store.getState();
 
   // Measured from the transcript's pauses, and memoised.
+  // The recording is one-sided: its levels are read back at the live channel's, 6 dB above the downmix.
   const noise = d.selectPauseNoise(s0);
-  assert(noise?.sample && Math.abs(noise.noiseFloorDb! - -45) < 2, `pause noise ${JSON.stringify(noise)}`);
+  assert(noise?.sample && Math.abs(noise.noiseFloorDb! - (-45 + 6.02)) < 2, `pause noise ${JSON.stringify(noise)}`);
   assert(d.selectPauseNoise(store.getState()) === noise, "pause noise is memoised");
   assert(d.selectOneSided(s0)?.live === 1, "voice found on the right");
 

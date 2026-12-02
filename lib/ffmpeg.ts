@@ -366,7 +366,7 @@ async function clearInput(ffmpeg: FFmpeg): Promise<void> {
   }
 }
 
-async function ensureInput(ffmpeg: FFmpeg, file: File): Promise<string> {
+export async function ensureInput(ffmpeg: FFmpeg, file: File): Promise<string> {
   if (writtenFor === file) return inputPath;
   await clearInput(ffmpeg);
 
@@ -590,7 +590,7 @@ const VIDEO_MEASURE_SHARE = 0.05;
 const AUDIO_MEASURE_SHARE = 0.2;
 
 /** Run `args` to the end, collecting its log; resolves the exit code and the log. */
-async function execCollecting(
+export async function execCollecting(
   ffmpeg: FFmpeg,
   args: string[],
   onTime?: (seconds: number) => void
