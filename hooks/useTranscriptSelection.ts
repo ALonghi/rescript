@@ -262,7 +262,8 @@ export function useTranscriptSelection({
       // Collapsed: mouseup on a word is owned by the click handler.
       const target = e.target as HTMLElement | null;
       if (target?.closest?.("[data-wid]")) return;
-      if (clickSelectionRef.current) return;
+      // A picker working on the selection (pressed inside it) keeps it.
+      if (clickSelectionRef.current || freezeSelectionRef.current) return;
       clearMarks();
       syncToReact(null);
     };

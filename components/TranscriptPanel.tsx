@@ -20,6 +20,9 @@ import { useEditorStore } from "@/lib/store";
 import { isDisfluencyPlaceholder } from "@/lib/disfluencies";
 import TranscriptToolsMenu from "./TranscriptToolsMenu";
 import CaptionsMenu from "./captions/CaptionsMenu";
+import AudioMenu from "./audio/AudioMenu";
+import { SelectionVolumeButton, SelectionVolumePopover } from "./audio/SelectionVolume";
+import { audioWordClasses, audioWordTitle, type LevelStep, type WordVolume } from "./audio/wordMarks";
 import {
   isTranscriptFile,
   parseTranscriptFile,
@@ -49,6 +52,7 @@ import { localizeRuntimeMessage } from "@/lib/i18n";
 import RetakeReviewPanel from "./retakes/RetakeReviewPanel";
 import { RETAKE_KEEP_UNDERLINE, retakeWordClass, underlinesOwnText } from "./retakes/retakeStyles";
 import { useRetakeTranscriptMarks } from "@/hooks/useRetakeTranscriptMarks";
+import { useAudioTranscriptMarks } from "@/hooks/useAudioTranscriptMarks";
 
 const WordSpan = memo(function WordSpan({
   word,
@@ -56,6 +60,9 @@ const WordSpan = memo(function WordSpan({
   active,
   retake,
   underlineText,
+  volume,
+  level,
+  volumeEnd,
   onClick,
 }: {
   word: Word;
@@ -66,10 +73,17 @@ const WordSpan = memo(function WordSpan({
   retake?: string;
   /** Last word of a kept take: its text carries the underline, not its space. */
   underlineText?: boolean;
+  /** Volume set on the word, and leveling's step while the audio panel is open (audio/wordMarks). */
+  volume?: WordVolume;
+  level?: LevelStep;
+  /** Last word of a run at one volume: its text carries the underline. */
+  volumeEnd?: boolean;
   onClick: (word: Word, el: HTMLElement) => void;
 }) {
   const { t } = useI18n();
   const placeholder = isDisfluencyPlaceholder(word.text);
+  const audio = cutOut || retake ? null : audioWordClasses(volume, level, !!volumeEnd, active);
+  const textClass = underlineText && !cutOut ? RETAKE_KEEP_UNDERLINE : audio?.text;
   // The trailing space lives inside the span so that selection and deletion
   // highlights are continuous across words instead of breaking at each gap.
   return (
@@ -77,7 +91,7 @@ const WordSpan = memo(function WordSpan({
       data-wid={word.id}
       data-cut={cutOut ? "" : undefined}
       data-placeholder={placeholder ? "" : undefined}
-      title={placeholder ? t("transcript.hesitation") : undefined}
+      title={placeholder ? t("transcript.hesitation") : audio ? audioWordTitle(t, volume, level) : undefined}
       onClick={(e) => onClick(word, e.currentTarget)}
       className={`py-0.5 cursor-pointer transition-colors duration-75 ${cutOut
         ? "word-deleted bg-red-50 text-red-600 line-through decoration-red-300 dark:bg-red-950/40 dark:text-red-400 dark:decoration-red-800"
@@ -88,9 +102,9 @@ const WordSpan = memo(function WordSpan({
             : placeholder
               ? "font-medium text-amber-700/90 hover:bg-amber-50 dark:text-amber-400/90 dark:hover:bg-amber-950/40"
               : "text-zinc-800 hover:bg-neutral-50 dark:text-zinc-200 dark:hover:bg-neutral-800/60"
-        }`}
+        } ${audio?.span ?? ""}`}
     >
-      {underlineText && !cutOut ? <span className={RETAKE_KEEP_UNDERLINE}>{word.text}</span> : word.text}{" "}
+      {textClass ? <span className={textClass}>{word.text}</span> : word.text}{" "}
     </span>
   );
 });
@@ -170,9 +184,8 @@ export default function TranscriptPanel() {
   const importInputRef = useRef<HTMLInputElement>(null);
   const [correcting, setCorrecting] = useState<{ ids: number[] } | null>(null);
   const [correctText, setCorrectText] = useState("");
-  const [assigningSpeaker, setAssigningSpeaker] = useState<{
-    ids: number[];
-  } | null>(null);
+  // A picker working on the selection in place of the toolbar.
+  const [picker, setPicker] = useState<{ kind: "speaker" | "volume"; ids: number[] } | null>(null);
   // Mirrors Correct / Speaker pickers so selection handlers freeze highlights.
   const freezeSelectionRef = useRef(false);
   // Correct opened from the screen-reader textarea hands focus back on close.
@@ -209,6 +222,7 @@ export default function TranscriptPanel() {
     panelRef: retakePanelRef,
     inset: retakeInset,
   } = useRetakeTranscriptMarks(scrollRef);
+  const audioMarks = useAudioTranscriptMarks();
 
   // Clicking a word seeks — resume following so playback stays in view. In
   // the retake review, a click on another suggestion focuses it instead.
@@ -221,7 +235,7 @@ export default function TranscriptPanel() {
     [handleWordClick, resumeFollowPlayhead, claimWordClick, clearSelection]
   );
 
-  const toolbarOpen = !!(selection && !correcting && !assigningSpeaker);
+  const toolbarOpen = !!(selection && !correcting && !picker);
   const { setFloating: setToolbarFloating, floatingStyles: toolbarStyles } =
     useWordAnchorFloating({
       open: toolbarOpen,
@@ -314,17 +328,20 @@ export default function TranscriptPanel() {
     correctReturnFocusRef.current = null;
   }, [clearMarks]);
 
-  const openSpeakerAssign = useCallback(() => {
-    if (!selection) return;
-    freezeSelectionRef.current = true;
-    setAssigningSpeaker({ ids: selection.ids });
-    releaseToolbar();
-  }, [selection, releaseToolbar]);
+  const openPicker = useCallback(
+    (kind: "speaker" | "volume") => {
+      if (!selection) return;
+      freezeSelectionRef.current = true;
+      setPicker({ kind, ids: selection.ids });
+      releaseToolbar();
+    },
+    [selection, releaseToolbar]
+  );
 
-  const closeSpeakerAssign = useCallback(() => {
+  const closePicker = useCallback(() => {
     freezeSelectionRef.current = false;
     clearMarks();
-    setAssigningSpeaker(null);
+    setPicker(null);
     clearSelection();
   }, [clearMarks, clearSelection]);
 
@@ -364,13 +381,13 @@ export default function TranscriptPanel() {
     const handler = (e: KeyboardEvent) => {
       if (e.key !== "@" || e.metaKey || e.ctrlKey || e.altKey) return;
       if (isTypingTarget(e.target) || isInModalDialog(e.target)) return;
-      if (!selection || assigningSpeaker || correcting) return;
+      if (!selection || picker || correcting) return;
       e.preventDefault();
-      openSpeakerAssign();
+      openPicker("speaker");
     };
     document.addEventListener("keydown", handler);
     return () => document.removeEventListener("keydown", handler);
-  }, [selection, assigningSpeaker, correcting, openSpeakerAssign]);
+  }, [selection, picker, correcting, openPicker]);
 
   const busy = status === "preparing" || status === "transcribing";
 
@@ -395,6 +412,7 @@ export default function TranscriptPanel() {
               )}
             </span>
           )}
+          <AudioMenu />
           <CaptionsMenu />
           {status === "ready" && <TranscriptToolsMenu />}
           {(status === "ready" || status === "error" || status === "transcribing") && (
@@ -522,6 +540,9 @@ export default function TranscriptPanel() {
                               active={w.id === activeWordId}
                               retake={mark && retakeWordClass(mark, w.id === activeWordId)}
                               underlineText={underlinesOwnText(mark)}
+                              volume={audioMarks.volume.get(w.id)}
+                              level={audioMarks.level.get(w.id)}
+                              volumeEnd={audioMarks.runEnds.has(w.id)}
                               onClick={onWordClick}
                             />
                           </React.Fragment>
@@ -568,17 +589,19 @@ export default function TranscriptPanel() {
                   <Pencil size={13} />
                   {t("transcript.correct")}
                 </button>
-                <SelectionSpeakerButton onClick={openSpeakerAssign} />
+                <SelectionSpeakerButton onClick={() => openPicker("speaker")} />
+                {selection.anyKept && (
+                  <SelectionVolumeButton wordIds={selection.ids} onClick={() => openPicker("volume")} />
+                )}
               </div>
             </FloatingPortal>
           )}
 
-          {assigningSpeaker && (
-            <SelectionSpeakerPopover
-              wordIds={assigningSpeaker.ids}
-              containerRef={containerRef}
-              onClose={closeSpeakerAssign}
-            />
+          {picker?.kind === "speaker" && (
+            <SelectionSpeakerPopover wordIds={picker.ids} containerRef={containerRef} onClose={closePicker} />
+          )}
+          {picker?.kind === "volume" && (
+            <SelectionVolumePopover wordIds={picker.ids} containerRef={containerRef} onClose={closePicker} />
           )}
 
           {correcting && (

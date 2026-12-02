@@ -29,6 +29,8 @@ import {
   VIDEO_RESOLUTIONS,
 } from "./exportDialog/options";
 import CaptionOptions, { useClearRenderOnCaptionChange } from "./exportDialog/CaptionOptions";
+import AudioOptions, { useClearRenderOnAudioChange } from "./exportDialog/AudioOptions";
+import { exportBaseName, mediaExportFileName, resolveExportTab, type ExportTab } from "./exportDialog/exportRules";
 import OptionGroup from "./exportDialog/OptionGroup";
 import { exportAudioRequest } from "@/lib/audio/derived";
 import { activeMediaEngine, exportMedia, type MediaEngine } from "@/lib/mediaEngine";
@@ -56,8 +58,6 @@ import { useCutRanges } from "@/hooks/useCutRanges";
 import { useI18n } from "./I18nProvider";
 import { localizeRuntimeMessage } from "@/lib/i18n";
 import { en } from "@/lib/i18n/messages/en";
-
-type ExportTab = "video" | "audio" | "transcript" | "timeline";
 
 /** "Show in Finder" / "Show in Explorer" / "Show in folder", by desktop OS. */
 export function revealLabelKey():
@@ -133,60 +133,36 @@ export default function ExportDialog() {
   const hasWords = words.length > 0;
 
   // Fall back when the remembered tab isn't valid for this project.
-  const activeTab: ExportTab =
-    tab === "video" && isAudioProject
-      ? "audio"
-      : tab === "audio" && !hasAudioTrack
-        ? isAudioProject
-          ? "timeline"
-          : "video"
-        : tab === "transcript" && !hasWords
-          ? isAudioProject
-            ? hasAudioTrack
-              ? "audio"
-              : "timeline"
-            : "video"
-          : tab;
-
-  const baseName = videoFile
-    ? videoFile.name.replace(/\.[^.]+$/, "")
-    : "edited";
-
-  const mediaExt =
-    activeTab === "audio"
-      ? audioFormat
-      : videoFormat === "webm"
-        ? "webm"
-        : "mp4";
-  const mediaFileName = `${baseName}.edited.${mediaExt}`;
+  const activeTab = resolveExportTab(tab, { isAudioProject, hasAudioTrack, hasWords });
+  const baseName = exportBaseName(videoFile?.name);
+  const mediaFileName = mediaExportFileName(baseName, activeTab, { video: videoFormat, audio: audioFormat });
 
   const clearMediaExport = useCallback(() => {
     setExportResult(null);
     setProgress(0);
   }, [setExportResult]);
   useClearRenderOnCaptionChange(activeTab === "video", clearMediaExport);
+  useClearRenderOnAudioChange(activeTab === "video" || activeTab === "audio", clearMediaExport);
 
+  // Store updates (clearing the render) stay out of state updaters, which
+  // React runs while rendering.
   const selectTab = useCallback(
     (next: ExportTab) => {
-      setTab((prev) => {
-        if (prev === next) return prev;
-        clearMediaExport();
-        setError(null);
-        return next;
-      });
+      if (next === tab) return;
+      clearMediaExport();
+      setError(null);
+      setTab(next);
     },
-    [clearMediaExport]
+    [tab, clearMediaExport]
   );
 
   const setVideoFormatOption = useCallback(
     (value: VideoExportFormat) => {
-      setVideoFormat((prev) => {
-        if (prev === value) return prev;
-        clearMediaExport();
-        return value;
-      });
+      if (value === videoFormat) return;
+      clearMediaExport();
+      setVideoFormat(value);
     },
-    [clearMediaExport]
+    [videoFormat, clearMediaExport]
   );
 
   const setResolutionOption = useCallback(
@@ -200,13 +176,11 @@ export default function ExportDialog() {
 
   const setAudioFormatOption = useCallback(
     (value: AudioExportFormat) => {
-      setAudioFormat((prev) => {
-        if (prev === value) return prev;
-        clearMediaExport();
-        return value;
-      });
+      if (value === audioFormat) return;
+      clearMediaExport();
+      setAudioFormat(value);
     },
-    [clearMediaExport]
+    [audioFormat, clearMediaExport]
   );
 
   const startMediaExport = useCallback(async () => {
@@ -500,11 +474,12 @@ export default function ExportDialog() {
               onChange={setResolutionOption}
             />
             <CaptionOptions disabled={exporting} />
+            {hasAudioTrack && <AudioOptions disabled={exporting} />}
           </div>
         )}
 
         {activeTab === "audio" && (
-          <div className="mb-5">
+          <div className="mb-5 space-y-4">
             <OptionGroup
               label={t("export.format")}
               value={audioFormat}
@@ -512,6 +487,7 @@ export default function ExportDialog() {
               disabled={exporting}
               onChange={setAudioFormatOption}
             />
+            <AudioOptions disabled={exporting} />
           </div>
         )}
 
