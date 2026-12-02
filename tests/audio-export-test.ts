@@ -77,7 +77,9 @@ function makeSources(bin: string, dir: string) {
   const video = join(dir, "dips.mp4");
   r = run(bin, [
     "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=24", "-i", dips,
-    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "copy", "-shortest", video,
+    // No -shortest: both streams are 24 s, and ffmpeg 6.0 (the Apple Silicon
+    // build) cut the video 9 frames short with it, failing the sync check.
+    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "copy", video,
   ]);
   assert(r.status === 0, r.stderr);
   const six = join(dir, "six.mp4");
