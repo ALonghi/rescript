@@ -24,7 +24,7 @@
     "test": "bun run test:tooling && bun run test:transcription && bun run test:i18n && bun run test:projects && bun run test:timeline && bun run test:captions && bun run test:transcript && bun run test:ffmpeg && bun run test:security",
     "check": "bun run check:file-length && bun run lint && bun run typecheck && bun run test",
     "check:file-length": "bun scripts/check-file-length.mjs",
-    "check:build": "bun run build && bun run build:electron",
+    "check:build": "bun run typecheck && cross-env RESCRIPT_TYPECHECKED=1 bun run build && bun run build:electron",
     "check:staged": "bun scripts/check-files.mjs --staged && bun scripts/check-supply-chain.mjs",
     "check:secrets": "bun scripts/check-files.mjs --all",
     "check:supply-chain": "bun scripts/check-supply-chain.mjs",
