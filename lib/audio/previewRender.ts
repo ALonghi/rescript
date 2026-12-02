@@ -26,6 +26,28 @@ import { FALLBACK_AUDIO_STREAM, parseAudioStream, type AudioStreamInfo } from ".
 import { sampleInputArgs } from "./cleanupGraph";
 
 const TRACK_PATH = "/cleanup_preview.flac";
+
+/** The render under way, if any (see {@link previewRenderSettled}). */
+let inFlight: Promise<unknown> | null = null;
+
+function track<T>(render: Promise<T>): Promise<T> {
+  const settled = render.catch(() => {});
+  inFlight = settled;
+  void settled.then(() => {
+    if (inFlight === settled) inFlight = null;
+  });
+  return render;
+}
+
+/**
+ * Resolves once no preview render is running. An export on the same wasm
+ * engine waits for it: the engine runs one job at a time anyway, and its
+ * progress and log events carry no job, so overlapping runs would each read
+ * the other's progress.
+ */
+export function previewRenderSettled(): Promise<void> {
+  return inFlight ? inFlight.then(() => {}) : Promise.resolve();
+}
 const ROOM_TONE_PATH = "/room_tone.wav";
 
 /** The source's audio format, from its input dump (as the export reads it). */
@@ -48,7 +70,16 @@ async function readOut(path: string, mime: string): Promise<Blob> {
  * The whole of `file`'s audio through `request`'s clean-up, as FLAC in
  * original media time (same length as the source). `onProgress` gets 0–1.
  */
-export async function renderCleanedTrack(
+export function renderCleanedTrack(
+  file: File,
+  request: CleanupRequest,
+  duration: number,
+  onProgress: (ratio: number) => void
+): Promise<Blob> {
+  return track(renderTrack(file, request, duration, onProgress));
+}
+
+async function renderTrack(
   file: File,
   request: CleanupRequest,
   duration: number,
@@ -80,7 +111,15 @@ export async function renderCleanedTrack(
 }
 
 /** One cycle of room tone from `sample`, processed as `request` processes the recording, as a WAV. */
-export async function renderRoomToneCycle(
+export function renderRoomToneCycle(
+  file: File,
+  request: CleanupRequest,
+  sample: { start: number; end: number }
+): Promise<Blob> {
+  return track(renderRoomTone(file, request, sample));
+}
+
+async function renderRoomTone(
   file: File,
   request: CleanupRequest,
   sample: { start: number; end: number }

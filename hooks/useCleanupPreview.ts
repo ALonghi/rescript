@@ -14,10 +14,9 @@ const DEBOUNCE_MS = 450;
 
 type Job = { key: string; request: CleanupRequest; sample?: { start: number; end: number } };
 
-/** What to render for `state`: the clean-up track and the room-tone cycle, each null for none. */
+/** What the settings call for: the clean-up track and the room-tone cycle, each null for none. */
 function wanted(s: ReturnType<typeof useEditorStore.getState>): { track: Job | null; room: Job | null } {
-  // Not while transcribing: the render's ffmpeg heap on top of the model's is what kills tabs.
-  if (s.status !== "ready" || !s.videoFile || !s.hasAudio) return { track: null, room: null };
+  if (!s.videoFile || !s.hasAudio) return { track: null, room: null };
   const rendered = selectRenderedCleanup(s);
   const track = rendered ? { key: JSON.stringify(rendered), request: rendered } : null;
   const request = selectCleanupRequest(s);
@@ -67,7 +66,12 @@ export function useCleanupPreview(mediaRef: RefObject<HTMLMediaElement | null>, 
         for (;;) {
           if (disposed) return;
           const s = store();
-          const want = wanted(s);
+          // An export keeps the renders playback has, and starts none of its own
+          // on the shared engine; this runs again once it's done.
+          if (s.status === "exporting") return;
+          // Not while preparing or transcribing either: the render's ffmpeg heap on
+          // top of the model's is what kills tabs.
+          const want = s.status === "ready" ? wanted(s) : { track: null, room: null };
           if (!want.track && track) installTrack(null);
           if (!want.room && roomKey) {
             roomKey = null;
