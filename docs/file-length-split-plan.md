@@ -200,6 +200,12 @@ being tested the way the project tests do now, through `useEditorStore.getState(
 
 ## `components/Timeline.tsx` (1071 lines)
 
+**Already out:** `components/timeline/` holds `geometry.ts` (lane heights
+only so far), `paintTimeline.ts`, two overlays (`TimelineRetakeMarkers.tsx`,
+and `TimelineAudioMarks.tsx` with its layout in `audioMarks.ts`), and
+`TimelineTransport.tsx` with play/skip and the speed control. The time
+readout is still in `Timeline.tsx`.
+
 **What's tangled:** one component is the canvas painter (lines 197–358), the
 viewport (size, zoom, scroll, wheel, follow-playhead), the pointer drag state
 machine, the transport bar and four DOM overlays. Time↔pixel math and "what's

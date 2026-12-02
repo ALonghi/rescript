@@ -10,12 +10,8 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
-  ChevronLeft,
-  ChevronRight,
   Maximize2,
   Merge,
-  Pause,
-  Play,
   RotateCcw,
   SquareSplitHorizontal,
   Trash2,
@@ -40,10 +36,11 @@ import { isDisfluencyPlaceholder } from "@/lib/disfluencies";
 import { useCutRanges } from "@/hooks/useCutRanges";
 import { useIsDark } from "@/hooks/useIsDark";
 import { useI18n } from "./I18nProvider";
-import PlaybackSpeedControl from "./PlaybackSpeedControl";
 import { RULER_H, SELECTION_INSET, WORDBAR_H } from "./timeline/geometry";
 import { paintTimeline } from "./timeline/paintTimeline";
+import TimelineAudioMarks from "./timeline/TimelineAudioMarks";
 import TimelineRetakeMarkers from "./timeline/TimelineRetakeMarkers";
+import TimelineTransport from "./timeline/TimelineTransport";
 
 /** Pixels-per-second below which the timeline is considered "small". */
 const SMALL_PPS = 22;
@@ -433,18 +430,6 @@ export default function Timeline() {
   );
   const trimmed = duration - editedDuration;
 
-  const togglePlay = useCallback(() => {
-    useEditorStore.getState().togglePlayback();
-  }, []);
-
-  const skip = useCallback((delta: number) => {
-    const { videoEl, setCurrentTime } = useEditorStore.getState();
-    if (!videoEl) return;
-    const t = Math.min(Math.max(0, videoEl.currentTime + delta), videoEl.duration);
-    videoEl.currentTime = t;
-    setCurrentTime(t);
-  }, []);
-
   // Word labels for the visible window
   const visibleWords = useMemo(() => {
     const t0 = scrollLeft / pps - 1;
@@ -479,44 +464,7 @@ export default function Timeline() {
         </div>
 
         <div className="order-3 -mx-2.5 flex h-9 w-[calc(100%+1.25rem)] items-center justify-center border-t border-zinc-100 sm:absolute sm:left-1/2 sm:top-1/2 sm:order-2 sm:mx-0 sm:h-auto sm:w-auto sm:-translate-x-1/2 sm:-translate-y-1/2 sm:border-t-0 dark:border-zinc-800">
-          {/* Speed hangs off the cluster's left edge, the way podcast players
-              seat it, so Play stays dead centre whatever the chip says. */}
-          <div className="relative flex items-center gap-1.5">
-            <div className="absolute right-full top-1/2 mr-2 -translate-y-1/2">
-              <PlaybackSpeedControl disabled={!ready} />
-            </div>
-            <button
-              type="button"
-              disabled={!ready}
-              onClick={() => skip(-5)}
-              title={t("timeline.back5")}
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-transparent dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 dark:disabled:text-zinc-600"
-            >
-              <ChevronLeft size={14} />
-            </button>
-            <button
-              type="button"
-              disabled={!ready}
-              onClick={togglePlay}
-              title={t("timeline.playPause")}
-              className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-zinc-900 transition hover:bg-zinc-100 active:scale-95 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-transparent dark:text-zinc-100 dark:hover:bg-zinc-800 dark:disabled:text-zinc-600"
-            >
-              {playing ? (
-                <Pause size={15} />
-              ) : (
-                <Play size={15} className="ml-px" />
-              )}
-            </button>
-            <button
-              type="button"
-              disabled={!ready}
-              onClick={() => skip(5)}
-              title={t("timeline.forward5")}
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-transparent dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 dark:disabled:text-zinc-600"
-            >
-              <ChevronRight size={14} />
-            </button>
-          </div>
+          <TimelineTransport ready={ready} />
         </div>
 
         <div className="order-2 flex h-9 items-center justify-end gap-1 sm:order-3 sm:h-auto sm:flex-1">
@@ -679,6 +627,7 @@ export default function Timeline() {
               playing={playing}
               scrollRef={scrollRef}
             />
+            <TimelineAudioMarks pps={pps} scrollLeft={scrollLeft} width={width} />
             {/* Split markers between touching clips — hover to reveal "join" */}
             {splits.map((b) => {
               const hovered = hoveredSplitId === b.id;
