@@ -80,7 +80,7 @@
     "@secretlint/secretlint-rule-pattern": "13.1.0",
     "@secretlint/secretlint-rule-preset-recommend": "13.1.0",
     "@tailwindcss/postcss": "^4.3.5",
-    "@types/node": "^20",
+    "@types/node": "^26",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "ai": "^6.0.341",
