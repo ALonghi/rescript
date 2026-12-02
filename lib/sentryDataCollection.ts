@@ -11,7 +11,7 @@
  * later is the only thing that could default on.
  *
  * Crash reports keep what they're for: the error, its stack trace and the
- * scrubbed breadcrumbs (see `scrubText` / `scrubPaths`).
+ * scrubbed breadcrumbs (see `scrubText` / `scrubPaths` and lib/sentryScrub.ts).
  */
 import type { BrowserOptions } from "@sentry/react";
 

@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import * as Sentry from "@sentry/electron/main";
 import { NO_PERSONAL_DATA } from "../lib/sentryDataCollection";
+import { pathScrubber, scrubBreadcrumb } from "../lib/sentryScrub";
 
 /**
  * Crash reporting for the Electron main process — the updater, the app://
@@ -38,13 +39,7 @@ const PREF_FILE = "telemetry.json";
  * outright; any other user-rooted path keeps its shape so the directory is still
  * legible, with only the account segment removed.
  */
-const HOME = homedir();
-const USER_DIR_RE = /((?:\/Users|\/home|[A-Za-z]:\\Users)[/\\])[^/\\\s"']+/g;
-
-export function scrubPaths(input: string): string {
-  const withoutHome = HOME ? input.split(HOME).join("<home>") : input;
-  return withoutHome.replace(USER_DIR_RE, "$1<user>");
-}
+export const scrubPaths = pathScrubber(homedir());
 
 function prefPath(): string {
   return join(app.getPath("userData"), PREF_FILE);
@@ -102,8 +97,9 @@ function ensureInitialised() {
 
     beforeBreadcrumb(breadcrumb) {
       if (!enabled) return null;
-      if (breadcrumb.message) breadcrumb.message = scrubPaths(breadcrumb.message);
-      return breadcrumb;
+      // Net breadcrumbs carry each request's URL in `data`, the app:// handler's
+      // file:// reads of the install path (with the account name) included.
+      return scrubBreadcrumb(breadcrumb, scrubPaths);
     },
 
     // Checked here rather than by tearing the client down, so toggling the
