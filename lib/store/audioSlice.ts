@@ -48,6 +48,14 @@ export interface AudioSlice {
    * resets it. One undo step.
    */
   setWordsVolume: (wordIds: number[], change: VolumeChange) => void;
+  /**
+   * Set the volume over [start, end) of the media, splitting or replacing the
+   * regions there as `setWordsVolume` does. For editing a change by its own
+   * extent (the timeline does): the range outlives the region, so a drag that
+   * passes through 0 dB, which removes the region, still lands where it
+   * started. One undo step, or part of the open gesture's.
+   */
+  setRangeVolume: (range: { start: number; end: number }, change: VolumeChange) => void;
   /** Remove one region (back to unchanged volume there). One undo step. */
   removeVolumeRegion: (id: number) => void;
   /** Act on a suggestion from `selectAudioSuggestions`. */
@@ -146,6 +154,12 @@ export function createAudioSlice(
       const spans = selectionSpans(s.words, wordIds, s.duration);
       if (spans.length === 0) return;
       const next = applyVolumeChange(s.volumeRegions, spans, change, s.nextVolumeRegionId);
+      setRegions(get, set, next.regions, next.nextId);
+    },
+    setRangeVolume: ({ start, end }, change) => {
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || !(end > start)) return;
+      const s = get();
+      const next = applyVolumeChange(s.volumeRegions, [{ start, end }], change, s.nextVolumeRegionId);
       setRegions(get, set, next.regions, next.nextId);
     },
     removeVolumeRegion: (id) => {

@@ -139,6 +139,41 @@ async function main() {
   store.getState().removeVolumeRegion(id);
   assert(store.getState().volumeRegions.length === 0, "remove");
 
+  // Editing a change by its own range, as the timeline does.
+  store.getState().setWordsVolume([3], { gainDb: 6, muted: false });
+  const region = store.getState().volumeRegions[0];
+  const range = { start: region.start, end: region.end };
+  const pastAtRange = store.getState().past.length;
+  store.getState().setRangeVolume(range, { gainDb: -4, muted: false });
+  let ranged = store.getState().volumeRegions;
+  assert(
+    ranged.length === 1 && ranged[0].gainDb === -4 && ranged[0].start === range.start && ranged[0].end === range.end,
+    `range set in place: ${JSON.stringify(ranged)}`
+  );
+  assert(store.getState().past.length === pastAtRange + 1, "setting a range is one undo step");
+  // A drag through 0 dB removes the region on the way, and still lands on the same range as one step.
+  store.getState().beginGesture();
+  store.getState().setRangeVolume(range, { gainDb: 0, muted: false });
+  assert(store.getState().volumeRegions.length === 0, "0 dB clears the range mid-drag");
+  store.getState().setRangeVolume(range, { gainDb: 3, muted: false });
+  store.getState().endGesture();
+  ranged = store.getState().volumeRegions;
+  assert(
+    ranged.length === 1 && ranged[0].gainDb === 3 && ranged[0].start === range.start && ranged[0].end === range.end,
+    "the drag comes back over the same range"
+  );
+  assert(store.getState().past.length === pastAtRange + 2, "the drag is one undo step");
+  // A pause too, where there are no words to select.
+  const pause = { start: 1.65, end: 1.95 };
+  store.getState().setRangeVolume(pause, { gainDb: 0, muted: true });
+  assert(
+    store.getState().volumeRegions.some((r) => r.muted && r.start === pause.start && r.end === pause.end),
+    "a pause can be muted by range"
+  );
+  store.getState().setRangeVolume({ start: 2, end: 2 }, { gainDb: 6, muted: false });
+  store.getState().setRangeVolume({ start: Number.NaN, end: 3 }, { gainDb: 6, muted: false });
+  assert(store.getState().past.length === pastAtRange + 3, "empty and invalid ranges are ignored");
+
   // A new file starts clean.
   store.getState().reset();
   const s3 = store.getState();
