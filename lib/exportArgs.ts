@@ -8,6 +8,7 @@
  * main process builds its own argv from a validated request rather than
  * running whatever the renderer sends.
  */
+import { CHANNEL_SCAN_FILTER } from "./audio/channelScan";
 import { parseCaptionBurnIn, type CaptionBurnIn } from "./captionAss";
 import {
   audioInputArgs,
@@ -471,9 +472,17 @@ export function buildLoudnessMeasure(
   };
 }
 
-/** Mono 16 kHz float PCM — what Whisper expects and the waveform is drawn from. */
+/**
+ * Mono 16 kHz float PCM — what Whisper expects and the waveform is drawn from.
+ * The per-channel scan (`CHANNEL_SCAN_FILTER`) runs ahead of the downmix and
+ * logs what it saw for `createChannelScanParser`; it costs nothing next to the
+ * decode, and the downmix would hide both clipping and a one-sided recording.
+ */
 export function extractAudioArgs(input: string, out: string): string[] {
-  return ["-i", input, "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-y", out];
+  return [
+    "-i", input, "-vn", "-af", CHANNEL_SCAN_FILTER,
+    "-ac", "1", "-ar", "16000", "-f", "f32le", "-y", out,
+  ];
 }
 
 /** A media export the desktop main process is asked to render. */
