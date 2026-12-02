@@ -514,6 +514,7 @@ export const ko: Record<MessageKey, string> = {
   "audio.lead.balancedTitle": "균형이 좋습니다",
   "audio.lead.pendingTitle": "오디오 분석 중…",
   "audio.lead.noneTitle": "이 파일에는 오디오가 없습니다",
+  "audio.lead.failedTitle": "오디오를 분석하지 못했습니다",
   "audio.lead.undo": "실행 취소",
   "audio.lead.undoTitle": "이전 설정으로 되돌리기",
   "audio.suggest.levelTitle": "목소리 크기 고르게 하기",

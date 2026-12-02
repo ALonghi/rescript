@@ -502,6 +502,7 @@ export const sv: Record<MessageKey, string> = {
   "audio.lead.balancedTitle": "Låter balanserat",
   "audio.lead.pendingTitle": "Analyserar ljudet…",
   "audio.lead.noneTitle": "Filen har inget ljud",
+  "audio.lead.failedTitle": "Ljudet kunde inte analyseras",
   "audio.lead.undo": "Ångra",
   "audio.lead.undoTitle": "Återställ inställningarna från innan",
   "audio.suggest.levelTitle": "Jämna ut din röst",

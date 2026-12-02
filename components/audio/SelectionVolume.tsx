@@ -145,7 +145,12 @@ export function SelectionVolumePopover({
   const panelRef = useRef<HTMLDivElement>(null);
   const sliderRef = useRef<HTMLInputElement>(null);
   const gesture = useGestureBracket();
-  const { playing, toggle } = useAudition("selection");
+  // Keyed by what's selected: another selection's Listen is a different
+  // stretch, so it shows "Listen" and plays its own words rather than
+  // reading (and stopping) one still playing from an earlier selection.
+  const { playing, toggle } = useAudition(
+    `selection:${spans.map((r) => `${r.start.toFixed(3)}-${r.end.toFixed(3)}`).join(",")}`
+  );
   const reading = volumeReading(level);
   const readingText = useReadingText();
   const { setFloating, floatingStyles } = useWordAnchorFloating({

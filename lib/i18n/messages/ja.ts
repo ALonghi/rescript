@@ -514,6 +514,7 @@ export const ja: Record<MessageKey, string> = {
   "audio.lead.balancedTitle": "バランスは良好です",
   "audio.lead.pendingTitle": "音声を解析中…",
   "audio.lead.noneTitle": "このファイルには音声がありません",
+  "audio.lead.failedTitle": "音声を解析できませんでした",
   "audio.lead.undo": "取り消し",
   "audio.lead.undoTitle": "以前の設定に戻す",
   "audio.suggest.levelTitle": "声の大きさをそろえる",

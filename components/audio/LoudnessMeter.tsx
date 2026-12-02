@@ -28,7 +28,9 @@ export default function LoudnessMeter({ className = "" }: { className?: string }
   const note =
     analysis === "pending"
       ? t("audio.meter.pending")
-      : currentLufs === null
+      : analysis === "failed"
+        ? null
+        : currentLufs === null
         ? t("audio.meter.silent")
         : targetLufs === null
           ? null

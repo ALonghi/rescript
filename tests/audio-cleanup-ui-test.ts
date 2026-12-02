@@ -16,7 +16,7 @@ import { DEFAULT_AUDIO_SETTINGS, type AudioSettings } from "../lib/audio/setting
 import type { AudioSuggestion } from "../lib/audio/suggestions";
 import { translate, UI_LOCALES } from "../lib/i18n";
 import type { Word } from "../lib/types";
-import { audioLead, LISTEN_LEAD_S, processingOn, suggestionCopy, volumeReading, volumeRows } from "../components/audio/audioModel";
+import { analysisState, audioLead, LISTEN_LEAD_S, processingOn, suggestionCopy, volumeReading, volumeRows } from "../components/audio/audioModel";
 import {
   audibleRange,
   cleanupLines,
@@ -247,5 +247,10 @@ assert(suggestedPauseCount([], 10, []) === 0, "no transcript: not offered");
   const listen = suggestionCopy(level).listen;
   assert(listen?.start === 3 - LISTEN_LEAD_S && listen.end === 5 + LISTEN_LEAD_S, `listen ${JSON.stringify(listen)}`);
 }
+
+// A failed extraction isn't "this file has no audio".
+assert(analysisState({ audioAnalysis: null, status: "error" }) === "failed", "extraction failed");
+assert(analysisState({ audioAnalysis: null, status: "ready" }) === "none", "no audio after preparing");
+assert(audioLead("failed", [], DEFAULT_AUDIO_SETTINGS).kind === "failed", "the lead says it failed");
 
 console.log("ALL AUDIO CLEANUP UI TESTS PASSED");

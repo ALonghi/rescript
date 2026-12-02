@@ -530,6 +530,7 @@ export const it: Record<MessageKey, string> = {
   "audio.lead.balancedTitle": "Suona equilibrato",
   "audio.lead.pendingTitle": "Analisi dell’audio…",
   "audio.lead.noneTitle": "Questo file non ha audio",
+  "audio.lead.failedTitle": "Impossibile analizzare l’audio",
   "audio.lead.undo": "Annulla",
   "audio.lead.undoTitle": "Ripristina le impostazioni di prima",
   "audio.suggest.levelTitle": "Uniforma la tua voce",

@@ -139,13 +139,18 @@ export function suggestionCopy(s: AudioSuggestion, liveLufs: number | null = nul
 }
 
 /** Whether the media's audio has been analysed: ready, still coming, or there is none. */
-export type AnalysisState = "ready" | "pending" | "none";
+/**
+ * `failed`: extracting the audio failed (the editor is in its error state),
+ * which says nothing about whether the file has audio, so it isn't `none`.
+ */
+export type AnalysisState = "ready" | "pending" | "none" | "failed";
 
 export function analysisState(s: {
   audioAnalysis: unknown;
   status: string;
 }): AnalysisState {
   if (s.audioAnalysis) return "ready";
+  if (s.status === "error") return "failed";
   // The audio is extracted (and analysed) while the editor prepares the media.
   return s.status === "idle" || s.status === "preparing" ? "pending" : "none";
 }
@@ -154,6 +159,7 @@ export function analysisState(s: {
 export type AudioLead<T = AudioSuggestion> =
   | { kind: "pending" }
   | { kind: "none" }
+  | { kind: "failed" }
   | { kind: "suggest"; suggestions: readonly T[] }
   | { kind: "enhanced" }
   | { kind: "balanced" };

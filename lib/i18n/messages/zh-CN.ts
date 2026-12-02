@@ -520,6 +520,7 @@ export const zhCN: Record<MessageKey, string> = {
   "audio.lead.balancedTitle": "听起来很均衡",
   "audio.lead.pendingTitle": "正在分析音频…",
   "audio.lead.noneTitle": "此文件没有音频",
+  "audio.lead.failedTitle": "无法分析音频",
   "audio.lead.undo": "撤销",
   "audio.lead.undoTitle": "恢复之前的设置",
   "audio.suggest.levelTitle": "让人声更均匀",

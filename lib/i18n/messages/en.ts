@@ -521,6 +521,7 @@ export const en = {
   "audio.lead.balancedTitle": "Sounds balanced",
   "audio.lead.pendingTitle": "Analyzing audio…",
   "audio.lead.noneTitle": "This file has no audio",
+  "audio.lead.failedTitle": "Couldn't analyze the audio",
   "audio.lead.undo": "Undo",
   "audio.lead.undoTitle": "Put back the settings from before",
   "audio.suggest.levelTitle": "Even out your voice",

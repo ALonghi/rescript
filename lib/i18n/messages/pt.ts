@@ -514,6 +514,7 @@ export const pt: Record<MessageKey, string> = {
   "audio.lead.balancedTitle": "Som equilibrado",
   "audio.lead.pendingTitle": "Analisando o áudio…",
   "audio.lead.noneTitle": "Este arquivo não tem áudio",
+  "audio.lead.failedTitle": "Não foi possível analisar o áudio",
   "audio.lead.undo": "Desfazer",
   "audio.lead.undoTitle": "Voltar às configurações de antes",
   "audio.suggest.levelTitle": "Equilibre sua voz",

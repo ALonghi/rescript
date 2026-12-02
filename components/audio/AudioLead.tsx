@@ -138,6 +138,10 @@ export default function AudioLead() {
         title={t("audio.lead.pendingTitle")}
       />
     );
+  } else if (lead.kind === "failed") {
+    body = (
+      <StatusCard tone="neutral" icon={<TriangleAlert size={14} aria-hidden />} title={t("audio.lead.failedTitle")} />
+    );
   } else {
     body = (
       <StatusCard tone="neutral" icon={<VolumeOff size={14} aria-hidden />} title={t("audio.lead.noneTitle")} />

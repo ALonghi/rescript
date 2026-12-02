@@ -513,6 +513,7 @@ export const zhTW: Record<MessageKey, string> = {
   "audio.lead.balancedTitle": "聽起來很平衡",
   "audio.lead.pendingTitle": "正在分析音訊…",
   "audio.lead.noneTitle": "此檔案沒有音訊",
+  "audio.lead.failedTitle": "無法分析音訊",
   "audio.lead.undo": "復原",
   "audio.lead.undoTitle": "恢復先前的設定",
   "audio.suggest.levelTitle": "讓人聲更平均",
