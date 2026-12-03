@@ -1,10 +1,25 @@
 /**
- * Build NLE / DAW timeline interchange files from the editor's keep ranges.
+ * Build NLE / DAW timeline interchange files from the edit: its ranges in
+ * play order (a section duplicated or moved is a clip referencing its source
+ * range, wherever it plays), each at its speed, with pauses as gaps.
  *
  * XML / FCPXML go through @chatoctopus/timeline writers (imported from dist
  * subpaths to avoid pulling the Node-only ffprobe helper into the browser
- * bundle). AAF and Blender `.blend` are produced by patching vendored
- * scaffolds. Reaper `.rpp` and Samplitude `.edl` are written as plain text.
+ * bundle), then get the speed and markers those don't write
+ * (lib/interchange/nleExtras.ts). AAF and Blender `.blend` are produced by
+ * patching vendored scaffolds. Reaper `.rpp` and Samplitude `.edl` are
+ * written as plain text.
+ *
+ * What each format carries:
+ * - FCPXML: speed as a `timeMap`, pauses as gaps, markers as chapter markers.
+ * - Premiere / Resolve XML: speed as the Time Remap effect, pauses as gaps,
+ *   markers on the sequence.
+ * - Reaper: speed as the item's play rate (pitch kept), pauses as gaps,
+ *   markers as project markers.
+ * - AAF (Pro Tools): pauses as Filler. No speed: a clip keeps its place and
+ *   length, its source playing at 1× (time-stretch it there).
+ * - Samplitude EDL, Blender: no speed either, as AAF. Blender holds the frame
+ *   through a pause; Samplitude leaves a gap.
  */
 
 import { writeFCPXML } from "../node_modules/@chatoctopus/timeline/dist/fcpxml/writer.js";
@@ -18,10 +33,11 @@ import type { Timeline } from "@chatoctopus/timeline";
 import {
   writeAafComposition,
   type AafFrameRate,
+  type AafItem,
 } from "@/lib/aaf/patchAaf";
 import { writeBlendProject } from "@/lib/blend/writeBlend";
 import type { FrameRate, HeldRange } from "@/lib/exportArgs";
-import type { TimeRange } from "@/lib/types";
+import { addFcpxmlExtras, addXmemlExtras, type NleMarker } from "@/lib/interchange/nleExtras";
 
 export type TimelineExportFormat =
   | "resolve"
@@ -72,11 +88,13 @@ export const TIMELINE_FORMATS: {
 
 export interface TimelineExportOptions {
   /**
-   * Kept ranges, with the pauses held around them (lib/insertions.ts). A pause
-   * is a gap in every format but Blender (which holds the frame through it)
-   * and AAF (whose clips sit back to back).
+   * The ranges in play order, at their speed, with the pauses held around
+   * them (lib/sequence.ts `exportRanges`). A pause is a gap in every format
+   * but Blender (which holds the frame through it) and AAF (Filler).
    */
   keepRanges: HeldRange[];
+  /** Markers, on the edited timeline, in order (formats that have them). */
+  markers?: NleMarker[];
   duration: number;
   mediaFileName: string;
   projectName?: string;
@@ -136,10 +154,11 @@ export function buildNleTimeline(options: TimelineExportOptions): Timeline {
     duration: secondsToRational(Math.max(duration, 0.001), frameRate),
   };
 
-  const makeClip = (range: TimeRange, index: number, kind: "video" | "audio") => {
+  const makeClip = (range: HeldRange, index: number, kind: "video" | "audio") => {
     const startTime = secondsToRational(range.start, frameRate);
+    // Its length on the timeline; a retimed clip's speed is added after (nleExtras).
     const clipDur = secondsToRational(
-      Math.max(range.end - range.start, 1 / 120),
+      Math.max(timelineLength(range), 1 / 120),
       frameRate
     );
     return {
@@ -197,6 +216,19 @@ export function buildNleTimeline(options: TimelineExportOptions): Timeline {
   };
 }
 
+/** Seconds a range takes on the timeline: its source length over its speed. */
+function timelineLength(range: HeldRange): number {
+  return (range.end - range.start) / (range.rate ?? 1);
+}
+
+/** The ranges with no speed: each keeps its place and length, its source at 1× (formats without retime). */
+function atNormalSpeed(ranges: readonly HeldRange[]): HeldRange[] {
+  return ranges.map((r) => {
+    const { rate, ...rest } = r;
+    return rate === undefined ? r : { ...rest, end: r.start + timelineLength(r) };
+  });
+}
+
 export function timelineExtension(format: TimelineExportFormat): string {
   return TIMELINE_FORMATS.find((f) => f.value === format)?.ext ?? format;
 }
@@ -225,6 +257,8 @@ export function serializeTimelineXml(
   format: TimelineXmlFormat
 ): string {
   const timeline = buildNleTimeline(options);
+  const fps = frameRateRational(options.frameRate);
+  const markers = options.markers ?? [];
   if (format === "resolve") {
     for (const track of timeline.tracks) {
       for (const item of track.items) {
@@ -235,9 +269,9 @@ export function serializeTimelineXml(
         }
       }
     }
-    return writeXMEML(timeline);
+    return addXmemlExtras(writeXMEML(timeline), options.keepRanges, markers, fps);
   }
-  if (format === "premiere") return writeXMEML(timeline);
+  if (format === "premiere") return addXmemlExtras(writeXMEML(timeline), options.keepRanges, markers, fps);
 
   // A single FCP asset-clip carries both the video and the audio of its asset.
   // Our parallel V1/A1 tracks are the same media over the same ranges, so
@@ -246,7 +280,7 @@ export function serializeTimelineXml(
   if (timeline.tracks.length > 1) {
     timeline.tracks = timeline.tracks.filter((t) => t.kind === "video");
   }
-  return stripFcpxmlModDate(writeFCPXML(timeline));
+  return addFcpxmlExtras(stripFcpxmlModDate(writeFCPXML(timeline)), options.keepRanges, markers, fps, options.duration);
 }
 
 function escapeRppString(value: string): string {
@@ -321,10 +355,15 @@ export function serializeReaperRpp(options: TimelineExportOptions): string {
     `    MAINSEND 1 0`,
   ];
 
+  // Project markers, ahead of the track.
+  (options.markers ?? []).forEach((m, i) => {
+    lines.splice(6 + i, 0, `  MARKER ${i + 1} ${m.start} "${escapeRppString(m.name)}" 0 0 1`);
+  });
   let timelinePos = 0;
   keepRanges.forEach((range, index) => {
     timelinePos += range.holdBefore?.seconds ?? 0;
-    const length = Math.max(range.end - range.start, 1 / 120);
+    const rate = range.rate ?? 1;
+    const length = Math.max(timelineLength(range), 1 / 120);
     const itemGuid = makeGuid();
     const itemName = `${mediaFileName} ${index + 1}`;
     lines.push(
@@ -343,7 +382,7 @@ export function serializeReaperRpp(options: TimelineExportOptions): string {
       `      NAME "${escapeRppString(itemName)}"`,
       `      VOLPAN 1 0 1 -1`,
       `      SOFFS ${range.start}`,
-      `      PLAYRATE 1 1 0 -1 0 0.0025`,
+      `      PLAYRATE ${rate} 1 0 -1 0 0.0025`,
       `      CHANMODE 0`,
       `      GUID ${itemGuid}`,
       `      <SOURCE ${sourceKind}`,
@@ -367,7 +406,8 @@ function padSample(n: number, width = 12): string {
  * Reaper can open these directly (File → Open project); times are in samples.
  */
 export function serializeSamplitudeEdl(options: TimelineExportOptions): string {
-  const { keepRanges, mediaFileName, projectName, audioRate = 48000 } = options;
+  const { mediaFileName, projectName, audioRate = 48000 } = options;
+  const keepRanges = atNormalSpeed(options.keepRanges);
   if (keepRanges.length === 0) {
     throw new Error("Everything has been deleted — nothing to export.");
   }
@@ -420,7 +460,7 @@ export async function serializeTimelineAaf(
   options: TimelineExportOptions
 ): Promise<Blob> {
   return writeAafComposition({
-    keepRanges: joinTouching(options.keepRanges),
+    items: aafItems(options.keepRanges),
     duration: options.duration,
     mediaFileName: options.mediaFileName,
     frameRate: options.frameRate,
@@ -430,16 +470,15 @@ export async function serializeTimelineAaf(
 }
 
 /**
- * The ranges with the splits pauses made joined back up: an AAF's clips sit
- * back to back, so it leaves pauses out rather than spending its clip budget
- * on the pieces.
+ * What an AAF composition plays, in order: each range as a clip at its
+ * timeline length (AAF carries no speed here), each pause as Filler.
  */
-export function joinTouching(ranges: readonly HeldRange[]): TimeRange[] {
-  const out: TimeRange[] = [];
+export function aafItems(ranges: readonly HeldRange[]): AafItem[] {
+  const out: AafItem[] = [];
   for (const r of ranges) {
-    const last = out[out.length - 1];
-    if (last && Math.abs(r.start - last.end) < 1e-6) last.end = r.end;
-    else out.push({ start: r.start, end: r.end });
+    if (r.holdBefore) out.push({ kind: "filler", length: r.holdBefore.seconds });
+    out.push({ kind: "clip", start: r.start, length: timelineLength(r) });
+    if (r.holdAfter) out.push({ kind: "filler", length: r.holdAfter.seconds });
   }
   return out;
 }
@@ -452,7 +491,7 @@ export async function serializeTimelineBlend(
   options: TimelineExportOptions
 ): Promise<Blob> {
   return writeBlendProject({
-    keepRanges: options.keepRanges,
+    keepRanges: atNormalSpeed(options.keepRanges),
     duration: options.duration,
     mediaFileName: options.mediaFileName,
     frameRate: options.sourceFrameRate ?? frameRateRational(options.frameRate),

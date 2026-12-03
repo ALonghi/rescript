@@ -1,7 +1,9 @@
-/**
- * Regenerate the patchable AAF scaffold used by browser-side AAF export.
- * Run: python3 scripts/generate-aaf-scaffold.py
- */
+"""
+Regenerate the patchable AAF scaffold used by browser-side AAF export.
+Needs pyaaf2: python3 -m venv ~/.cache/rescript-aaf-venv &&
+~/.cache/rescript-aaf-venv/bin/pip install pyaaf2, then
+Run: ~/.cache/rescript-aaf-venv/bin/python scripts/generate-aaf-scaffold.py
+"""
 from __future__ import annotations
 
 import json
@@ -15,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT_DIR = ROOT / "assets" / "aaf"
 
 MAX_CLIPS = 64
+MAX_FILLERS = 64
 EDIT_RATE = 30
 MEDIA_FRAMES = 10_000_000
 MARKER_URL = "file:///RESCRIPT_MEDIA_PLACEHOLDER"
@@ -67,11 +70,16 @@ def main() -> None:
                         media_kind=kind,
                     )
                 )
+            # Pauses: Filler between clips (keys MAX_CLIPS .. 2*MAX_CLIPS-1). The
+            # patcher puts the ones it needs into the sequence's index, in order.
+            for i in range(MAX_FILLERS):
+                seq.components.append(f.create.Filler(kind, 1))
             slot = comp.create_timeline_slot(EDIT_RATE)
             slot.segment = seq
 
         meta = {
             "maxClips": MAX_CLIPS,
+            "maxFillers": MAX_FILLERS,
             "editRate": EDIT_RATE,
             "markerUrl": MARKER_URL,
             "markerName": MARKER_NAME,

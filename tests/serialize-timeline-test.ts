@@ -10,6 +10,7 @@ import {
   serializeReaperRpp,
   serializeSamplitudeEdl,
   serializeTimelineXml,
+  aafItems,
   stripFcpxmlModDate,
 } from "../lib/serializeTimeline";
 import {
@@ -280,8 +281,14 @@ async function main() {
 }
 
 {
+  // A pause held after the first clip (Filler), and a copy of part of it played last (out of order).
+  const held = [
+    { start: 0, end: 1, holdAfter: { seconds: 0.5 } },
+    { start: 2, end: 3.5 },
+    { start: 0.5, end: 1 },
+  ];
   const blob = await writeAafComposition({
-    keepRanges: keeps,
+    items: aafItems(held),
     duration: 5,
     mediaFileName: "interview.mp4",
     frameRate: "30",
@@ -303,7 +310,7 @@ async function main() {
 
 {
   const spaced = await writeAafComposition({
-    keepRanges: keeps,
+    items: aafItems(keeps),
     duration: 5,
     mediaFileName: "my clip.mp4",
     frameRate: "24",
@@ -326,7 +333,7 @@ async function main() {
   let threw = false;
   try {
     await writeAafComposition({
-      keepRanges: tooMany,
+      items: aafItems(tooMany),
       duration: AAF_MAX_CLIPS + 2,
       mediaFileName: "interview.mp4",
       frameRate: "30",
@@ -340,11 +347,16 @@ async function main() {
   console.log("aaf clip cap: ok");
 }
 
-// Validate with pyaaf2 when available (optional — skip if not installed).
+// Validate with pyaaf2 when available: RESCRIPT_AAF_PYTHON, the venv the
+// scaffold generator uses (~/.cache/rescript-aaf-venv), or the system python.
 {
   const { spawnSync } = await import("child_process");
+  const { existsSync } = await import("fs");
+  const { homedir } = await import("os");
+  const venv = resolve(homedir(), ".cache/rescript-aaf-venv/bin/python");
+  const python = process.env.RESCRIPT_AAF_PYTHON ?? (existsSync(venv) ? venv : "python3");
   const probe = spawnSync(
-    "python3",
+    python,
     ["-c", "import aaf2"],
     { encoding: "utf8" }
   );
@@ -352,7 +364,7 @@ async function main() {
     console.warn("SKIP: pyaaf2 not installed; AAF round-trip check skipped");
   } else {
     const py = spawnSync(
-      "python3",
+      python,
       [
         "-c",
         `
@@ -365,10 +377,13 @@ with aaf2.open("/tmp/rescript-test.aaf", "r") as f:
     assert len(slots) == 2, len(slots)
     for slot in slots:
         comps = list(slot.segment.components)
-        assert len(comps) == 2, len(comps)
-        assert comps[0].length == 30, comps[0].length
-        assert comps[1].start == 60, comps[1].start
-        assert comps[1].length == 45, comps[1].length
+        kinds = [type(c).__name__ for c in comps]
+        assert kinds == ["SourceClip", "Filler", "SourceClip", "SourceClip"], kinds
+        assert comps[0].start == 0 and comps[0].length == 30, (comps[0].start, comps[0].length)
+        assert comps[1].length == 15, comps[1].length
+        assert comps[2].start == 60 and comps[2].length == 45, (comps[2].start, comps[2].length)
+        assert comps[3].start == 15 and comps[3].length == 15, (comps[3].start, comps[3].length)
+        assert slot.segment.length == 105, slot.segment.length
 print("pyaaf2: ok")
 `,
       ],

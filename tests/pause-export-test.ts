@@ -32,7 +32,7 @@ import { placeInsertions } from "../lib/insertions";
 import { editSequence, exportRanges } from "../lib/sequence";
 import { NORMAL_SPEED } from "../lib/speed";
 import {
-  joinTouching,
+  aafItems,
   serializeReaperRpp,
   serializeSamplitudeEdl,
   serializeTimelineXml,
@@ -145,8 +145,8 @@ const HOLD = { start: 1.5, end: 3 };
   const edl = serializeSamplitudeEdl({ ...options, audioRate: 1000 });
   const rows = edl.split("\n").filter((l) => /^\s+1\s+1\s/.test(l)).map((l) => l.trim().split(/\s+/).map(Number));
   assert(rows.length === 3 && rows[1][2] === 3000 && rows[2][2] === 5500, `Samplitude play-in ${rows.map((r) => r[2])}`);
-  const joined = joinTouching(SILENT_RANGES);
-  assert(joined.length === 2 && joined[0].start === 0.5 && joined[0].end === 3.5, "AAF: split pieces joined back up");
+const aaf = aafItems(SILENT_RANGES);
+  assert(aaf.map((i) => i.kind).join(" ") === "clip filler clip filler clip", `AAF: pauses as Filler between the clips (${aaf.map((i) => i.kind)})`);
   const blend = planBlendStrips(SILENT_RANGES, { num: 25, den: 1 }, 200, true);
   // The first piece (1.5 s) holds its last frame through the 1.5 s pause: 37.5 frames.
   assert(blend.clips[0].holdFrames >= 37 && blend.clips[0].holdFrames <= 38, `Blender holds ${blend.clips[0].holdFrames}`);

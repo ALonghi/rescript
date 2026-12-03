@@ -2,19 +2,23 @@
  * Patch the vendored AAF scaffold into a composition for the current edit.
  *
  * The scaffold (public/vendor/aaf/scaffold.aaf) is a TopLevel CompositionMob
- * with 64 pre-allocated Picture + Sound SourceClips. We rewrite clip
- * start/length, truncate the component index to the keep-range count, swap the
- * media URL/name (fixed-width UTF-16), and optionally retarget the edit rate.
+ * whose Picture and Sound sequences each hold 64 pre-allocated SourceClips and
+ * 64 Fillers. We rewrite the clips' start/length and the fillers' length, list
+ * the ones the edit uses in its component index in play order (a pause is a
+ * Filler between clips; a section played again or moved is a clip anywhere),
+ * swap the media URL/name (fixed-width UTF-16), and optionally retarget the
+ * edit rate.
  */
 
 import * as CFB from "cfb";
-import type { TimeRange } from "../types";
 
 const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
 const SCAFFOLD_URL = `${BASE_PATH}/vendor/aaf/scaffold.aaf`;
 
 /** Must match scripts/generate-aaf-scaffold.py */
 export const AAF_MAX_CLIPS = 64;
+/** Fillers (pauses) the scaffold has room for, after the clips (storage keys 64–127). */
+export const AAF_MAX_FILLERS = 64;
 const MARKER_NAME = "RESCRIPT_MEDIA_PLACEHOLDER"; // 26 chars — keep in sync with scaffold
 const SCAFFOLD_EDIT_RATE = 30;
 
@@ -39,8 +43,11 @@ const FRAME_RATE_RATIONAL: Record<AafFrameRate, { num: number; den: number }> = 
   "60": { num: 60, den: 1 },
 };
 
+/** What the composition plays, in order: media (original seconds) or a pause (Filler). */
+export type AafItem = { kind: "clip"; start: number; length: number } | { kind: "filler"; length: number };
+
 export interface AafExportInput {
-  keepRanges: TimeRange[];
+  items: AafItem[];
   /** Original media duration in seconds (for source length). */
   duration: number;
   mediaFileName: string;
@@ -180,13 +187,20 @@ function patchClipProperties(
   writeI64LE(props, startOff, startFrames);
 }
 
-function writeComponentsIndex(count: number, maxClips: number): Uint8Array {
-  const buf = new Uint8Array(12 + count * 4);
-  writeU32LE(buf, 0, count);
-  writeU32LE(buf, 4, maxClips);
+/** A strong-reference vector index: these storage keys, in this order. */
+function writeComponentsIndex(keys: readonly number[], nextFreeKey: number): Uint8Array {
+  const buf = new Uint8Array(12 + keys.length * 4);
+  writeU32LE(buf, 0, keys.length);
+  writeU32LE(buf, 4, nextFreeKey);
   writeU32LE(buf, 8, 0xffffffff);
-  for (let i = 0; i < count; i++) writeU32LE(buf, 12 + i * 4, i);
+  keys.forEach((key, i) => writeU32LE(buf, 12 + i * 4, key));
   return buf;
+}
+
+function patchFillerLength(props: Uint8Array, lengthFrames: number): void {
+  const lengthOff = dataOffsetsByPid(props).get(0x0202); // Length
+  if (lengthOff == null) throw new Error("Filler is missing Length.");
+  writeI64LE(props, lengthOff, lengthFrames);
 }
 
 function patchEditRate(slotProps: Uint8Array, num: number, den: number): void {
@@ -245,15 +259,19 @@ function ensureContent(content: CFB.CFB$Blob | undefined | null): Uint8Array {
  * to the original media file by name.
  */
 export async function writeAafComposition(input: AafExportInput): Promise<Blob> {
-  const { keepRanges, duration, mediaFileName, frameRate, withVideo, withAudio } =
-    input;
-  if (keepRanges.length === 0) {
+  const { items, duration, mediaFileName, frameRate, withVideo, withAudio } = input;
+  const clipCount = items.filter((i) => i.kind === "clip").length;
+  const fillerCount = items.length - clipCount;
+  if (clipCount === 0) {
     throw new Error("Everything has been deleted — nothing to export.");
   }
-  if (keepRanges.length > AAF_MAX_CLIPS) {
+  if (clipCount > AAF_MAX_CLIPS) {
     throw new Error(
-      `AAF export supports up to ${AAF_MAX_CLIPS} clips (this edit has ${keepRanges.length}).`
+      `AAF export supports up to ${AAF_MAX_CLIPS} clips (this edit has ${clipCount}).`
     );
+  }
+  if (fillerCount > AAF_MAX_FILLERS) {
+    throw new Error(`AAF export supports up to ${AAF_MAX_FILLERS} pauses (this edit has ${fillerCount}).`);
   }
   if (!withVideo && !withAudio) {
     throw new Error("Nothing to put on the timeline.");
@@ -284,15 +302,23 @@ export async function writeAafComposition(input: AafExportInput): Promise<Blob> 
 
   const rate = FRAME_RATE_RATIONAL[frameRate];
   const sourceFrames = Math.max(1, secondsToFrames(duration, frameRate));
-  const clips = keepRanges.map((r) => {
-    const start = secondsToFrames(r.start, frameRate);
-    const end = secondsToFrames(r.end, frameRate);
-    return { start, length: Math.max(1, end - start) };
-  });
-  const n = clips.length;
-
-  const pictureCount = withVideo ? n : 0;
-  const soundCount = withAudio ? n : 0;
+  // Storage keys in play order: clips from 0, fillers from AAF_MAX_CLIPS; and what each is patched to.
+  const keys: number[] = [];
+  const clipAt = new Map<number, { start: number; length: number }>();
+  const fillerAt = new Map<number, number>();
+  for (const item of items) {
+    if (item.kind === "clip") {
+      const key = clipAt.size;
+      const start = secondsToFrames(item.start, frameRate);
+      const end = secondsToFrames(item.start + item.length, frameRate);
+      clipAt.set(key, { start, length: Math.max(1, end - start) });
+      keys.push(key);
+    } else {
+      const key = AAF_MAX_CLIPS + fillerAt.size;
+      fillerAt.set(key, Math.max(1, secondsToFrames(item.length, frameRate)));
+      keys.push(key);
+    }
+  }
 
   for (let i = 0; i < cfb.FullPaths.length; i++) {
     const path = cfb.FullPaths[i];
@@ -303,12 +329,27 @@ export async function writeAafComposition(input: AafExportInput): Promise<Blob> 
       /Mobs-1901\{2\}\/Slots-4403\{([01])\}\/Segment-4803\/Components-1001\{([0-9a-f]+)\}\/properties$/
     );
     if (clipMatch) {
-      const slot = Number(clipMatch[1]);
       const key = parseInt(clipMatch[2], 16);
-      const count = slot === 0 ? pictureCount : soundCount;
-      if (key < count) {
+      const clip = clipAt.get(key);
+      const filler = fillerAt.get(key);
+      if (clip || filler !== undefined) {
         const buf = ensureContent(entry.content);
-        patchClipProperties(buf, clips[key].start, clips[key].length);
+        if (clip) patchClipProperties(buf, clip.start, clip.length);
+        else patchFillerLength(buf, filler!);
+        entry.content = buf;
+      }
+      continue;
+    }
+
+    // The sequence's own length: everything in it.
+    const sequenceMatch = path.match(/Mobs-1901\{2\}\/Slots-4403\{([01])\}\/Segment-4803\/properties$/);
+    if (sequenceMatch) {
+      const used = Number(sequenceMatch[1]) === 0 ? withVideo : withAudio;
+      const total = [...clipAt.values()].reduce((sum, c) => sum + c.length, 0) + [...fillerAt.values()].reduce((sum, f) => sum + f, 0);
+      const buf = ensureContent(entry.content);
+      const lengthOff = dataOffsetsByPid(buf).get(0x0202);
+      if (lengthOff != null) {
+        writeI64LE(buf, lengthOff, used ? total : 0);
         entry.content = buf;
       }
       continue;
@@ -318,9 +359,8 @@ export async function writeAafComposition(input: AafExportInput): Promise<Blob> 
       /Mobs-1901\{2\}\/Slots-4403\{([01])\}\/Segment-4803\/Components-1001 index$/
     );
     if (indexMatch) {
-      const slot = Number(indexMatch[1]);
-      const count = slot === 0 ? pictureCount : soundCount;
-      entry.content = writeComponentsIndex(count, AAF_MAX_CLIPS);
+      const used = Number(indexMatch[1]) === 0 ? withVideo : withAudio;
+      entry.content = writeComponentsIndex(used ? keys : [], AAF_MAX_CLIPS + AAF_MAX_FILLERS);
       continue;
     }
 

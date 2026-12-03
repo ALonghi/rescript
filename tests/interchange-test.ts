@@ -1,0 +1,140 @@
+/**
+ * Copies, speed and markers in the interchange files (lib/serializeTimeline.ts,
+ * lib/interchange/nleExtras.ts):
+ * - FCPXML: a copy is a clip at its source range; a retimed clip gets a
+ *   linear `timeMap` and its start on its own clock; markers become chapter
+ *   markers in the clip or gap they fall in;
+ * - Premiere / Resolve XML: a retimed clipitem plays its whole source range
+ *   (`in`–`out`) over its timeline span with Time Remap at its speed; markers
+ *   on the sequence;
+ * - Reaper: play rate and project markers; Samplitude and AAF: no speed, the
+ *   clip keeps its place and length;
+ * and that each file still reads back (the library's own readers).
+ * Run: bun tests/interchange-test.ts
+ */
+import { readFCPXML } from "../node_modules/@chatoctopus/timeline/dist/fcpxml/reader.js";
+import { readXMEML } from "../node_modules/@chatoctopus/timeline/dist/xmeml/reader.js";
+import type { HeldRange } from "../lib/exportArgs";
+import { fcpTime, spineOf } from "../lib/interchange/nleExtras";
+import {
+  aafItems,
+  serializeReaperRpp,
+  serializeSamplitudeEdl,
+  serializeTimelineXml,
+  type TimelineExportOptions,
+} from "../lib/serializeTimeline";
+
+function assert(value: unknown, message: string): asserts value {
+  if (!value) throw new Error(message);
+}
+function eq(actual: unknown, expected: unknown, message: string) {
+  const a = JSON.stringify(actual);
+  const e = JSON.stringify(expected);
+  if (a !== e) throw new Error(`${message}\n  expected ${e}\n  actual   ${a}`);
+}
+
+/**
+ * Played: [0, 2], a 1 s pause, a copy of [1, 2] (out of order), [2, 6] at 2×.
+ * On the timeline: 0–2, gap 2–3, copy 3–4, 2× clip 4–6.
+ */
+const RANGES: HeldRange[] = [
+  { start: 0, end: 2, holdAfter: { seconds: 1 } },
+  { start: 1, end: 2 },
+  { start: 2, end: 6, rate: 2 },
+];
+const MARKERS = [
+  { start: 0, name: "Intro" },
+  { start: 2.48, name: "In the pause" },
+  { start: 3.52, name: "Teaser & more" },
+  { start: 5, name: "Fast" },
+];
+const options: TimelineExportOptions = {
+  keepRanges: RANGES,
+  markers: MARKERS,
+  duration: 10,
+  mediaFileName: "talk.mp4",
+  frameRate: "25",
+  withVideo: true,
+  withAudio: true,
+};
+const FPS = { num: 25, den: 1 };
+
+// --- the spine as the writers lay it out -----------------------------------------------------
+{
+  eq(
+    spineOf(RANGES).map((i) => [i.kind, i.offset, i.length]),
+    [["clip", 0, 2], ["gap", 2, 1], ["clip", 3, 1], ["clip", 4, 2]],
+    "clips at their timeline length, gaps for pauses"
+  );
+  eq([fcpTime(0, FPS), fcpTime(1.5, FPS), fcpTime(1.5, { num: 30, den: 1 }), fcpTime(0.04, FPS), fcpTime(3, { num: 30000, den: 1001 })], ["0s", "38/25s", "3/2s", "1/25s", "3003/1000s"], "FCP times, on the frame grid");
+  console.log("spine: ok");
+}
+
+// --- FCPXML ---------------------------------------------------------------------------------------
+{
+  const xml = serializeTimelineXml(options, "fcpx");
+  const clips = [...xml.matchAll(/<asset-clip [^>]*>/g)].map((m) => m[0]);
+  eq(clips.length, 3, "three clips");
+  // The writer's own times read "3/1s"; the ones added here, "1s": FCP takes both.
+  assert(/offset="3\/1s" duration="1\/1s" start="1\/1s"/.test(clips[1]), `the copy plays its source from 1 s at 3 s:\n${clips[1]}`);
+  assert(/offset="4\/1s" duration="2\/1s" start="1s"/.test(clips[2]), `the 2× clip: 2 s long, starting at 2 s of source = 1 s on its own clock:\n${clips[2]}`);
+  assert(
+    xml.includes('<timept time="0s" value="0s" interp="linear"/>') && xml.includes('<timept time="5s" value="10s" interp="linear"/>'),
+    `a linear 2× time map over the asset:\n${xml}`
+  );
+  assert(xml.includes('<chapter-marker start="0s" duration="1/25s" value="Intro" posterOffset="0s"/>'), "a marker at the start of the first clip");
+  assert(/<gap [^>]*>\s*<chapter-marker start="12\/25s"[^>]*value="In the pause"/.test(xml), `a marker in the gap, at its own time:\n${xml}`);
+  assert(xml.includes('<chapter-marker start="38/25s" duration="1/25s" value="Teaser &amp; more"'), "in the copy: 1.52 s on the source's clock, escaped");
+  assert(xml.includes('<chapter-marker start="2s" duration="1/25s" value="Fast"'), "in the 2× clip: 1 s in, on its own clock (start 1 s)");
+  const read = readFCPXML(xml);
+  const items = read.timeline.tracks[0].items;
+  eq(items.map((i) => i.kind), ["clip", "gap", "clip", "clip"], "reads back: clips and the gap in order");
+  console.log("fcpxml: ok");
+}
+
+// --- Premiere / Resolve XML ------------------------------------------------------------------------
+{
+  for (const format of ["premiere", "resolve"] as const) {
+    const xml = serializeTimelineXml(options, format);
+    const items = [...xml.matchAll(/<clipitem id="clipitem-video-(\d+)">([\s\S]*?)<\/clipitem>/g)];
+    eq(items.length, 3, `${format}: three video clipitems`);
+    const field = (body: string, tag: "start" | "end" | "in" | "out") => {
+      const open = body.indexOf(`<${tag}>`);
+      return Number(body.slice(open + tag.length + 2, body.indexOf(`</${tag}>`, open)));
+    };
+    const copy = items[1][2];
+    eq([field(copy, "start"), field(copy, "end"), field(copy, "in"), field(copy, "out")], [75, 100, 25, 50], `${format}: the copy, from source 1 s at 3 s`);
+    const fast = items[2][2];
+    eq([field(fast, "start"), field(fast, "end"), field(fast, "in"), field(fast, "out")], [100, 150, 50, 150], `${format}: 2×: 2 s of timeline, 4 s of source`);
+    assert(fast.includes("<effectid>timeremap</effectid>") && /<parameterid>speed<\/parameterid>\s*<name>speed<\/name>\s*<value>200<\/value>/.test(fast), `${format}: Time Remap at 200 %`);
+    assert(!copy.includes("timeremap"), `${format}: none on a 1× clip`);
+    const markers = [...xml.matchAll(/<marker>\s*<comment\/>\s*<name>([^<]*)<\/name>\s*<in>(\d+)<\/in>/g)].map((m) => [m[1], Number(m[2])]);
+    eq(markers, [["Intro", 0], ["In the pause", 62], ["Teaser &amp; more", 88], ["Fast", 125]], `${format}: sequence markers on the frame grid`);
+    const read = readXMEML(xml);
+    assert(read.timeline.tracks.length >= 1, `${format}: reads back`);
+  }
+  console.log("xmeml: ok");
+}
+
+// --- Reaper, Samplitude, AAF ------------------------------------------------------------------------
+{
+  const rpp = serializeReaperRpp(options);
+  const items = rpp.split("<ITEM").slice(1);
+  eq(items.map((i) => Number(/POSITION ([\d.]+)/.exec(i)![1])), [0, 3, 4], "Reaper: positions, the pause a gap");
+  eq(items.map((i) => Number(/LENGTH ([\d.]+)/.exec(i)![1])), [2, 1, 2], "Reaper: timeline lengths");
+  eq(items.map((i) => Number(/SOFFS ([\d.]+)/.exec(i)![1])), [0, 1, 2], "Reaper: source offsets (the copy from 1 s)");
+  eq(items.map((i) => Number(/PLAYRATE ([\d.]+)/.exec(i)![1])), [1, 1, 2], "Reaper: the 2× item's play rate");
+  assert(rpp.includes('MARKER 1 0 "Intro" 0 0 1') && rpp.includes('MARKER 4 5 "Fast" 0 0 1'), `Reaper: project markers:\n${rpp.slice(0, 400)}`);
+  const edl = serializeSamplitudeEdl({ ...options, audioRate: 1000 });
+  const rows = edl.split("\n").filter((l) => /^\s+1\s+1\s/.test(l)).map((l) => l.trim().split(/\s+/).map(Number));
+  eq(rows.map((r) => [r[2], r[3], r[4], r[5]]), [[0, 2000, 0, 2000], [3000, 4000, 1000, 2000], [4000, 6000, 2000, 4000]], "Samplitude: no speed, the clip keeps its place and length");
+  eq(aafItems(RANGES), [
+    { kind: "clip", start: 0, length: 2 },
+    { kind: "filler", length: 1 },
+    { kind: "clip", start: 1, length: 1 },
+    { kind: "clip", start: 2, length: 2 },
+  ], "AAF: Filler for the pause; the 2× clip keeps its place and length");
+  console.log("daw formats: ok");
+}
+
+console.log("ALL INTERCHANGE TESTS PASSED");
