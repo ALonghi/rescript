@@ -1,15 +1,18 @@
 "use client";
 
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
+import { formatTime, getEditedDuration, originalToEdited } from "@/lib/edits";
 import { useEditorStore } from "@/lib/store";
+import type { TimeRange } from "@/lib/types";
 import { useI18n } from "../I18nProvider";
 import PlaybackSpeedControl from "../PlaybackSpeedControl";
 
 /**
  * The timeline's transport: play/pause between 5-second skips, with the
- * playback speed beside them. The header places it; it reads and drives
- * playback through the store.
+ * playback speed beside them, and the time readout (`TimelineTime`). The
+ * header places them; the transport reads and drives playback through the
+ * store.
  */
 export default function TimelineTransport({ ready }: { ready: boolean }) {
   const { t } = useI18n();
@@ -66,5 +69,42 @@ export default function TimelineTransport({ ready }: { ready: boolean }) {
         <ChevronRight size={14} />
       </button>
     </div>
+  );
+}
+
+/**
+ * Where the playhead is in the edit, out of how long the edit runs, and
+ * (from `sm` up) how much the cuts take out, as edited time.
+ */
+export function TimelineTime({
+  currentTime,
+  cuts,
+  duration,
+}: {
+  currentTime: number;
+  cuts: TimeRange[];
+  duration: number;
+}) {
+  const { t } = useI18n();
+  const editedDuration = useMemo(() => getEditedDuration(cuts, duration), [cuts, duration]);
+  const trimmed = duration - editedDuration;
+  return (
+    <>
+      <span className="shrink-0 text-[11px] font-mono tabular-nums leading-none text-zinc-900 dark:text-zinc-100">
+        {formatTime(originalToEdited(currentTime, cuts))}
+        <span className="text-zinc-400 dark:text-zinc-500"> / {formatTime(editedDuration)}</span>
+      </span>
+      {trimmed > 0.01 && (
+        <span
+          title={t("timeline.removed", {
+            trimmed: formatTime(trimmed),
+            duration: formatTime(duration),
+          })}
+          className="hidden sm:inline-block shrink-0 font-mono rounded-sm bg-red-50 px-1.5 py-0.5 text-[10px] font-medium tabular-nums leading-none text-red-600 dark:bg-red-950/40 dark:text-red-400"
+        >
+          −{formatTime(trimmed)}
+        </span>
+      )}
+    </>
   );
 }

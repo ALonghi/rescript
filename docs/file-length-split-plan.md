@@ -201,12 +201,14 @@ being tested the way the project tests do now, through `useEditorStore.getState(
 ## `components/Timeline.tsx` (1071 lines)
 
 **Already out:** `components/timeline/` holds `geometry.ts` (lane heights
-only so far), `paintTimeline.ts`, two overlays (`TimelineRetakeMarkers.tsx`,
-and `TimelineAudioMarks.tsx` with its layout in `audioMarks.ts`),
-`TimelineTransport.tsx` with play/skip and the speed control, and
-`useTimelineViewport.ts` (size, zoom, scroll, wheel/pinch and following the
-playhead; it returns `pps` and `scrollLeft` rather than a `timelineScale`
-for now). The time readout is still in `Timeline.tsx`.
+only so far), `paintTimeline.ts` with the waveform as heard in
+`heardWaveform.ts`, the retake overlay (`TimelineRetakeMarkers.tsx`), the
+audio tools in `audio/` (each volume change's marks, their popover and the
+toolbar control, with the marks' layout in `audioMarks.ts`),
+`TimelineTransport.tsx` with play/skip, the speed control and the time
+readout, and `useTimelineViewport.ts` (size, zoom, scroll, wheel/pinch and
+following the playhead; it returns `pps` and `scrollLeft` rather than a
+`timelineScale` for now).
 
 **What's tangled:** one component is the canvas painter (lines 197–358), the
 viewport (size, zoom, scroll, wheel, follow-playhead), the pointer drag state

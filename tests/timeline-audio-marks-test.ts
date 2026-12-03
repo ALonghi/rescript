@@ -1,27 +1,27 @@
 /**
- * The timeline's audio marks (components/timeline/audioMarks.ts): where volume
- * changes and leveling passages are drawn at a zoom level, how marks join,
- * gather and stay visible zoomed out, and what their labels show and say.
+ * The timeline's volume marks (components/timeline/audioMarks.ts): where a
+ * change's bracket and label go at a zoom level, how marks join, gather and
+ * stay visible zoomed out, and what their labels show and say.
  * Run: bun tests/timeline-audio-marks-test.ts
  */
-import type { LevelingPassage } from "../lib/audio/leveler";
 import type { VolumeRegion } from "../lib/audio/regions";
 import { translate } from "../lib/i18n";
 import type { TimeRange } from "../lib/types";
 import {
   clipToRanges,
   estimateTextPx,
+  flowLabel,
   gainText,
+  gatherClose,
   labelWidth,
-  layoutLevelingTints,
+  layoutChangeMarks,
   layoutVolumeMarks,
-  LABEL_INSET_PX,
+  MARK_LABEL,
+  MARK_ROOM_PX,
+  markLabel,
   MIN_MARK_PX,
   SOLO_MIN_PX,
-  subtractRanges,
-  tintStep,
   volumeKind,
-  volumeLabel,
   volumeTitle,
   type VolumeMark,
 } from "../components/timeline/audioMarks";
@@ -40,9 +40,6 @@ let nextId = 1;
 function region(start: number, end: number, level: number | "muted"): VolumeRegion {
   return { id: nextId++, start, end, gainDb: level === "muted" ? 0 : level, muted: level === "muted" };
 }
-function passage(start: number, end: number, gainDb: number): LevelingPassage {
-  return { start, end, gainDb };
-}
 /** One minute, nothing cut. */
 const ALL: TimeRange[] = [{ start: 0, end: 60 }];
 
@@ -54,15 +51,6 @@ assert(
 );
 assert(clipToRanges(2, 3, [{ start: 0, end: 2 }, { start: 3, end: 4 }]).length === 0, "touching edges are outside");
 assert(clipToRanges(1, 2, []).length === 0, "nothing kept, nothing clipped");
-assert(
-  show(subtractRanges([{ start: 0, end: 10 }], [{ start: 2, end: 3 }, { start: 5, end: 6 }])) === "0-2,3-5,6-10",
-  "holes come out"
-);
-assert(
-  show(subtractRanges([{ start: 0, end: 4 }, { start: 6, end: 10 }], [{ start: 3, end: 7 }])) === "0-3,7-10",
-  "a hole across two ranges trims both"
-);
-assert(show(subtractRanges([{ start: 0, end: 4 }], [{ start: 0, end: 4 }])) === "", "a hole can take a whole range");
 
 // --- Volume kinds -----------------------------------------------------------
 
@@ -81,6 +69,7 @@ assert(volumeKind({ muted: false, gainDb: 0 }) === null, "0 dB changes nothing")
   assert(mark.x === 100 && mark.width === 100 && mark.start === 2, `x = time × pps: ${mark.x} ${mark.width}`);
   assert(mark.count === 1 && mark.level?.gainDb === 6 && !mark.level.muted, "its level");
   assert(mark.pieces.length === 1 && mark.pieces[0].kind === "louder", "one louder piece");
+  assert(mark.ids.length === 1 && mark.ids[0] === r.id, "standing for its region");
 }
 
 assert(layoutVolumeMarks([region(1, 2, 6)], ALL, 0).length === 0, "no scale, no marks");
@@ -120,6 +109,7 @@ assert(layoutVolumeMarks([region(1, 2, 0)], ALL, 50).length === 0, "a 0 dB regio
   assert(marks.length === 1 && marks[0].count === 2, `same level joins: ${marks.length}`);
   assert(marks[0].level?.gainDb === 6 && marks[0].width === 100, "keeping the level");
   assert(marks[0].pieces.length === 1, "and drawn as one line");
+  assert(marks[0].ids.length === 2 && marks[0].ids[0] < marks[0].ids[1], "standing for both regions, in time order");
 }
 
 {
@@ -137,6 +127,7 @@ assert(layoutVolumeMarks([region(1, 2, 0)], ALL, 50).length === 0, "a 0 dB regio
   assert(mark.x === 5 && mark.width === 10, `spanning both: ${mark.x} ${mark.width}`);
   assert(mark.pieces.map((p) => p.kind).join() === "louder,muted", "each part in its own style");
   assert(mark.start === 1, "clicking goes to the first change");
+  assert(mark.ids.length === 2, "and it knows which regions it gathers");
 }
 
 {
@@ -173,6 +164,30 @@ assert(layoutVolumeMarks([region(1, 2, 0)], ALL, 50).length === 0, "a 0 dB regio
   assert(mark.pieces.length === 1 && mark.pieces[0].kind === "muted", "muted covers most");
 }
 
+{
+  // Marks starting closer than a floating label's room gather, keeping a level only if shared.
+  const marks = layoutVolumeMarks([region(1, 1.2, 6), region(1.5, 1.7, "muted"), region(3, 3.2, 6)], ALL, 50);
+  assert(marks.length === 3, "three marks apart"); // starting at 50, 75 and 150 px
+  const close = gatherClose(marks, 30);
+  assert(close.length === 2 && close[0].count === 2 && close[0].level === null, "the two close ones gather");
+  assert(close[0].ids.length === 2 && close[0].width === 35 && close[1].ids.length === 1, "spanning both, with both regions");
+  assert(gatherClose(marks, 20).length === 3, "far enough apart, all stay");
+  const same = gatherClose(layoutVolumeMarks([region(1, 1.2, 6), region(1.5, 1.7, 6)], ALL, 50), 30);
+  assert(same.length === 1 && same[0].level?.gainDb === 6, "a shared level stays");
+}
+
+{
+  // The timeline gathers marks closer than the room for a label's icon.
+  assert(MARK_ROOM_PX === labelWidth({ icon: true, text: null }, MARK_LABEL) + 4, "room for the icon and a gap");
+  const close = layoutChangeMarks([region(1, 1.2, 6), region(1.5, 1.7, "muted")], ALL, 50); // 50 and 75 px
+  assert(close.length === 1 && close[0].count === 2 && close[0].level === null, "25 px apart: one mark");
+  const apart = layoutChangeMarks([region(1, 1.2, 6), region(1.6, 1.8, "muted")], ALL, 50); // 50 and 80 px
+  assert(apart.length === 2, "30 px apart: two marks");
+  const zoomedIn = layoutChangeMarks([region(1, 1.2, 6), region(1.5, 1.7, "muted")], ALL, 200);
+  assert(zoomedIn.length === 2, "zoomed in, they part");
+  assert(layoutChangeMarks([], ALL, 50).length === 0, "no changes, no marks");
+}
+
 // --- Labels -------------------------------------------------------------------
 
 assert(gainText(6) === `+6${NBSP}dB`, `gain label: ${gainText(6)}`);
@@ -181,60 +196,60 @@ assert(gainText(0.2) === `0${NBSP}dB` && gainText(-0.4) === `0${NBSP}dB`, "never
 assert(gainText(5.6, false) === "+6", "without the unit");
 assert(gainText(Number.NaN) === `0${NBSP}dB`, "NaN reads 0");
 
-assert(estimateTextPx("已静音") === 30, "CJK is a full em");
-assert(estimateTextPx("Muted") === 31, "Latin about 0.62 em");
-assert(labelWidth({ icon: true, text: null }) === 18, "an icon alone");
+assert(estimateTextPx("已静音", 10) === 30, "CJK is a full em");
+assert(estimateTextPx("Muted", 10) === 31, "Latin about 0.62 em");
+assert(estimateTextPx(`+6${NBSP}dB`, 11) === 31, "a no-break space is narrow");
+assert(labelWidth({ icon: true, text: null }, MARK_LABEL) === 23, "an icon alone: padding and icon");
+assert(labelWidth({ icon: true, text: "+6" }, MARK_LABEL) === 40, "icon, gap and text");
+assert(labelWidth({ icon: false, text: "+6" }, MARK_LABEL) === 26, "no icon, no gap");
 
 const markOf = (r: VolumeRegion, pps: number, keep = ALL): VolumeMark => layoutVolumeMarks([r], keep, pps)[0];
 
 {
-  const wide = volumeLabel(markOf(region(2, 4, 6), 50), "Muted");
-  assert(wide?.text === `+6${NBSP}dB` && !wide.icon, "room for the gain and its unit");
-  assert(wide.x === 100 + LABEL_INSET_PX, "inset from the start of the change");
-  // 30 px: no room for "+6 dB" (36 px), room for "+6".
-  assert(volumeLabel(markOf(region(2, 2.6, 6), 50), "Muted")?.text === "+6", "short when tight");
-  assert(volumeLabel(markOf(region(2, 2.4, 6), 50), "Muted") === null, "none when there's no room");
+  // A flowing label runs past a short change into the free track before the next mark.
+  const mark = markOf(region(2, 2.4, "muted"), 50); // 100–120 px
+  const metrics = { ...MARK_LABEL, insetPx: 3 };
+  const options = [
+    { icon: true, text: "Muted" }, // 61 px
+    { icon: true, text: null }, // 23 px
+  ];
+  const free = flowLabel(mark, 300, options, -Infinity, metrics);
+  assert(free?.text === "Muted" && free.x === 103, `runs on past its mark, inset: ${free?.x}`);
+  assert(flowLabel(mark, 140, options, -Infinity, metrics)?.text === null, "short of the next mark: the icon alone");
+  assert(flowLabel(mark, 125, options, -Infinity, metrics) === null, "no room at all");
+  assert(flowLabel(mark, 300, options, 120, metrics) === null, "none once scrolled past");
+  const long = markOf(region(2, 6, 6), 50); // 100–300 px
+  const plus = [{ icon: false, text: "+6" }];
+  assert(flowLabel(long, Infinity, plus, 150, MARK_LABEL)?.x === 150, "sticks to the view's edge");
+  assert(flowLabel(long, Infinity, plus, 295, MARK_LABEL)?.x === 288, "keeping a bit of its mark under it");
+  assert(flowLabel(long, Infinity, plus, 50, MARK_LABEL)?.x === 100, "in view: at its start");
 }
 
 {
-  const full = volumeLabel(markOf(region(2, 4, "muted"), 50), "Muted");
-  assert(full?.icon && full.text === "Muted", "muted: icon and word");
-  const tight = volumeLabel(markOf(region(2, 2.6, "muted"), 50), "Muted");
-  assert(tight?.icon && tight.text === null, "muted: the icon alone when tight");
-  assert(volumeLabel(markOf(region(2, 2.4, "muted"), 50), "Muted") === null, "muted: none when too narrow");
-  const long = volumeLabel(markOf(region(2, 3.4, "muted"), 50), "Silenciado");
-  assert(long?.icon && long.text === null, "a long word falls back to the icon");
-}
+  // A mark's label: the fullest that fits before the next mark, always with the change's icon.
+  const louder = markOf(region(2, 4, 6), 50); // 100–200 px
+  const full = markLabel(louder, Infinity, "Muted");
+  assert(full?.icon && full.text === `+6${NBSP}dB` && full.x === 100, `gain and unit: ${JSON.stringify(full)}`);
+  assert(markLabel(louder, 154, "Muted")?.text === "+6", "50 px of room: the gain alone (40 px)");
+  assert(markLabel(louder, 130, "Muted")?.text === null, "26 px: the icon alone (23 px)");
+  assert(markLabel(louder, 120, "Muted") === null, "16 px: nothing");
+  assert(markLabel(markOf(region(2, 4, -6), 50), Infinity, "Muted")?.text === `${MINUS}6${NBSP}dB`, "quieter, with a real minus");
 
-{
-  // The label goes in the first part of the change with room for it, not over a cut.
-  const keep = [{ start: 0, end: 2.1 }, { start: 2.6, end: 60 }];
-  const label = volumeLabel(markOf(region(2, 4, "muted"), 50, keep), "Muted");
-  assert(label?.x === 130 + LABEL_INSET_PX, `after the cut: ${label?.x}`);
-}
+  const muted = markOf(region(2, 2.2, "muted"), 50); // 100–110 px: the word runs on past it
+  assert(markLabel(muted, Infinity, "Muted")?.text === "Muted", "muted says so");
+  assert(markLabel(muted, 150, "Silenciado")?.text === null, "a long word falls back to the icon");
 
-{
-  const gathered = layoutVolumeMarks([region(1, 2, 6), region(2, 3, "muted")], ALL, 5)[0];
-  assert(volumeLabel(gathered, "Muted") === null, "a mark of mixed levels has no label");
-}
+  const [gathered] = layoutChangeMarks([region(1, 1.2, 6), region(1.3, 1.4, "muted"), region(1.5, 1.6, -3)], ALL, 50);
+  assert(gathered.count === 3 && gathered.level === null, "three changes, one mark");
+  assert(markLabel(gathered, Infinity, "Muted")?.text === "3", "a gathered mark counts its changes");
 
-{
-  // Scrolled into a long change, its label stays in view, then the change's end pushes it out.
-  const mark = markOf(region(2, 6, 6), 50); // 100–300 px; "+6 dB" is 36 px
-  assert(volumeLabel(mark, "Muted", 0)?.x === 103, "in view: at the start");
-  assert(volumeLabel(mark, "Muted", 150)?.x === 153, "scrolled past the start: at the view's edge");
-  assert(volumeLabel(mark, "Muted", 280)?.x === 300 - LABEL_INSET_PX - 36, "held inside the change");
-  assert(volumeLabel(mark, "Muted", 500)?.x === 261, "scrolled past it: where it last was");
-}
-
-{
-  // A label pushed out of one part moves to the next part with room.
-  const keep = [{ start: 0, end: 3 }, { start: 3.5, end: 60 }];
-  const mark = markOf(region(2, 5, "muted"), 50, keep); // 100–150 and 175–250 px
-  const first = volumeLabel(mark, "Muted", 0);
-  assert(first?.x === 103 && first.text === null, "the first part only fits the icon");
-  const next = volumeLabel(mark, "Muted", 140);
-  assert(next?.x === 178 && next.text === "Muted", `the next part, in full: ${next?.x}`);
+  // Scrolled into a long change, the label stays in view until the change's end pushes it out.
+  const long = markOf(region(2, 6, 6), 50); // 100–300 px
+  assert(markLabel(long, Infinity, "Muted", 0)?.x === 100, "in view: at the start");
+  assert(markLabel(long, Infinity, "Muted", 150)?.x === 150, "scrolled past the start: at the view's edge");
+  assert(markLabel(long, Infinity, "Muted", 290)?.x === 288, "held on the change's last 12 px");
+  assert(markLabel(long, Infinity, "Muted", 300) === null, "gone once the change is");
+  assert(markLabel(long, 340, "Muted", 290)?.text === "+6", "and short again before the next mark");
 }
 
 {
@@ -246,53 +261,9 @@ const markOf = (r: VolumeRegion, pps: number, keep = ALL): VolumeMark => layoutV
   assert(en(markOf(region(2, 4, -12), 50)) === `Volume ${MINUS}12${NBSP}dB`, "quieter title");
   assert(en(markOf(region(2, 4, "muted"), 50)) === "Muted: sound removed, time kept", "muted title");
   const gathered = layoutVolumeMarks([region(1, 2, 6), region(2, 3, "muted")], ALL, 5)[0];
-  assert(en(gathered) === "2 volume changes. Zoom in to see each one.", "gathered title");
+  assert(en(gathered) === "2 volume changes. Press to pick one, or zoom in.", "gathered title");
   const de = volumeTitle(markOf(region(2, 4, 6), 50));
   assert(translate("de", de.key, de.params) === `Lautstärke +6${NBSP}dB`, "translated");
-}
-
-// --- Leveling tints -------------------------------------------------------------
-
-assert(tintStep(2) === 1 && tintStep(4.9) === 1, "up to 5 dB: light");
-assert(tintStep(5) === 2 && tintStep(-8.9) === 2, "5 to 9 dB: medium");
-assert(tintStep(9) === 3 && tintStep(-15) === 3, "9 dB and up: strong");
-
-{
-  const [tint, ...rest] = layoutLevelingTints([passage(0, 2, 6)], ALL, [], 10);
-  assert(rest.length === 0 && tint.x === 0 && tint.width === 20, "x = time × pps");
-  assert(tint.lift && tint.step === 2, "lifted, medium");
-  const [lowered] = layoutLevelingTints([passage(1, 2, -6)], ALL, [], 10);
-  assert(!lowered.lift, "lowered");
-}
-
-assert(layoutLevelingTints([], ALL, [], 10).length === 0, "leveling off: no tints");
-assert(layoutLevelingTints([passage(0, 1, 3)], ALL, [], 0).length === 0, "no scale, no tints");
-
-{
-  const keep = [{ start: 0, end: 1 }, { start: 1.5, end: 3 }];
-  const tints = layoutLevelingTints([passage(0.5, 2.5, 3)], keep, [], 10);
-  assert(tints.length === 2, "a cut splits a tint");
-  assert(tints[0].x === 5 && tints[0].width === 5 && tints[1].x === 15 && tints[1].width === 10, "stopping at its edges");
-  const far = layoutLevelingTints([passage(0.5, 2.5, 3)], keep, [], 1);
-  assert(far.length === 1 && far[0].x === 0.5 && far[0].width === 2, "a cut under 1.5 px doesn't");
-}
-
-{
-  const tints = layoutLevelingTints([passage(0, 4, 10)], ALL, [region(1, 2, "muted"), region(3, 3.5, 6)], 10);
-  assert(tints.length === 2, `a mute takes leveling out, a volume change doesn't: ${tints.length}`);
-  assert(tints[0].width === 10 && tints[1].x === 20 && tints[1].width === 20, "around the mute");
-}
-
-{
-  const joined = layoutLevelingTints([passage(0, 1, 3), passage(1.1, 2, 10)], ALL, [], 10);
-  assert(joined.length === 1 && joined[0].step === 3 && joined[0].width === 20, "same direction joins, strongest step");
-  const apart = layoutLevelingTints([passage(0, 1, 3), passage(1, 2, -3)], ALL, [], 10);
-  assert(apart.length === 2 && apart[0].lift && !apart[1].lift, "lifted and lowered stay apart");
-}
-
-{
-  const [tint] = layoutLevelingTints([passage(10, 10.05, 3)], ALL, [], 1);
-  assert(tint.width === 1, "never thinner than a pixel");
 }
 
 console.log("ALL TIMELINE AUDIO MARK TESTS PASSED");

@@ -21,13 +21,10 @@ import { useEditorStore } from "@/lib/store";
 import {
   canSplitAt,
   cutRangeAt,
-  formatTime,
   getActiveSceneBoundaries,
   getClipSegments,
-  getEditedDuration,
   getKeepRanges,
   isWordCutOut,
-  originalToEdited,
   trimEdgeBounds,
 } from "@/lib/edits";
 import type { ClipSegment, Word } from "@/lib/types";
@@ -37,9 +34,11 @@ import { useIsDark } from "@/hooks/useIsDark";
 import { useI18n } from "./I18nProvider";
 import { RULER_H, SELECTION_INSET, WORDBAR_H } from "./timeline/geometry";
 import { paintTimeline } from "./timeline/paintTimeline";
-import TimelineAudioMarks from "./timeline/TimelineAudioMarks";
+import AudioChangesControl from "./timeline/audio/AudioChangesControl";
+import { useHeardGain } from "./timeline/audio/audioView";
+import ChangeMarks from "./timeline/audio/ChangeMarks";
 import TimelineRetakeMarkers from "./timeline/TimelineRetakeMarkers";
-import TimelineTransport from "./timeline/TimelineTransport";
+import TimelineTransport, { TimelineTime } from "./timeline/TimelineTransport";
 import { MAX_ZOOM, MIN_ZOOM, useTimelineViewport } from "./timeline/useTimelineViewport";
 
 /** Pixels-per-second below which the timeline is considered "small". */
@@ -88,7 +87,7 @@ export default function Timeline() {
     [sceneBoundaries, keeps]
   );
 
-  const { outerRef, scrollRef, width, height, scrollLeft, zoom, setZoom, pps, totalWidth, onScroll } =
+  const { outerRef, scrollRef, width, height, scrollLeft, zoom, setZoom, pps, totalWidth, onScroll, reveal } =
     useTimelineViewport({ duration, currentTime, playing });
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dragRef = useRef<DragKind | null>(null);
@@ -99,6 +98,7 @@ export default function Timeline() {
   /** Id of the split marker under the pointer, if any. */
   const [hoveredSplitId, setHoveredSplitId] = useState<number | null>(null);
   const dark = useIsDark();
+  const gain = useHeardGain();
   const ready = status === "ready" && duration > 0;
   // Clip delete is for a clip-body click (no word selection). Clicking a word
   // also selects its clip for trim handles — don't treat that as "delete clip".
@@ -145,6 +145,7 @@ export default function Timeline() {
       selectedCutIndex,
       hoveredCutIndex,
       dark,
+      gain,
     });
   }, [
     waveform,
@@ -160,6 +161,7 @@ export default function Timeline() {
     selectedCutIndex,
     hoveredCutIndex,
     dark,
+    gain,
   ]);
 
   const timeFromClientX = useCallback(
@@ -322,12 +324,6 @@ export default function Timeline() {
     [cuts]
   );
 
-  const editedDuration = useMemo(
-    () => getEditedDuration(cuts, duration),
-    [cuts, duration]
-  );
-  const trimmed = duration - editedDuration;
-
   // Word labels for the visible window
   const visibleWords = useMemo(() => {
     const t0 = scrollLeft / pps - 1;
@@ -344,21 +340,8 @@ export default function Timeline() {
           absolutely centred so it stays put as the side groups change width. */}
       <div className="relative flex shrink-0 flex-wrap items-center gap-x-2 border-b border-zinc-100 px-2.5 sm:h-10 sm:flex-nowrap dark:border-zinc-800">
         <div className="order-1 flex h-9 min-w-0 flex-1 items-center gap-2 sm:h-auto">
-          <span className="shrink-0 text-[11px] font-mono tabular-nums leading-none text-zinc-900 dark:text-zinc-100">
-            {formatTime(originalToEdited(currentTime, cuts))}
-            <span className="text-zinc-400 dark:text-zinc-500"> / {formatTime(editedDuration)}</span>
-          </span>
-          {trimmed > 0.01 && (
-            <span
-              title={t("timeline.removed", {
-                trimmed: formatTime(trimmed),
-                duration: formatTime(duration),
-              })}
-              className="hidden sm:inline-block shrink-0 font-mono rounded-sm bg-red-50 px-1.5 py-0.5 text-[10px] font-medium tabular-nums leading-none text-red-600 dark:bg-red-950/40 dark:text-red-400"
-            >
-              −{formatTime(trimmed)}
-            </span>
-          )}
+          <TimelineTime currentTime={currentTime} cuts={cuts} duration={duration} />
+          <AudioChangesControl reveal={reveal} />
         </div>
 
         <div className="order-3 -mx-2.5 flex h-9 w-[calc(100%+1.25rem)] items-center justify-center border-t border-zinc-100 sm:absolute sm:left-1/2 sm:top-1/2 sm:order-2 sm:mx-0 sm:h-auto sm:w-auto sm:-translate-x-1/2 sm:-translate-y-1/2 sm:border-t-0 dark:border-zinc-800">
@@ -519,7 +502,7 @@ export default function Timeline() {
               playing={playing}
               scrollRef={scrollRef}
             />
-            <TimelineAudioMarks pps={pps} scrollLeft={scrollLeft} width={width} />
+            <ChangeMarks pps={pps} scrollLeft={scrollLeft} width={width} />
             {/* Split markers between touching clips — hover to reveal "join" */}
             {splits.map((b) => {
               const hovered = hoveredSplitId === b.id;

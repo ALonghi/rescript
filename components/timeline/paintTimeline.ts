@@ -1,11 +1,10 @@
+import type { GainCurve } from "@/lib/audio/envelope";
 import { formatTime } from "@/lib/edits";
 import type { ClipSegment, TimeRange } from "@/lib/types";
-import { VAD_SAMPLE_RATE } from "@/lib/vad";
-import { peakBetween, type WaveformPeaks } from "@/lib/waveform";
+import type { WaveformPeaks } from "@/lib/waveform";
 import { RULER_H, SELECTION_INSET, SELECTION_RADIUS, WORDBAR_H } from "./geometry";
+import { paintHeardWaveform } from "./heardWaveform";
 
-/** Share of the waveform lane a full-scale (±1) signal fills, leaving a margin. */
-const WAVE_LANE_FILL = 0.9;
 const TICK_STEPS = [0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
 
 /** Everything the canvas shows, as plain data. */
@@ -25,6 +24,11 @@ export type TimelineScene = {
   selectedCutIndex: number | null;
   hoveredCutIndex: number | null;
   dark: boolean;
+  /**
+   * The gain preview and export apply (voice leveling × volume × mutes): the
+   * waveform is drawn as it makes it sound. Null draws the recording.
+   */
+  gain: GainCurve | null;
 };
 
 /** Canvas path for a rounded rect (used to keep cut fills inside the selection ring). */
@@ -51,8 +55,8 @@ function roundRectPath(
 }
 
 /**
- * Draw ruler + waveform + cut overlay + clip tint for the visible window onto
- * a context already scaled to CSS pixels.
+ * Draw ruler + cut overlay + clip tint + the waveform as heard for the
+ * visible window onto a context already scaled to CSS pixels.
  */
 export function paintTimeline(ctx: CanvasRenderingContext2D, scene: TimelineScene): void {
   const {
@@ -69,12 +73,12 @@ export function paintTimeline(ctx: CanvasRenderingContext2D, scene: TimelineScen
     selectedCutIndex,
     hoveredCutIndex,
     dark,
+    gain,
   } = scene;
   ctx.clearRect(0, 0, width, height);
 
   const trackTop = RULER_H + WORDBAR_H;
   const trackH = height - trackTop;
-  const midY = trackTop + trackH / 2;
 
   // Soft track wash
   ctx.fillStyle = dark ? "#09090b" : "#fafafa";
@@ -190,19 +194,16 @@ export function paintTimeline(ctx: CanvasRenderingContext2D, scene: TimelineScen
     ctx.restore();
   });
 
-  // Waveform. Drawn from the precomputed min/max envelope rather than the
-  // decoded PCM — see lib/waveform.ts. peakBetween already clamps the
-  // overshoot hot sources produce, so the bar cannot spill into the wordbar.
-  if (!waveform) return;
-  const samplesPerPx = VAD_SAMPLE_RATE / pps;
-  for (let x = 0; x < width; x++) {
-    const t = (scrollLeft + x) / pps;
-    if (t > duration) break;
-    const i0 = Math.floor(t * VAD_SAMPLE_RATE);
-    const peak = peakBetween(waveform, i0, Math.floor(i0 + samplesPerPx) + 1);
-    const inCut = cuts.some((c) => t >= c.start && t < c.end);
-    ctx.fillStyle = inCut ? "#fca5a5" : "#818cf8";
-    const h = Math.max(1, peak * trackH * WAVE_LANE_FILL);
-    ctx.fillRect(x, midY - h / 2, 1, h);
-  }
+  paintHeardWaveform(ctx, {
+    width,
+    pps,
+    scrollLeft,
+    duration,
+    waveform,
+    cuts,
+    curve: gain,
+    top: trackTop,
+    bottom: height,
+    dark,
+  });
 }

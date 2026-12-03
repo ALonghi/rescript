@@ -1,21 +1,22 @@
 /**
- * Where the timeline marks the audio tools, as plain numbers in the track's
- * pixels (x = time × pps): the volume set on selections (louder, quieter,
- * muted) and the passages voice leveling lifts or lowers.
+ * Where the timeline marks the volume changes, as plain numbers in the
+ * track's pixels (x = time × pps): a bracket over each change along the top
+ * of the track, and a label at its start ("+6 dB", "Muted") that opens its
+ * actions. The waveform under them shows what each change does
+ * (../heardWaveform.ts).
  *
- * Marks only cover what the edit still plays. A cut already shows as removed,
- * so a mark stops at its edges, and leveling isn't shown where a mute
- * silences it anyway (as in the transcript).
+ * Marks only cover what the edit still plays. A cut already shows as
+ * removed, so a mark stops at its edges.
  *
- * Zoomed out, a volume mark never gets thinner than MIN_MARK_PX. Touching
- * marks at the same level read as one, and changes too narrow to tell apart
- * gather into one mark that says how many there are. A label only shows when
- * it fits inside the part of its mark that plays, and stays in view while
- * that part is.
+ * Zoomed out, a mark never gets thinner than MIN_MARK_PX. Touching marks at
+ * the same level read as one, changes too narrow to tell apart gather into
+ * one mark that says how many there are, and so do marks that start too
+ * close together for each to have a label. A label may run past a short
+ * change into the free track before the next mark, and stays in view while
+ * its change is.
  *
  * No React and no store, so tests import it directly.
  */
-import type { LevelingPassage } from "@/lib/audio/leveler";
 import type { VolumeRegion } from "@/lib/audio/regions";
 import type { MessageKey } from "@/lib/i18n";
 import type { TimeRange } from "@/lib/types";
@@ -26,10 +27,6 @@ export const MIN_MARK_PX = 6;
 export const JOIN_GAP_PX = 2;
 /** A change narrower than this can't be told from a neighbour that touches it. */
 export const SOLO_MIN_PX = 14;
-/** Room a label keeps from the start and end of what it labels. */
-export const LABEL_INSET_PX = 3;
-/** Same-direction leveling tints closer than this are drawn as one. */
-const TINT_JOIN_PX = 1.5;
 /** Parts of one mark closer than this (a cut too short to see) are drawn as one. */
 const PIECE_JOIN_PX = 1;
 
@@ -51,22 +48,6 @@ export function clipToRanges(start: number, end: number, ranges: readonly TimeRa
     const s = Math.max(start, ranges[i].start);
     const e = Math.min(end, ranges[i].end);
     if (e > s) out.push({ start: s, end: e });
-  }
-  return out;
-}
-
-/** `ranges` with `holes` taken out (both sorted and non-overlapping). */
-export function subtractRanges(ranges: readonly TimeRange[], holes: readonly TimeRange[]): TimeRange[] {
-  const out: TimeRange[] = [];
-  let h = 0;
-  for (const range of ranges) {
-    let start = range.start;
-    while (h < holes.length && holes[h].end <= start) h++;
-    for (let k = h; k < holes.length && holes[k].start < range.end; k++) {
-      if (holes[k].start > start) out.push({ start, end: holes[k].start });
-      start = Math.max(start, holes[k].end);
-    }
-    if (range.end > start) out.push({ start, end: range.end });
   }
   return out;
 }
@@ -116,6 +97,8 @@ export interface VolumeMark {
   level: VolumeLevel | null;
   /** How many regions it stands for. */
   count: number;
+  /** Their ids, in time order. */
+  ids: number[];
 }
 
 const rightOf = (p: { x: number; width: number }) => p.x + p.width;
@@ -183,11 +166,21 @@ export function layoutVolumeMarks(
         prev.pieces.push(...pieces);
         if (!same) prev.level = null;
         prev.count++;
+        prev.ids.push(region.id);
         widest = Math.max(widest, width);
         continue;
       }
     }
-    marks.push({ key: `volume-${region.id}`, x, width, start: parts[0].start, pieces, level, count: 1 });
+    marks.push({
+      key: `volume-${region.id}`,
+      x,
+      width,
+      start: parts[0].start,
+      pieces,
+      level,
+      count: 1,
+      ids: [region.id],
+    });
     widest = width;
   }
 
@@ -201,6 +194,32 @@ export function layoutVolumeMarks(
     }
   }
   return marks;
+}
+
+/**
+ * `marks` with any that start closer than `minPx` after the one before
+ * gathered into it, so every mark has room for at least its smallest label
+ * (labels float over the track; see {@link flowLabel}). A gathered mark
+ * keeps a level only when all its regions share it.
+ */
+export function gatherClose(marks: readonly VolumeMark[], minPx: number): VolumeMark[] {
+  const out: VolumeMark[] = [];
+  for (const mark of marks) {
+    const last = out[out.length - 1];
+    if (!last || mark.x - last.x >= minPx) {
+      out.push(mark);
+      continue;
+    }
+    out[out.length - 1] = {
+      ...last,
+      width: Math.max(rightOf(last), rightOf(mark)) - last.x,
+      pieces: [...last.pieces, ...mark.pieces],
+      level: last.level && mark.level && sameLevel(last.level, mark.level) ? last.level : null,
+      count: last.count + mark.count,
+      ids: [...last.ids, ...mark.ids],
+    };
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -218,71 +237,102 @@ export function gainText(db: number, unit = true): string {
   return unit ? `${value}${NBSP}dB` : value;
 }
 
-/** Label type size, px. */
-const LABEL_FONT_PX = 10;
-/** Horizontal padding inside a label, both sides together. */
-const LABEL_PAD_PX = 8;
-/** The muted icon and the gap after it. */
-const LABEL_ICON_PX = 10;
-const LABEL_ICON_GAP_PX = 2;
+/** How a label is set: type size, padding, icon and the room kept around it (px). */
+export interface LabelMetrics {
+  fontPx: number;
+  /** Horizontal padding, both sides together. */
+  padPx: number;
+  iconPx: number;
+  /** Between the icon and the text. */
+  iconGapPx: number;
+  /** Room kept from the start of what it labels. */
+  insetPx: number;
+}
+
+/** The marks' labels: pills with the change's icon, in 11 px type. */
+export const MARK_LABEL: LabelMetrics = { fontPx: 11, padPx: 12, iconPx: 11, iconGapPx: 3, insetPx: 0 };
 
 /**
- * Roughly how wide `text` sets in the label type: generous, so a label that
+ * Roughly how wide `text` sets at `fontPx`: generous, so a label that
  * "fits" never clips. CJK characters are a full em, Latin ones about 0.62.
  */
-export function estimateTextPx(text: string): number {
+export function estimateTextPx(text: string, fontPx: number): number {
   let em = 0;
   for (const ch of text) {
     const code = ch.codePointAt(0) ?? 0;
     em += code >= 0x2e80 ? 1 : ch === " " || ch === NBSP ? 0.3 : 0.62;
   }
-  return Math.ceil(em * LABEL_FONT_PX);
+  return Math.ceil(em * fontPx);
 }
 
-/** What a volume mark's label shows, and where it sits (track px, left edge). */
-export interface VolumeLabel {
-  x: number;
-  /** The muted icon. */
+/** What a label shows: an icon, text, or both. */
+export interface LabelContent {
   icon: boolean;
   text: string | null;
 }
 
-export function labelWidth(label: Pick<VolumeLabel, "icon" | "text">): number {
-  const icon = label.icon ? LABEL_ICON_PX + (label.text ? LABEL_ICON_GAP_PX : 0) : 0;
-  return LABEL_PAD_PX + icon + (label.text ? estimateTextPx(label.text) : 0);
+export function labelWidth(label: LabelContent, metrics: LabelMetrics): number {
+  const icon = label.icon ? metrics.iconPx + (label.text ? metrics.iconGapPx : 0) : 0;
+  return metrics.padPx + icon + (label.text ? estimateTextPx(label.text, metrics.fontPx) : 0);
+}
+
+/** Room a flowing label keeps before the next mark. */
+const FLOW_GAP_PX = 4;
+/** A flowing label stuck to the view's edge keeps at least this much of its mark under it. */
+const FLOW_HOLD_PX = 12;
+
+/**
+ * Where the fullest of `options` (fullest first) goes, for a label that may
+ * run past its own mark into the free track before the next one (which
+ * starts at `nextX`): what lets a label say "Muted" over a change too short
+ * for the word. It starts at its mark and sticks to `viewLeft` (track px)
+ * while the mark is in view, never past the mark's last FLOW_HOLD_PX. Null
+ * once the mark is scrolled past, or with no room even for the last option.
+ */
+export function flowLabel<T extends LabelContent>(
+  mark: { x: number; width: number },
+  nextX: number,
+  options: readonly T[],
+  viewLeft: number,
+  metrics: LabelMetrics
+): (T & { x: number }) | null {
+  const end = mark.x + mark.width;
+  if (end <= viewLeft) return null;
+  const x = Math.max(mark.x, Math.min(Math.max(mark.x, viewLeft), end - FLOW_HOLD_PX)) + metrics.insetPx;
+  const room = nextX - FLOW_GAP_PX - x;
+  const fit = options.find((o) => labelWidth(o, metrics) <= room);
+  return fit ? { ...fit, x } : null;
+}
+
+/** Marks starting closer than this gather, so each keeps room for at least its icon. */
+export const MARK_ROOM_PX = labelWidth({ icon: true, text: null }, MARK_LABEL) + 4;
+
+/** The volume regions as the timeline marks them at `pps`: laid out, then gathered so every mark has room for a label. */
+export function layoutChangeMarks(
+  regions: readonly VolumeRegion[],
+  keep: readonly TimeRange[],
+  pps: number
+): VolumeMark[] {
+  return gatherClose(layoutVolumeMarks(regions, keep, pps), MARK_ROOM_PX);
 }
 
 /**
- * The label for `mark`: the fullest that fits in the first piece with room
- * for one ("+6 dB", then "+6"; the muted icon with `mutedText`, then alone).
- * Null for a mark that gathers different levels, or with no room.
- *
- * A label stays in view while its change is: scrolled past `viewLeft` (track
- * px), it sticks to that edge until the end of its piece pushes it out, then
- * moves on to the next piece with room.
+ * A mark's label: the fullest that fits before the next mark (at `nextX`),
+ * placed as {@link flowLabel} does. Always the change's icon, with the gain
+ * and its unit, then the gain alone ("+6 dB", "+6"); `mutedText`; or how
+ * many changes a gathered mark stands for. At the least the icon alone;
+ * null with no room even for that.
  */
-export function volumeLabel(mark: VolumeMark, mutedText: string, viewLeft = -Infinity): VolumeLabel | null {
+export function markLabel(
+  mark: VolumeMark,
+  nextX: number,
+  mutedText: string,
+  viewLeft = -Infinity
+): (LabelContent & { x: number }) | null {
   const { level } = mark;
-  if (!level) return null;
-  const options = level.muted
-    ? [
-        { icon: true, text: mutedText },
-        { icon: true, text: null },
-      ]
-    : [
-        { icon: false, text: gainText(level.gainDb) },
-        { icon: false, text: gainText(level.gainDb, false) },
-      ];
-  let passed: VolumeLabel | null = null;
-  for (const piece of mark.pieces) {
-    const fit = options.find((o) => labelWidth(o) <= piece.width - 2 * LABEL_INSET_PX);
-    if (!fit) continue;
-    const furthest = rightOf(piece) - LABEL_INSET_PX - labelWidth(fit);
-    const label = { x: Math.min(Math.max(piece.x, viewLeft) + LABEL_INSET_PX, furthest), ...fit };
-    if (label.x >= viewLeft) return label;
-    passed = label;
-  }
-  return passed;
+  const texts = !level ? [String(mark.count)] : level.muted ? [mutedText] : [gainText(level.gainDb), gainText(level.gainDb, false)];
+  const options: LabelContent[] = [...texts.map((text) => ({ icon: true, text })), { icon: true, text: null }];
+  return flowLabel(mark, nextX, options, viewLeft, MARK_LABEL);
 }
 
 /** A mark's tooltip and accessible name, as a message key and its values. */
@@ -290,60 +340,4 @@ export function volumeTitle(mark: VolumeMark): { key: MessageKey; params?: Recor
   if (!mark.level) return { key: "audio.timeline.changes", params: { count: mark.count } };
   if (mark.level.muted) return { key: "audio.timeline.muted" };
   return { key: "audio.timeline.volume", params: { db: gainText(mark.level.gainDb) } };
-}
-
-// ---------------------------------------------------------------------------
-// Voice leveling
-// ---------------------------------------------------------------------------
-
-/** How strongly a passage is tinted, by its biggest change: as the transcript steps words (5 and 9 dB). */
-export type TintStep = 1 | 2 | 3;
-
-export function tintStep(db: number): TintStep {
-  const size = Math.abs(db);
-  return size < 5 ? 1 : size < 9 ? 2 : 3;
-}
-
-export interface LevelingTint {
-  x: number;
-  width: number;
-  /** Lifted (true) or lowered. */
-  lift: boolean;
-  step: TintStep;
-}
-
-/**
- * Leveling passages as tints at `pps`, over what plays and isn't muted.
- * `passages` in time order (as `selectLevelingPassages` gives them).
- */
-export function layoutLevelingTints(
-  passages: readonly LevelingPassage[],
-  keep: readonly TimeRange[],
-  regions: readonly VolumeRegion[],
-  pps: number
-): LevelingTint[] {
-  if (!(pps > 0) || passages.length === 0) return [];
-  const muted = regions
-    .filter((r) => r.muted)
-    .map((r) => ({ start: r.start, end: r.end }))
-    .sort((a, b) => a.start - b.start);
-  const heard = muted.length > 0 ? subtractRanges(keep, muted) : keep;
-  const out: LevelingTint[] = [];
-  for (const passage of passages) {
-    const lift = passage.gainDb > 0;
-    const step = tintStep(passage.gainDb);
-    for (const part of clipToRanges(passage.start, passage.end, heard)) {
-      const x = part.start * pps;
-      const right = part.end * pps;
-      const last = out[out.length - 1];
-      if (last && last.lift === lift && x - rightOf(last) < TINT_JOIN_PX) {
-        last.width = Math.max(rightOf(last), right) - last.x;
-        last.step = Math.max(last.step, step) as TintStep;
-      } else {
-        out.push({ x, width: right - x, lift, step });
-      }
-    }
-  }
-  for (const tint of out) tint.width = Math.max(1, tint.width);
-  return out;
 }

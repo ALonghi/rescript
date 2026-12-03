@@ -15,6 +15,14 @@ export const MAX_ZOOM = 256;
 const ZOOM_SPEED = 0.0028;
 
 /**
+ * Where to scroll so track pixel `px` shows in a window `width` wide, or
+ * null when it already does: a little room behind it, more ahead.
+ */
+function scrollToShow(px: number, scrollLeft: number, width: number): number | null {
+  return px < scrollLeft + 24 || px > scrollLeft + width - 96 ? Math.max(0, px - 96) : null;
+}
+
+/**
  * The timeline's viewport: its size, zoom and horizontal scroll, and the
  * scale they give (pixels per second). Hides:
  * - measuring the track (ResizeObserver on `outerRef`);
@@ -23,7 +31,9 @@ const ZOOM_SPEED = 0.0028;
  *   the anchoring scroll applied once the wider track has rendered;
  *   horizontal trackpad scroll is left to native overflow;
  * - following the playhead while playing, until the user pans or zooms,
- *   which hands the window to them until the next play/pause.
+ *   which hands the window to them until the next play/pause;
+ * - `reveal(t)`, which scrolls a time into view the way following does
+ *   (for jumping to something off screen).
  * Attach `outerRef` to the box the canvas fills, `scrollRef` and `onScroll`
  * to the scroller over it.
  */
@@ -86,12 +96,21 @@ export function useTimelineViewport({
     if (!playing || userScrolledRef.current) return;
     const el = scrollRef.current;
     if (!el) return;
-    const px = currentTime * pps;
-    if (px < el.scrollLeft + 24 || px > el.scrollLeft + width - 96) {
-      el.scrollLeft = Math.max(0, px - 96);
-      autoScrollRef.current = el.scrollLeft;
-    }
+    const next = scrollToShow(currentTime * pps, el.scrollLeft, width);
+    if (next === null) return;
+    el.scrollLeft = next;
+    autoScrollRef.current = el.scrollLeft;
   }, [currentTime, playing, pps, width]);
+
+  // Scroll a time into view, as following does, so it doesn't count as the user's pan.
+  const reveal = useCallback((t: number) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const next = scrollToShow(t * ppsRef.current, el.scrollLeft, widthRef.current);
+    if (next === null) return;
+    el.scrollLeft = next;
+    autoScrollRef.current = el.scrollLeft;
+  }, []);
 
   // Vertical wheel / pinch zooms (anchored at the pointer); horizontal
   // trackpad side-scroll pans via native overflow-x. Non-passive so zoom
@@ -144,5 +163,5 @@ export function useTimelineViewport({
     setScrollLeft(next);
   }, []);
 
-  return { outerRef, scrollRef, width, height, scrollLeft, zoom, setZoom, pps, totalWidth, onScroll };
+  return { outerRef, scrollRef, width, height, scrollLeft, zoom, setZoom, pps, totalWidth, onScroll, reveal };
 }
