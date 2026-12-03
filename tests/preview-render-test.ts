@@ -45,6 +45,9 @@ function cacheKeyTests() {
   assert(a !== mediaCacheKey({ name: "talk.mp4", size: 1001 }) && a !== mediaCacheKey({ name: "talk2.mp4", size: 1000 }),
     "another file, another key");
   assert(/^[0-9a-f]{8}-\d+$/.test(mediaCacheKey({ name: "../a/b c?.mp4", size: 7 })), "safe as a file name");
+  const take = { name: "Recording.wav", size: 5_292_044 };
+  assert(mediaCacheKey(take, new Uint8Array([1, 2, 3])) !== mediaCacheKey(take, new Uint8Array([1, 2, 4])),
+    "two takes with the same name and length, but other audio, are other recordings");
   const on = { clarity: { enabled: true, amount: 0.6 }, denoise: { enabled: false, amount: 0.5 }, centre: false };
   eq(cleanupSettingsKey({ ...on, muteFill: "roomTone" } as typeof on), cleanupSettingsKey({ ...on, muteFill: "silence" } as typeof on),
     "what fills a mute doesn't change the render");
