@@ -72,12 +72,21 @@ export function selectOneSided(s: CleanupStateView): OneSided | null {
 }
 
 /**
- * Whether there's room tone to play: asked for (the mute fill applies to
- * pauses added to the edit as well), a pause in the recording to loop, and
- * something muted or added to fill.
+ * Whether mutes play room tone: asked for (the mute fill), a pause in the
+ * recording to loop, and something muted.
  */
-function roomToneOn(settings: CleanupSettings, regions: VolumeRegion[], noise: PauseNoise | null, pauses: boolean): boolean {
-  return settings.muteFill === "roomTone" && !!noise?.sample && (pauses || regions.some((r) => r.muted));
+function mutesPlayRoomTone(settings: CleanupSettings, regions: VolumeRegion[], noise: PauseNoise | null): boolean {
+  return settings.muteFill === "roomTone" && !!noise?.sample && regions.some((r) => r.muted);
+}
+
+/**
+ * Whether the pauses added to the edit play room tone: always, when the
+ * recording has a pause to loop. A pause is time added to the edit, never
+ * something taken out of it, so the mute fill (which chooses what replaces
+ * removed sound) doesn't apply; silence only when there's no sample.
+ */
+function pausesHaveRoomTone(noise: PauseNoise | null, pauses: boolean): boolean {
+  return pauses && !!noise?.sample;
 }
 
 const requestOf = memoLast(
@@ -90,7 +99,8 @@ const requestOf = memoLast(
   ): CleanupRequest | null => {
     const request = cleanupRequest(settings, { oneSidedLive: oneSided?.live ?? null, pauseNoise: noise }) ?? {};
     // Room tone loops the same pause the denoiser learns from.
-    if (roomToneOn(settings, regions, noise, pauses) && !request.sample) {
+    const tone = mutesPlayRoomTone(settings, regions, noise) || pausesHaveRoomTone(noise, pauses);
+    if (tone && !request.sample) {
       request.sample = { start: noise!.sample!.start, end: noise!.sample!.end };
     }
     return Object.keys(request).length > 0 ? request : null;
@@ -131,7 +141,7 @@ const fillOf = memoLast(
     fillCurves({
       regions,
       leveling,
-      roomTone: roomToneOn(settings, regions, noise, false),
+      roomTone: mutesPlayRoomTone(settings, regions, noise),
       speechLevelDb: noise?.speechLevelDb ?? null,
     })
 );
@@ -152,17 +162,16 @@ const pauseToneOf = memoLast((leveling: GainCurve | null, on: boolean) =>
 
 /**
  * The room-tone level a pause added at `point` plays at: its neighbours'
- * leveling, as a mute's room tone does. Null when pauses are silence (the
- * mute fill is, or there's no pause in the recording to loop).
+ * leveling, as a mute's room tone does. Null when pauses are silence (there's
+ * no pause in the recording to loop); the mute fill doesn't decide it.
  */
 export function selectPauseTone(s: CleanupStateView): (point: number) => number | null {
-  const on = roomToneOn(s.audioSettings.cleanup, [], selectPauseNoise(s), (s.insertions?.length ?? 0) > 0);
-  return pauseToneOf(levelingGainOf(selectLeveling(s)), on);
+  return pauseToneOf(levelingGainOf(selectLeveling(s)), pausesPlayRoomTone(s));
 }
 
 /** Whether the pauses added to the edit play room tone (else they're silence). */
 export function pausesPlayRoomTone(s: CleanupStateView): boolean {
-  return roomToneOn(s.audioSettings.cleanup, [], selectPauseNoise(s), (s.insertions?.length ?? 0) > 0);
+  return pausesHaveRoomTone(selectPauseNoise(s), (s.insertions?.length ?? 0) > 0);
 }
 
 const checkOf = memoLast(

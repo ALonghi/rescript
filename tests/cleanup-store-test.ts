@@ -121,6 +121,20 @@ async function main() {
   assert(store.getState().volumeRegions.length === 0, "undo takes the bleep off");
   assert(d.selectFillCurves(store.getState()).bleep === null, "and its tone");
 
+  // A pause added to the edit plays room tone whenever there's a sample to
+  // loop: the mute fill (silence, here) is about removed sound, not added time.
+  store.getState().addPause(words[2].start, 1);
+  const s3 = store.getState();
+  assert(s3.audioSettings.cleanup.muteFill === "silence", "mutes are filled with silence");
+  assert(d.pausesPlayRoomTone(s3), "a pause still plays room tone");
+  assert((d.selectPauseTone(s3)(words[2].start) ?? 0) > 0, "at its neighbours' level");
+  assert(d.selectCleanupRequest(s3)?.sample, "the request carries the sample to loop");
+  const noSample = { ...s3, audioAnalysis: null };
+  assert(!d.pausesPlayRoomTone(noSample), "no pause in the recording to loop: silence");
+  assert(d.selectPauseTone(noSample)(words[2].start) === null, "no tone level then");
+  store.getState().undo();
+  assert(store.getState().insertions.length === 0, "undo takes the pause off");
+
   // Shorten pauses: 1.6 s pauses down to 0.5 s, one undo step, idempotent.
   const before = store.getState().past.length;
   const changed = store.getState().shortenPauses(1.0, 0.5);
