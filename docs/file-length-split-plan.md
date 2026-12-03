@@ -234,7 +234,14 @@ steps, hit-testing at edges and the split-marker radius, plus `drag.ts`
 clamping. The painter needs no test of its own, since its decisions now live
 in `geometry.ts`.
 
-## `components/ExportDialog.tsx` (932 lines)
+## `components/ExportDialog.tsx` (932 lines): within the limit
+
+The transcript, timeline and chapters tabs are their own components
+(`components/exportDialog/TranscriptTab.tsx`, `TimelineTab.tsx`,
+`ChaptersTab.tsx`), each owning its settings, which took the dialog to 565
+lines and off the baseline. The video and audio tabs, `useMediaExport` and
+the result panel below are still to come. What follows is the original
+proposal.
 
 **What's tangled:** the dialog shell plus four tabs rendered inline, whose
 settings all live as state in the top component (`videoFormat`,

@@ -12,8 +12,10 @@ import { selectPauseTone, type CleanupStateView } from "./audio/cleanupDerived";
 import { editClock, trackClock, type EditClock, type TrackClock } from "./clocks";
 import { placeInsertions, type PlacedInsertion } from "./insertions";
 import { editSequence, exportRanges, type EditSequence } from "./sequence";
+import type { Chapter } from "./chapters";
+import { markerChapters } from "./markers";
 import { rateMap, type RateMap } from "./speed";
-import type { Insertion, ManualCut, SpeedRegion, TimeRange, Word } from "./types";
+import type { Insertion, ManualCut, Marker, SpeedRegion, TimeRange, Word } from "./types";
 
 /** The slice of editor state these read (structurally `EditorState`). */
 export interface EditPlanView extends CleanupStateView {
@@ -148,4 +150,10 @@ export function selectPlayheadEdited(s: ClockView & PlayheadView): number {
   const clock = selectEditClock(s);
   const at = s.insertPlayhead;
   return (at ? clock.atInsertion(at.id, at.offset) : null) ?? clock.toEdited(s.currentTime, "after");
+}
+
+/** The edit's chapters, from its markers (lib/markers.ts); `untitled(n)` names one without a name. */
+export function selectChapters(s: EditPlanView & { markers: Marker[] }, untitled: (n: number) => string): Chapter[] {
+  if (s.markers.length === 0) return [];
+  return markerChapters(s.markers, selectPlacedInsertions(s), selectEditClock(s), selectSequence(s).length, untitled);
 }

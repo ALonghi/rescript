@@ -5,21 +5,25 @@
  */
 import type { AudioExportFormat, VideoExportFormat } from "@/lib/exportArgs";
 
-export type ExportTab = "video" | "audio" | "transcript" | "timeline";
+export type ExportTab = "video" | "audio" | "transcript" | "timeline" | "chapters";
 
 /** What the open project has, as far as the tabs care. */
 export interface ExportProject {
   isAudioProject: boolean;
   hasAudioTrack: boolean;
   hasWords: boolean;
+  /** Markers to make chapters of (none: no chapters tab). */
+  hasChapters?: boolean;
 }
 
 /**
  * The tab to show for the one last picked: itself when the project has what
  * it exports, else the nearest one that works (an audio project has no
- * video; a file without sound has no audio; no words, no transcript).
+ * video; a file without sound has no audio; no words, no transcript; no
+ * markers, no chapters).
  */
 export function resolveExportTab(requested: ExportTab, p: ExportProject): ExportTab {
+  if (requested === "chapters" && !p.hasChapters) return resolveExportTab("video", p);
   if (requested === "video" && p.isAudioProject) return "audio";
   if (requested === "audio" && !p.hasAudioTrack) return p.isAudioProject ? "timeline" : "video";
   if (requested === "transcript" && !p.hasWords) {

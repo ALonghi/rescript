@@ -29,6 +29,11 @@ const silentVideo: ExportProject = { isAudioProject: false, hasAudioTrack: false
 assert(resolveExportTab("audio", silentVideo) === "video", "no sound: back to video");
 assert(resolveExportTab("transcript", silentVideo) === "video", "no words: back to video");
 
+// Chapters need markers; without them, the media tab the project has.
+assert(resolveExportTab("chapters", { ...video, hasChapters: true }) === "chapters", "markers: chapters");
+assert(resolveExportTab("chapters", video) === "video", "no markers: video");
+assert(resolveExportTab("chapters", audio) === "audio", "no markers, audio project: audio");
+
 const silentAudio: ExportProject = { isAudioProject: true, hasAudioTrack: false, hasWords: false };
 assert(resolveExportTab("audio", silentAudio) === "timeline", "audio project without sound: timeline");
 assert(resolveExportTab("transcript", silentAudio) === "timeline", "no words, no sound: timeline");

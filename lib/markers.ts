@@ -9,6 +9,7 @@
  * elsewhere doesn't take it); else the first copy that plays it (a moved
  * section takes its markers along); else the junction its cut leaves.
  */
+import { tidyChapters, type Chapter } from "./chapters";
 import type { EditClock, TrackClock } from "./clocks";
 import { isCopy, type PlacedInsertion } from "./insertions";
 import type { Marker } from "./types";
@@ -100,4 +101,23 @@ export function markerAnchorAt(clock: TrackClock, u: number): Pick<Marker, "at" 
   const at = clock.fromTrack(u);
   if (at.span) return { at: at.span.insertion.point, insertion: at.span.insertion.id, offset: at.offset };
   return { at: at.t };
+}
+
+/**
+ * The markers as the exports' chapters: each where it plays on the edited
+ * timeline, in order, one per start, inside the edit; `untitled(n)` names a
+ * marker that has no name ("Chapter 2").
+ */
+export function markerChapters(
+  markers: readonly Marker[],
+  placed: readonly PlacedInsertion[],
+  edit: EditClock,
+  editedDuration: number,
+  untitled: (n: number) => string
+): Chapter[] {
+  return tidyChapters(
+    markers.map((m) => ({ start: markerEdited(m, placed, edit), title: m.name })),
+    editedDuration,
+    untitled
+  );
 }
