@@ -2,8 +2,10 @@
  * Pauses through the editor store (lib/store/insertionsSlice.ts): adding,
  * growing, resizing in a drag (one undo step, none for a drag that ends where
  * it started), removing, undo and redo, selection, a deleted clip taking the
- * pauses inside it, a saved project's pauses coming back, and the playback
- * flags a pause relies on (lib/store/playbackSlice.ts).
+ * pauses inside it, a saved project's pauses coming back, the playback
+ * flags a pause relies on (lib/store/playbackSlice.ts), and the playhead
+ * never left inside a pause or copy an edit, an undo or a new transcript
+ * took away.
  * Run: bun tests/pause-store-test.ts
  */
 import type { Word } from "../lib/types";
@@ -25,6 +27,7 @@ async function main() {
   const { useEditorStore, registerAutosaveScheduler } = await import("../lib/store");
   const { insertionsStateFromProject } = await import("../lib/store/insertionsSlice");
   const { selectEditPlan, selectPlacedInsertions } = await import("../lib/editPlan");
+  const { insertionRange } = await import("../lib/trackRange");
   let saves = 0;
   registerAutosaveScheduler(() => saves++);
   const store = useEditorStore;
@@ -133,6 +136,13 @@ async function main() {
   assert(runClipAction("trim-start", store.getState()), "Q trims the clip under the playhead");
   assert(store.getState().manualCuts.some((c) => c.start === 0 && c.end === 5), "start trimmed to the playhead");
   assert(!runClipAction("trim-start", store.getState()), "nothing left to trim at its new start");
+  // A trim selects its clip, alone: ⌫ then takes the clip, not a pause selected before.
+  const kept = store.getState().addPause(2, 0.5)!; // in the trimmed-off start, outside the clip
+  store.getState().seekTo(9);
+  assert(store.getState().selectedInsertionId === kept && runClipAction("trim-end", store.getState()), "W trims");
+  s = store.getState();
+  assert(s.selectedInsertionId === null && s.selectedClipIndex !== null, "the trimmed clip is the selection");
+  assert(deleteSelection(store.getState()) && store.getState().insertions.some((i) => i.id === kept), "⌫ took the clip; the pause stays");
   assert(!runClipAction("nonsense" as never, store.getState()), "an unknown action does nothing");
   store.getState().setWords(words);
 
@@ -154,6 +164,33 @@ async function main() {
   assert(!store.getState().playing, "a pause from the element stops playback");
   store.getState().seekTo(3);
   assert(store.getState().insertPlayhead === null && store.getState().currentTime === 3, "seek leaves any pause");
+
+  // The playhead inside a pause or a copy that goes: back on the recording,
+  // so the trims (which wait while it's in one) work again.
+  store.getState().setWords(words);
+  const gone = store.getState().addPause(4, 1)!;
+  store.getState().seekToInsertion(gone, 0.6);
+  assert(!runClipAction("trim-start", store.getState()), "no trim while inside a pause");
+  store.getState().setPauseDuration(gone, 0.3);
+  h = store.getState();
+  assert(h.insertPlayhead?.id === gone && Math.abs(h.insertPlayhead.offset - 0.3) < 1e-9, "shortened: still inside it, at its end");
+  store.getState().undo();
+  store.getState().undo();
+  h = store.getState();
+  assert(h.insertions.length === 0 && h.insertPlayhead === null && h.currentTime === 4, "undone: out of it, on its frame");
+  assert(runClipAction("trim-start", store.getState()), "Q trims to the playhead again");
+  store.getState().setWords(words);
+  assert(store.getState().duplicateTimeRange({ from: { kind: "base", t: 2, side: "after" }, to: { kind: "base", t: 3.5, side: "before" } }), "duplicated");
+  const copy = store.getState().insertions[0];
+  store.getState().seekToInsertion(copy.id, 0.5);
+  assert(store.getState().currentTime === 2.5, "inside the copy, on its own frame");
+  assert(store.getState().deleteTimeRange(insertionRange(copy)), "the copy deleted");
+  h = store.getState();
+  assert(h.insertions.length === 0 && h.insertPlayhead === null && h.currentTime === copy.at, "out of it, where it was, not in its source");
+  store.getState().undo();
+  store.getState().seekToInsertion(copy.id, 0.5);
+  store.getState().setWords(words);
+  assert(store.getState().insertPlayhead === null, "a new transcript: no copy left to be inside");
 
   store.getState().reset();
   s = store.getState();

@@ -56,7 +56,7 @@ import { CLEANUP_INITIAL, createCleanupSlice, type CleanupSlice } from "./store/
 import { createPlaybackSlice, PLAYBACK_RESET, type PlaybackSlice } from "./store/playbackSlice";
 import { createInsertionsSlice, INSERTIONS_INITIAL, insertionsStateFromProject, type InsertionsSlice } from "./store/insertionsSlice";
 import { createSpeakersSlice, type SpeakersSlice } from "./store/speakersSlice";
-import { createSelectionSlice, SELECTION_CLEARED, type SelectionSlice } from "./store/selectionSlice";
+import { clipSelection, createSelectionSlice, SELECTION_CLEARED, type SelectionSlice } from "./store/selectionSlice";
 import { createRangeSlice, RANGE_INITIAL, rangeStateFromProject, type RangeSlice } from "./store/rangeSlice";
 import { createMarkersSlice, MARKERS_INITIAL, markersStateFromProject, type MarkersSlice } from "./store/markersSlice";
 import {
@@ -779,8 +779,8 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       manualCuts: result.manualCuts,
       sceneBoundaries,
       nextManualCutId: result.nextCutId,
-      selectedClipIndex: owner?.index ?? s.selectedClipIndex,
       selectedCutIndex: null,
+      ...clipSelection(owner?.index ?? s.selectedClipIndex),
     }, "history.trimClip");
   },
 

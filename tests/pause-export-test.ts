@@ -24,11 +24,12 @@ import { planBlendStrips } from "../lib/blend/writeBlend";
 import {
   buildAudioExport,
   buildVideoExport,
+  MAX_HOLD_S,
   type HeldRange,
 } from "../lib/exportArgs";
 import { parseExportRequest } from "../lib/exportRequest";
 import { WASM_ENCODER_TUNING } from "../lib/ffmpeg";
-import { placeInsertions } from "../lib/insertions";
+import { MAX_INSERTIONS, MAX_PAUSE_S, placeInsertions } from "../lib/insertions";
 import { editSequence, exportRanges } from "../lib/sequence";
 import { NORMAL_SPEED } from "../lib/speed";
 import {
@@ -115,7 +116,18 @@ const HOLD = { start: 1.5, end: 3 };
   assert(request(RANGES)?.keepRanges[1].holdAfter?.tone === TONE, "holds pass");
   assert(request([{ start: 0, end: 1 }, { start: 2, end: 3, holdBefore: { seconds: 1 } }]) === null, "only the first holds before");
   assert(request([{ start: 0, end: 1, holdAfter: { seconds: 0 } }]) === null, "a hold has length");
-  assert(request([{ start: 0, end: 1, holdAfter: { seconds: 9999 } }]) === null, "within the limit");
+  // Every pause a cut takes in plays at its start, so one hold can be many of them
+  // at their longest: what the edit plan makes, the check lets through.
+  const gathered = placeInsertions(
+    Array.from({ length: 30 }, (_, i) => pause(i + 1, 1 + i * 0.1, 30)),
+    [{ start: 1, end: 5 }],
+    8
+  );
+  const stacked = exportRanges(editSequence([{ start: 0, end: 1 }, { start: 5, end: 8 }], gathered, NORMAL_SPEED));
+  assert(stacked[0].holdAfter?.seconds === 900, `thirty 30 s pauses in one cut: one 900 s hold (${stacked[0].holdAfter?.seconds})`);
+  assert(request(stacked) !== null, "a hold the plan makes passes");
+  assert(MAX_HOLD_S >= MAX_INSERTIONS * MAX_PAUSE_S, "the check allows every pause an edit may have, in one hold");
+  assert(request([{ start: 0, end: 1, holdAfter: { seconds: MAX_HOLD_S + 1 } }]) === null, "within the limit");
   assert(request([{ start: 0, end: 1, holdAfter: { seconds: 1, tone: 99 } }]) === null, "tone within gain limits");
   assert(request([{ start: 0, end: 1, holdAfter: "1" }]) === null, "a malformed hold");
   assert(request([{ start: 0, end: 1 }, { start: 1, end: 2 }]) !== null, "ranges a pause split touch");
@@ -133,12 +145,13 @@ const HOLD = { start: 1.5, end: 3 };
   };
   const fcpx = serializeTimelineXml(options, "fcpx");
   assert((fcpx.match(/<gap /g) ?? []).length === 2, "FCPXML: a gap per hold");
-  // On the 25 fps grid: 1.5 s rounds to 38 frames, as every clip edge does.
-  assert(/<gap [^>]*offset="38\/25s" duration="38\/25s"/.test(fcpx), `the 1.5 s gap:\n${fcpx}`);
+  // On the 25 fps grid, every edge where its edited time rounds to: the gap
+  // runs 1.5–3 s, frames 38 (37.5 rounded) to 75.
+  assert(/<gap [^>]*offset="38\/25s" duration="37\/25s"/.test(fcpx), `the 1.5 s gap:\n${fcpx}`);
   const xml = serializeTimelineXml(options, "premiere");
   const starts = [...xml.matchAll(/<start>(\d+)<\/start>/g)].map((m) => Number(m[1]));
-  // Clips at 0, 38 + 38 frames, and 76 + 38 + 25 (each piece and gap on the frame grid).
-  assert(starts.includes(0) && starts.includes(76) && starts.includes(139), `XML clip starts ${starts}`);
+  // Clips at 0, 3 s and 5.5 s: frames 0, 75 and 138 (137.5 rounded), no drift from rounding each piece.
+  assert(starts.includes(0) && starts.includes(75) && starts.includes(138), `XML clip starts ${starts}`);
   const rpp = serializeReaperRpp(options);
   const positions = [...rpp.matchAll(/POSITION ([\d.]+)/g)].map((m) => Number(m[1]));
   assert(positions.length === 3 && positions[1] === 3 && positions[2] === 5.5, `Reaper positions ${positions}`);

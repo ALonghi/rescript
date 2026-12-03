@@ -33,7 +33,8 @@ function scrollToShow(px: number, scrollLeft: number, width: number): number | n
  * - following the playhead while playing, until the user pans or zooms,
  *   which hands the window to them until the next play/pause;
  * - `reveal(t)`, which scrolls a time into view the way following does
- *   (for jumping to something off screen).
+ *   (for jumping to something off screen);
+ * - telling those scrolls from the user's own (`onScroll` returns which).
  * Attach `outerRef` to the box the canvas fills, `scrollRef` and `onScroll`
  * to the scroller over it. `duration` is the track's length; `fitDuration`
  * (default: the same) is what zoom 1 fits, which a drag that lengthens the
@@ -159,12 +160,14 @@ export function useTimelineViewport({
     setScrollLeft(el.scrollLeft);
   }, [zoom]);
 
-  const onScroll = useCallback((e: UIEvent<HTMLDivElement>) => {
+  /** Mirror a scroll; returns whether it was the user's (not following or `reveal`). */
+  const onScroll = useCallback((e: UIEvent<HTMLDivElement>): boolean => {
     const next = e.currentTarget.scrollLeft;
-    if (autoScrollRef.current == null || Math.abs(next - autoScrollRef.current) > 1)
-      userScrolledRef.current = true;
+    const byUser = autoScrollRef.current == null || Math.abs(next - autoScrollRef.current) > 1;
+    if (byUser) userScrolledRef.current = true;
     autoScrollRef.current = null;
     setScrollLeft(next);
+    return byUser;
   }, []);
 
   return { outerRef, scrollRef, width, height, scrollLeft, zoom, setZoom, pps, totalWidth, onScroll, reveal };

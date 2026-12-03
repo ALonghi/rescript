@@ -206,6 +206,19 @@ const word = (id: number, start: number, end: number, deleted = false): Word => 
   assert(pauseGapNear(0.4, words, [], [], 0.1) === null, "nothing close");
   near(pauseGapNear(0.55, words, [0.5], [], 0.1)!, 0.5, "a split");
   assert(pauseGapNear(1.25, words, [], [{ start: 1.1, end: 1.4 }], 0.3) === null, "not inside a cut");
+
+  // On a cut's edge: the junction it leaves, which is where a pause there
+  // plays (the cut's start), and only offered there — a grip on the far edge
+  // would open a pause the cut's width away, then show again over it.
+  const cut = [word(1, 0, 1), word(2, 1, 2, true), word(3, 2, 3)];
+  const cuts = getCutRanges(cut, 3, []);
+  eq(cuts, [{ start: 1, end: 2 }], "the cut word");
+  near(pauseGapNear(1.02, cut, [], cuts, 0.1)!, 1, "its near edge: the junction");
+  assert(pauseGapNear(1.98, cut, [], cuts, 0.1) === null, "its far edge: nothing there to open");
+  const placed = placeInsertions([pause(1, pauseGapNear(1.02, cut, [], cuts, 0.1)!, 1)], cuts, 3);
+  near(placed[0].point, 1, "a pause opened there plays where its grip was");
+  const opening = [word(1, 0, 1, true), word(2, 1, 2)];
+  near(pauseGapNear(0.02, opening, [], getCutRanges(opening, 2, []), 0.1)!, 0, "a cut opening the edit: its junction is the start");
 }
 
 // --- the transcript's marks ---------------------------------------------------------------

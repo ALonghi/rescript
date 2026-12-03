@@ -55,8 +55,15 @@ export function rateText(rate: number): string {
   return String(Number(rate.toFixed(6)));
 }
 
-/** Longest one hold may be: several pauses at one point add up. */
-export const MAX_HOLD_S = 600;
+/**
+ * Longest one hold may be: every pause an edit may have (`MAX_INSERTIONS`),
+ * each at its longest (`MAX_PAUSE_S`, lib/insertions.ts), played back to
+ * back. Pauses at one point add up, and a cut gathers every pause inside it
+ * at its start, so one hold can be all of them. A literal, not the product:
+ * this file is compiled into the Electron main process without the editor's
+ * model (tests/pause-export-test.ts keeps the two in step).
+ */
+export const MAX_HOLD_S = 10_000 * 30;
 
 /**
  * The video filters after a range's trim: the holds, then timestamps from

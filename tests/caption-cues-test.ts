@@ -28,6 +28,8 @@ import {
 } from "../lib/captionStyle";
 import { captionTracksByReader } from "../lib/captionReaders";
 import { getCutRanges, getKeepRanges, originalToEdited } from "../lib/edits";
+import { selectFrameEdited } from "../lib/editPlan";
+import { serializeTranscript } from "../lib/serializeTranscript";
 import { assignReaders } from "../lib/exportReaders";
 import { copyInsertion, placeInsertions } from "../lib/insertions";
 import { editSequence, exportRanges } from "../lib/sequence";
@@ -400,5 +402,53 @@ function copyAndSpeedTests() {
   console.log("copies and speed: ok");
 }
 copyAndSpeedTests();
+
+function cutEdgeTests() {
+  // "Remove silences" cuts [1.4, 3.0] from inside "hello"'s tail, taking in a
+  // pause (2.0) and a copy (2.5) that now play at the junction. The word is
+  // kept (its midpoint is outside the cut) and heard up to 1.4: it ends ahead
+  // of them, as one ending on their point would — not after them.
+  const words = [word("hello", 1.0, 1.5), word("world", 3.2, 3.6)];
+  const cuts = [{ start: 1.4, end: 3.0 }];
+  const pauses = placeInsertions(
+    [
+      { id: 1, at: 2.0, duration: 1, fill: { kind: "pause" } },
+      copyInsertion(2, 2.5, { start: 3.2, end: 3.6 }),
+    ],
+    cuts,
+    5
+  );
+  const said = captionWords(words, cuts, { pauses });
+  eq(said.map((w) => w.text), ["hello", "world", "world"], "the word, then the copy's");
+  near(said[0].end, 1.4, "the trimmed word ends at the junction, ahead of the pause and the copy");
+  near(said[1].start, 2.4, "the copy plays after the pause");
+  near(said[2].start, 1.6 + 1 + 0.4, "the word in its own place after both (3.2 less the 1.6 s cut)");
+  const srt = serializeTranscript(words, "srt", { cuts, pauses, speakerLabels: false });
+  assert(srt.includes("00:00:01,000 --> 00:00:01,400"), `the subtitle for "hello" ends before the pause:\n${srt}`);
+  console.log("cut edges: ok");
+}
+cutEdgeTests();
+
+function heldFrameTests() {
+  // Two pauses at one point after "one" (0.5–0.8; "two" at 2.0), and two opening the edit.
+  const words = [word("one", 0.5, 0.8), word("two", 2.0, 2.3)];
+  const pause = (id: number, at: number, duration: number) => ({ id, at, duration, fill: { kind: "pause" as const } });
+  const state = {
+    words,
+    manualCuts: [],
+    duration: 4,
+    speedRegions: [],
+    insertions: [pause(1, 0, 0.5), pause(2, 0, 0.5), pause(3, 1.0, 1), pause(4, 1.0, 1)],
+  };
+  const at = (id: number, offset: number) => selectFrameEdited({ ...state, currentTime: id <= 2 ? 0 : 1.0, insertPlayhead: { id, offset } });
+  // The frame held through both is the one before the run: 1.0 s of media after the 1 s lead, less a hair.
+  near(at(3, 0.5), 1.0 + 1.0 - 1e-3, "the first pause shows the frame before it");
+  near(at(4, 0.5), 1.0 + 1.0 - 1e-3, "and so does the second, not a moment inside the first");
+  // Opening the edit, both hold the first frame, which plays after the two of them.
+  near(at(1, 0.2), 1.0, "a pause opening the edit shows the first frame");
+  near(at(2, 0.2), 1.0, "as does the one after it");
+  console.log("held frames: ok");
+}
+heldFrameTests();
 styleTests();
 console.log("ALL CAPTION CUE TESTS PASSED");

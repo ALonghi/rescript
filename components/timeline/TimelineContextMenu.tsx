@@ -119,16 +119,20 @@ export interface OpenMenu {
  * lengths or the volume stepper), Enter or Space picks, Escape or a press
  * outside closes it and gives focus back. Hovering or focusing an entry that
  * changes the timeline previews the change there (`onPreview`). Volume steps
- * keep it open, so a level can be set by ear.
+ * keep it open, so a level can be set by ear: after each, `onRefresh` hands
+ * it entries decided from the edit as it now stands (the next step goes on
+ * from the new level, and the reading shows it).
  */
 export default function TimelineContextMenu({
   menu,
   onClose,
   onPreview,
+  onRefresh,
 }: {
   menu: OpenMenu;
   onClose: () => void;
   onPreview: (preview: MenuPreview | null) => void;
+  onRefresh: () => void;
 }) {
   const { t } = useI18n();
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -170,11 +174,12 @@ export default function TimelineContextMenu({
   });
 
   // Focus: the first entry from the keyboard, the panel itself from a pointer.
+  // Once per opening: fresh entries after a volume step leave it where it is.
   useEffect(() => {
     if (!panel) return;
     const first = panel.querySelector<HTMLElement>(FOCUSABLE);
     (menu.keyboard && first ? first : panel).focus({ preventScroll: true });
-  }, [menu, panel]);
+  }, [menu.x, menu.y, menu.keyboard, panel]);
 
   useEffect(() => {
     const onPointer = (e: PointerEvent) => {
@@ -193,7 +198,8 @@ export default function TimelineContextMenu({
 
   const run = (command: TimelineCommand, keepOpen = false) => {
     runTimelineCommand(command, useEditorStore.getState());
-    if (!keepOpen) close();
+    if (keepOpen) onRefresh();
+    else close();
   };
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {

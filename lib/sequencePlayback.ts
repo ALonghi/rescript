@@ -11,6 +11,7 @@
  * in (`insertPlayhead`). Edited time is where that is on the edit.
  */
 import type { PlacedInsertion } from "./insertions";
+import type { Insertion } from "./types";
 import type { EditSequence, MediaPiece, Piece } from "./sequence";
 import type { EditClock } from "./clocks";
 
@@ -83,6 +84,32 @@ export function playheadAt(seq: EditSequence, spot: SequenceSpot): Playhead {
   }
   const t = p.start + spot.offset * p.rate;
   return { currentTime: Math.min(t, p.end), insertPlayhead: p.insertion ? { id: p.insertion.id, offset: spot.offset } : null };
+}
+
+/**
+ * The playhead once an edit (or an undo or redo) has changed the insertions
+ * from `before` to `after`, or null when it stands. Inside one that's gone,
+ * it's back on the recording: where a pause held its frame, or at a copy's
+ * anchor. Inside one that's still there, it's kept within its new length,
+ * and a re-trimmed copy shows its own frame at that offset.
+ */
+export function playheadAfterEdit(
+  head: Playhead,
+  before: readonly Insertion[],
+  after: readonly Insertion[]
+): Playhead | null {
+  const inside = head.insertPlayhead;
+  if (!inside || before === after) return null;
+  const now = after.find((i) => i.id === inside.id);
+  if (!now) {
+    const was = before.find((i) => i.id === inside.id);
+    return { currentTime: was?.fill.kind === "range" ? was.at : head.currentTime, insertPlayhead: null };
+  }
+  const offset = Math.min(Math.max(0, inside.offset), now.duration);
+  const currentTime =
+    now.fill.kind === "range" ? Math.min(now.fill.start + offset * now.fill.rate, now.fill.end) : head.currentTime;
+  if (offset === inside.offset && Math.abs(currentTime - head.currentTime) < 1e-9) return null;
+  return { currentTime, insertPlayhead: { id: inside.id, offset } };
 }
 
 /** Whether `next` plays on from where media piece `piece` ends, with no seek. */

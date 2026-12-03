@@ -3,7 +3,9 @@
  * returns the update to apply (or null for "nothing to do"), so the store's
  * actions stay one line and this bookkeeping is tested without zustand.
  * Hides the snapshot cap, gesture coalescing (one undo step per drag),
- * dropping a gesture that changed nothing, clearing the selection, and each
+ * dropping a gesture that changed nothing, clearing the selection, keeping
+ * the playhead out of a pause or copy that's gone (and within one that got
+ * shorter: every edit and every undo goes through here), and each
  * step's name ("Split Clip", "Add Pause"), which the undo and redo buttons
  * and the desktop Edit menu show.
  *
@@ -12,7 +14,8 @@
  * step called that. A drag's step takes the name of the first edit it makes.
  */
 import type { MessageKey } from "../i18n/messages/en";
-import type { EditSnapshot } from "../types";
+import { playheadAfterEdit, type Playhead } from "../sequencePlayback";
+import type { EditSnapshot, Insertion } from "../types";
 
 /** An undo step's name: a `history.*` message. */
 export type EditLabel = Extract<MessageKey, `history.${string}`>;
@@ -36,8 +39,8 @@ export const MAX_UNDO_STEPS = 100;
 /** What a drag's step is called until its first edit names it. */
 const UNNAMED: EditLabel = "history.edit";
 
-/** The store state history reads: the snapshot fields plus the stacks. */
-export interface HistoryState extends EditSnapshot {
+/** The store state history reads: the snapshot fields plus the stacks (and the playhead, which edits keep valid). */
+export interface HistoryState extends EditSnapshot, Partial<Playhead> {
   past: HistoryEntry[];
   future: HistoryEntry[];
   gestureActive: boolean;
@@ -106,6 +109,13 @@ export function snapshotsEqual(a: EditSnapshot, b: EditSnapshot): boolean {
   );
 }
 
+/** The playhead update for insertions changing to `next` (none when it stands). */
+function keepPlayhead(s: HistoryState, next: readonly Insertion[] | undefined): Partial<Playhead> {
+  if (!next || !s.insertPlayhead) return {};
+  const head = { currentTime: s.currentTime ?? 0, insertPlayhead: s.insertPlayhead };
+  return playheadAfterEdit(head, s.insertions, next) ?? {};
+}
+
 /**
  * An edit called `label`: `next` plus the undo entry for the state before it.
  * During a gesture the entry `beginGesture` pushed already covers it; the
@@ -115,14 +125,15 @@ export function commitEdit<T extends object>(
   s: HistoryState,
   next: T,
   label: EditLabel
-): T & Pick<HistoryState, "future"> & Partial<Pick<HistoryState, "past">> {
+): T & Pick<HistoryState, "future"> & Partial<Pick<HistoryState, "past">> & Partial<Playhead> {
   const name = outerLabel ?? label;
-  if (!s.gestureActive) return { past: pushHistory(s.past, entryOf(s, name)), future: [], ...next };
+  const head = keepPlayhead(s, (next as Partial<EditSnapshot>).insertions);
+  if (!s.gestureActive) return { past: pushHistory(s.past, entryOf(s, name)), future: [], ...next, ...head };
   const top = s.past[s.past.length - 1];
   if (top && top.label === UNNAMED && name !== UNNAMED) {
-    return { past: [...s.past.slice(0, -1), { ...top, label: name }], future: [], ...next };
+    return { past: [...s.past.slice(0, -1), { ...top, label: name }], future: [], ...next, ...head };
   }
-  return { future: [], ...next };
+  return { future: [], ...next, ...head };
 }
 
 export function undoEdit(s: HistoryState) {
@@ -134,6 +145,7 @@ export function undoEdit(s: HistoryState) {
     past: s.past.slice(0, -1),
     future: [entryOf(s, label), ...s.future],
     ...CLEARED_SELECTION,
+    ...keepPlayhead(s, snapshot.insertions),
     gestureActive: false,
   };
 }
@@ -146,6 +158,7 @@ export function redoEdit(s: HistoryState) {
     future: s.future.slice(1),
     past: pushHistory(s.past, entryOf(s, label)),
     ...CLEARED_SELECTION,
+    ...keepPlayhead(s, snapshot.insertions),
     gestureActive: false,
   };
 }

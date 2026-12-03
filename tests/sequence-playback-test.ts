@@ -3,7 +3,8 @@
  * playhead is in the edit's sequence — on the recording, in a cut, inside a
  * pause or a copy — what follows the end of each piece (play on, hold, jump,
  * end), where the standby element waits for the next jump, when a hidden tab
- * should wake, and the stretch Play Around plays.
+ * should wake, the stretch Play Around plays, and where the playhead goes
+ * when an edit or an undo changes the pause or copy it's in.
  * Run: bun tests/sequence-playback-test.ts
  */
 import { editClock } from "../lib/clocks";
@@ -16,6 +17,7 @@ import {
   holdFrame,
   locate,
   nextJump,
+  playheadAfterEdit,
   playheadAt,
   spotAtEdited,
   spotEdited,
@@ -111,6 +113,34 @@ eq(
   eq(aroundWindow(1, 12), { from: 0, to: 3, loop: false, back: 1 }, "not before the start");
   eq(aroundWindow(11, 12), { from: 9, to: 12, loop: false, back: 11 }, "nor past the end");
   console.log("wake and play around: ok");
+}
+
+// --- the playhead after an edit changes the pause or copy it's in ---------------------------------
+{
+  const p1 = pause(1, 2, 1);
+  const c2 = copyInsertion(2, 8, { start: 6, end: 7 });
+  const list = [p1, c2];
+  assert(playheadAfterEdit(at(3), list, []) === null, "on the recording: stands");
+  assert(playheadAfterEdit(at(2, { id: 1, offset: 0.4 }), list, list) === null, "nothing changed: stands");
+  assert(playheadAfterEdit(at(2, { id: 1, offset: 0.4 }), list, [p1, { ...c2, at: 9 }]) === null, "another one changed: stands");
+  eq(playheadAfterEdit(at(2, { id: 1, offset: 0.4 }), list, [c2]), at(2), "its pause gone (undone, deleted): on the frame it held");
+  eq(playheadAfterEdit(at(6.5, { id: 2, offset: 0.5 }), list, [p1]), at(8), "its copy gone: at the copy's anchor, not in its source");
+  eq(
+    playheadAfterEdit(at(2, { id: 1, offset: 0.8 }), list, [{ ...p1, duration: 0.5 }, c2]),
+    at(2, { id: 1, offset: 0.5 }),
+    "its pause shortened: kept inside it"
+  );
+  eq(
+    playheadAfterEdit(at(6.5, { id: 2, offset: 0.5 }), list, [p1, copyInsertion(2, 8, { start: 6.2, end: 7 })]),
+    at(6.7, { id: 2, offset: 0.5 }),
+    "its copy re-trimmed: the copy's own frame at that offset"
+  );
+  eq(
+    playheadAfterEdit(at(6.9, { id: 2, offset: 0.9 }), list, [p1, copyInsertion(2, 8, { start: 6, end: 7 }, 2)]),
+    at(7, { id: 2, offset: 0.5 }),
+    "its copy sped up: within its new length, on its last frame"
+  );
+  console.log("playhead after an edit: ok");
 }
 
 console.log("ALL SEQUENCE PLAYBACK TESTS PASSED");

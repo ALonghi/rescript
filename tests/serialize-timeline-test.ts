@@ -16,6 +16,7 @@ import {
 import {
   AAF_MAX_CLIPS,
   aafMediaFileUrl,
+  aafPlacement,
   fitAafMediaName,
   secondsToFrames,
   writeAafComposition,
@@ -85,6 +86,58 @@ async function main() {
   assert(timeline.tracks[0].items.length === 2, "two video clips");
   assert(timeline.tracks[1].items.length === 2, "two audio clips");
   console.log("build timeline: ok");
+}
+
+{
+  // Ten 0.5 s pauses at 25 fps: 12.5 frames each. Rounded one by one they'd
+  // come out 13 frames and push every later clip 20 ms more each time; on the
+  // grid every clip starts on the frame its edited time rounds to.
+  const fps = 25;
+  const paused = Array.from({ length: 10 }, (_, i) => ({
+    start: i * 2 + 0.02,
+    end: i * 2 + 1.02,
+    ...(i < 9 ? { holdAfter: { seconds: 0.5 } } : {}),
+  }));
+  // A pause opening the edit, and a 2× clip (0.48 s of timeline) among them.
+  paused[0] = { ...paused[0], holdBefore: { seconds: 0.5 } } as (typeof paused)[number];
+  const sped = { ...paused[4], end: paused[4].start + 0.96, rate: 2 };
+  const ranges = [...paused.slice(0, 4), sped, ...paused.slice(5)];
+  const timeline = buildNleTimeline({
+    keepRanges: ranges,
+    duration: 25,
+    mediaFileName: "interview.mp4",
+    frameRate: "25",
+    withVideo: true,
+    withAudio: false,
+  });
+  let frames = 0;
+  let exact = 0.5;
+  let clip = 0;
+  for (const item of timeline.tracks[0].items) {
+    const d = item.kind === "transition" ? null : item.sourceRange?.duration;
+    assert(!!d && (d.num * fps) % d.den === 0, "every item a whole number of frames");
+    if (item.kind === "clip") {
+      assert(frames === Math.round(exact * fps), `clip ${clip + 1} starts on frame ${Math.round(exact * fps)}, not ${frames}`);
+      const r = ranges[clip++];
+      exact += (r.end - r.start) / (("rate" in r ? r.rate : 1) as number) + (r.holdAfter?.seconds ?? 0);
+    }
+    frames += (d!.num * fps) / d!.den;
+  }
+  assert(clip === 10, "ten clips");
+  assert(frames === Math.round(exact * fps), `timeline ends on frame ${Math.round(exact * fps)}, not ${frames}`);
+
+  // AAF: the same, its Fillers and clips on the grid, at least a frame each.
+  const placed = aafPlacement(aafItems(ranges), "25");
+  let at = 0;
+  let edited = 0;
+  aafItems(ranges).forEach((item, i) => {
+    if (item.kind === "clip") assert(at === Math.round(edited * fps), `AAF clip at frame ${at}, not ${Math.round(edited * fps)}`);
+    assert(placed[i].length >= 1, "AAF component at least a frame");
+    at += placed[i].length;
+    edited += item.length;
+  });
+  assert(at === Math.round(edited * fps), "AAF sequence length on the grid");
+  console.log("record positions on the frame grid: ok");
 }
 
 {

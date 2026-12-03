@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { CAPTION_PRESETS, captionHasBox, type FrameSize } from "@/lib/captionStyle";
 import { captionSampleWords } from "@/lib/captionTrack";
+import { selectPlacedInsertions, selectRates } from "@/lib/editPlan";
 import { useEditorStore } from "@/lib/store";
 import { useCutRanges } from "./useCutRanges";
 
@@ -49,6 +50,9 @@ export function useCaptionSnapshot(active: boolean): CaptionSnapshot {
   const words = useEditorStore((s) => s.words);
   const style = useEditorStore((s) => s.captions.style);
   const cuts = useCutRanges();
+  // Grouped as the track groups them: pauses and copies, at their speed.
+  const pauses = useEditorStore(selectPlacedInsertions);
+  const rates = useEditorStore(selectRates);
   const [poster, setPoster] = useState<string | null>(null);
   const [time, setTime] = useState(() => useEditorStore.getState().currentTime);
   const [frame, setFrame] = useState<FrameSize>(LANDSCAPE);
@@ -105,7 +109,7 @@ export function useCaptionSnapshot(active: boolean): CaptionSnapshot {
       uppercase,
       boxOpacity: boxed ? 1 : 0,
     };
-    return captionSampleWords(words, cuts, layout, frame, time);
-  }, [active, words, cuts, font, size, lines, outlineWidth, uppercase, boxed, frame, time]);
+    return captionSampleWords(words, cuts, layout, frame, time, { pauses, rates });
+  }, [active, words, cuts, pauses, rates, font, size, lines, outlineWidth, uppercase, boxed, frame, time]);
   return { poster, sample };
 }

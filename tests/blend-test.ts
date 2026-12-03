@@ -198,6 +198,14 @@ async function main() {
       300,
       "never past the source's last frame"
     );
+    // A pause opening the edit holds the first frame through it, as the render does.
+    const opened = planBlendStrips([{ start: 2, end: 3, holdBefore: { seconds: 0.5 } }], { num: 30, den: 1 }, 300, true);
+    eq(
+      opened.clips.map((c) => [c.sourceIn, c.timelineStart, c.leadFrames]),
+      [[60, 16, 15]],
+      "the first frame held for the 15 frames ahead of the clip"
+    );
+    eq(planBlendStrips(base.keepRanges, base.frameRate, 1406, true).clips[0].leadFrames, 0, "no lead without one");
     eq(blenderFps({ num: 30000, den: 1001 }), { fps: 30, base: 1.001 }, "NTSC fps");
     eq(blenderFps({ num: 25, den: 1 }), { fps: 25, base: 1 }, "integer fps");
     console.log("frame plan: ok");
@@ -306,6 +314,28 @@ async function main() {
     eq(strips(silent).length, 4, "one movie strip per keep");
     eq(silent.blocks.filter((b) => b.code === "SO").length, 0, "no sound datablock");
     console.log("audio-only / silent video: ok");
+  }
+
+  // A pause opening the edit: a lead strip from frame 1 whose only content is
+  // the clip's first frame, which Blender holds until the clip starts.
+  {
+    const opened = await parse(
+      await writeBlendProject({
+        ...base,
+        withAudio: false,
+        keepRanges: [{ start: 2, end: 3, holdBefore: { seconds: 0.5 } }],
+        duration: 10,
+      })
+    );
+    const list = strips(opened);
+    const shown = (s: StructView) => [
+      s.getFloat("start") + s.getFloat("startofs"),
+      s.getFloat("start") + s.getInt("len") - s.getFloat("endofs"),
+    ];
+    eq(list.map(shown), [[1, 16], [16, 46]], "the lead strip, then the clip");
+    const lead = list[0];
+    eq([lead.getInt("len"), lead.getFloat("startofs"), lead.getFloat("endofs")], [61, 60, -14], "only the first frame is content");
+    console.log("pause opening the edit: ok");
   }
 
   // NTSC rate, non-ASCII and long names, many clips.

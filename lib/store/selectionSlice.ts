@@ -48,6 +48,16 @@ export const SELECTION_CLEARED: Pick<
   timeRange: null,
 };
 
+/**
+ * A clip selected, on its own: any cut, pause, range or marker selection
+ * goes, so ⌫ deletes the clip that shows as selected. Null leaves the
+ * others as they are.
+ */
+export function clipSelection(selectedClipIndex: number | null): Partial<EditorState> {
+  if (selectedClipIndex == null) return { selectedClipIndex };
+  return { selectedClipIndex, selectedCutIndex: null, selectedInsertionId: null, timeRange: null, selectedMarkerId: null };
+}
+
 /** The range a word selection is: first word's start to last word's end (null for none). */
 export function wordSelectionRange(words: EditorState["words"], ids: readonly number[]): TrackRange | null {
   if (ids.length === 0) return null;
@@ -64,13 +74,7 @@ export function wordSelectionRange(words: EditorState["words"], ids: readonly nu
 
 export const createSelectionSlice: StateCreator<EditorState, [], [], SelectionSlice> = (set, get) => ({
   ...SELECTION_CLEARED,
-  setSelectedClipIndex: (selectedClipIndex) =>
-    set({
-      selectedClipIndex,
-      ...(selectedClipIndex != null
-        ? { selectedCutIndex: null, selectedInsertionId: null, timeRange: null, selectedMarkerId: null }
-        : {}),
-    }),
+  setSelectedClipIndex: (selectedClipIndex) => set(clipSelection(selectedClipIndex)),
   setSelectedCutIndex: (selectedCutIndex) =>
     set({
       selectedCutIndex,

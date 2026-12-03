@@ -2,7 +2,8 @@
  * The insertions slice of the editor store: pauses and copies added to the
  * edit (lib/insertions.ts), the one selected, and the actions that add,
  * resize, re-trim and remove them. They're edits: undoable (part of every snapshot), saved, and a
- * drag that resizes one is one undo step.
+ * drag that resizes one is one undo step. The history keeps the playhead out
+ * of one that's gone, and within one that's shorter (lib/store/history.ts).
  */
 import type { StateCreator } from "zustand";
 import type { EditorState } from "@/lib/store";
@@ -18,6 +19,7 @@ import {
 } from "../insertions";
 import type { Insertion } from "../types";
 import { commitEdit, type EditLabel } from "./history";
+import type { PlaybackSlice } from "./playbackSlice";
 
 /** Two pauses this close (original seconds) are at the same point: adding grows the one there. */
 const SAME_POINT_S = 1e-3;
@@ -46,11 +48,16 @@ export interface InsertionsSlice {
   selectInsertion: (id: number | null) => void;
 }
 
-/** The slice's state for a fresh project (spread by `loadVideo`, `setWords`, `reset`). */
-export const INSERTIONS_INITIAL: Pick<InsertionsSlice, "insertions" | "nextInsertionId" | "selectedInsertionId"> = {
+/**
+ * The slice's state for a fresh project (spread by `loadVideo`, `setWords`,
+ * `importWords`, `reset`): with none, the playhead can't be inside one.
+ */
+export const INSERTIONS_INITIAL: Pick<InsertionsSlice, "insertions" | "nextInsertionId" | "selectedInsertionId"> &
+  Pick<PlaybackSlice, "insertPlayhead"> = {
   insertions: [],
   nextInsertionId: 1,
   selectedInsertionId: null,
+  insertPlayhead: null,
 };
 
 /** The slice's state for a project opened from the library (older saves have none). */
@@ -60,6 +67,7 @@ export function insertionsStateFromProject(record: { insertions?: unknown }): ty
     insertions,
     nextInsertionId: insertions.reduce((m, i) => Math.max(m, i.id), 0) + 1,
     selectedInsertionId: null,
+    insertPlayhead: null,
   };
 }
 
@@ -129,8 +137,6 @@ export function createInsertionsSlice(
         isCopy(target) ? "history.deleteRange" : "history.deletePause",
         s.selectedInsertionId === id ? { selectedInsertionId: null } : {}
       );
-      // The playhead can't stay inside a pause that's gone.
-      if (get().insertPlayhead?.id === id) set({ insertPlayhead: null });
     },
     selectInsertion: (id) => set(id === null ? { selectedInsertionId: null } : select(id)),
   });

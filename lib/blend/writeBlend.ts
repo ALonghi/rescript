@@ -58,6 +58,8 @@ export interface BlendStripPlan {
   timelineStart: number;
   /** Frames the clip's last frame is held until the next clip's video. */
   holdFrames: number;
+  /** Frames its first frame is held ahead of it: a pause opening the edit, on the first clip with video. */
+  leadFrames: number;
   /** Source position (fractional frame) of the cut the audio starts on. */
   soundIn: number;
   /** Whole frames of audio, starting with the clip. */
@@ -88,7 +90,7 @@ export function planBlendStrips(
   const clips: BlendStripPlan[] = [];
   let elapsed = 0; // concat's output position, in fractional frames
   for (const r of keepRanges) {
-    // A pause opening the edit leaves the timeline empty until the first clip.
+    // A pause opening the edit: the first clip's first frame is held through it (`leadFrames`, below).
     elapsed += (r.holdBefore?.seconds ?? 0) * fps;
     const start = Number(r.start.toFixed(3));
     const end = Number(r.end.toFixed(3));
@@ -102,6 +104,7 @@ export function planBlendStrips(
       sourceOut,
       timelineStart: 1 + Math.round(elapsed + 1e-6),
       holdFrames: 0,
+      leadFrames: 0,
       soundIn: start * fps,
       soundFrames: Math.floor(audioFrames + 1e-6),
     });
@@ -118,6 +121,9 @@ export function planBlendStrips(
     c.holdFrames = Math.max(0, nextVideo - videoEnd);
     nextVideo = c.timelineStart;
   }
+  // Frames ahead of the first clip are a pause opening the edit (without one it starts on frame 1).
+  const first = clips[0];
+  if (first && first.sourceOut > first.sourceIn) first.leadFrames = first.timelineStart - 1;
   return { clips, frames: length };
 }
 
@@ -220,7 +226,7 @@ class Patcher {
   }
 }
 
-type StripKind = "video" | "hold" | "audio";
+type StripKind = "video" | "lead" | "hold" | "audio";
 
 function stripName(fileName: string, index: number, kind: StripKind): string {
   const suffix = ` ${index + 1}${kind === "video" ? "" : ` ${kind}`}`;
@@ -306,6 +312,16 @@ export async function writeBlendProject(input: BlendExportInput): Promise<Blob> 
   clips.forEach((clip, index) => {
     const frames = clip.sourceOut - clip.sourceIn;
     if (withVideo && frames > 0) {
+      if (clip.leadFrames > 0) {
+        // Content cut off before the first kept frame, run from the scene's
+        // start: Blender holds the strip's only frame until the clip.
+        addStrip("lead", index, {
+          len: clip.sourceIn + 1,
+          start: clip.timelineStart - clip.leadFrames,
+          sourceIn: clip.sourceIn,
+          frames: clip.leadFrames,
+        });
+      }
       addStrip("video", index, {
         len: sourceFrames,
         start: clip.timelineStart,

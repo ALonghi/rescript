@@ -216,8 +216,13 @@ function tick(p: PlayerState, now: number): void {
     if (p.mode.kind !== "idle") pauseOwn(p, el);
     p.mode = { kind: "idle" };
     p.seq = seq;
-    // The element moved by something else (a seek on it): mirror it.
-    if (!s.insertPlayhead && !el.seeking && Math.abs(s.currentTime - el.currentTime) > 0.005) {
+    if (moved && !el.seeking && Math.abs(s.currentTime - el.currentTime) > 0.005) {
+      // The store moved the playhead without seeking the element (an edit or
+      // an undo took away the copy it was in): the element follows.
+      el.currentTime = s.currentTime;
+      p.written = head;
+    } else if (!s.insertPlayhead && !el.seeking && Math.abs(s.currentTime - el.currentTime) > 0.005) {
+      // The element moved by something else (a seek on it): mirror it.
       write(p, { currentTime: el.currentTime, insertPlayhead: null });
     } else {
       p.written = head;

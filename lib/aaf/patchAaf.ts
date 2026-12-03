@@ -11,6 +11,7 @@
  */
 
 import * as CFB from "cfb";
+import { gridLengths } from "../interchange/recordGrid";
 
 const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
 const SCAFFOLD_URL = `${BASE_PATH}/vendor/aaf/scaffold.aaf`;
@@ -115,6 +116,24 @@ export function aafMediaFileUrl(fileName: string): string {
 export function secondsToFrames(seconds: number, frameRate: AafFrameRate): number {
   const { num, den } = FRAME_RATE_RATIONAL[frameRate];
   return Math.max(0, Math.round((seconds * num) / den));
+}
+
+/**
+ * The composition's components in frames: each clip's source start, and
+ * every component's length on the frame grid where it plays
+ * (lib/interchange/recordGrid.ts), at least one frame each.
+ */
+export function aafPlacement(
+  items: readonly AafItem[],
+  frameRate: AafFrameRate
+): Array<{ kind: "clip"; start: number; length: number } | { kind: "filler"; length: number }> {
+  const { num, den } = FRAME_RATE_RATIONAL[frameRate];
+  const lengths = gridLengths(items.map((item) => ({ seconds: item.length, min: 1 })), num / den);
+  return items.map((item, i) =>
+    item.kind === "clip"
+      ? { kind: "clip", start: secondsToFrames(item.start, frameRate), length: lengths[i] }
+      : { kind: "filler", length: lengths[i] }
+  );
 }
 
 function replaceUtf16InPlace(buf: Uint8Array, from: string, to: string): number {
@@ -306,16 +325,14 @@ export async function writeAafComposition(input: AafExportInput): Promise<Blob> 
   const keys: number[] = [];
   const clipAt = new Map<number, { start: number; length: number }>();
   const fillerAt = new Map<number, number>();
-  for (const item of items) {
-    if (item.kind === "clip") {
+  for (const placed of aafPlacement(items, frameRate)) {
+    if (placed.kind === "clip") {
       const key = clipAt.size;
-      const start = secondsToFrames(item.start, frameRate);
-      const end = secondsToFrames(item.start + item.length, frameRate);
-      clipAt.set(key, { start, length: Math.max(1, end - start) });
+      clipAt.set(key, { start: placed.start, length: placed.length });
       keys.push(key);
     } else {
       const key = AAF_MAX_CLIPS + fillerAt.size;
-      fillerAt.set(key, Math.max(1, secondsToFrames(item.length, frameRate)));
+      fillerAt.set(key, placed.length);
       keys.push(key);
     }
   }

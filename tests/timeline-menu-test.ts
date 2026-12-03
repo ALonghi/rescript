@@ -7,7 +7,8 @@
  */
 import { trackScale } from "../components/timeline/geometry";
 import { targetSpanX, timelineTargetAt, wordChipAt, type TargetScene } from "../components/timeline/targets";
-import { playheadCommand, runTimelineCommand, type TimelineActions } from "../components/timeline/timelineCommands";
+import { playheadCommand, runTimelineCommand, type TimelineActions, type TimelineCommand } from "../components/timeline/timelineCommands";
+import { applyVolumeChange, type VolumeRegion } from "../lib/audio/regions";
 import { timelineMenu, type MenuEntry, type MenuState } from "../components/timeline/timelineMenu";
 import { getClipSegments, getCutRanges, getKeepRanges } from "../lib/edits";
 import { editClock, trackClock } from "../lib/clocks";
@@ -184,6 +185,24 @@ const ids = (entries: MenuEntry[]) => entries.map((e) => (e.kind === "separator"
   }).find((e) => e.kind === "volume");
   assert(vol?.kind === "volume" && vol.up === null && vol.down !== null, "louder disabled at the top");
   eq(vol.down, { type: "range-volume", range, change: { gainDb: 11, muted: false } }, "a decibel down");
+
+  // Steps keep the menu open, and each sets a level, not a change of one: the
+  // menu is decided again after a step (Timeline's refreshMenu), so the next
+  // goes on from the new level. A step from the menu as first decided would
+  // set the same level again.
+  const stepper = (regions: VolumeRegion[]) => {
+    const v = timelineMenu({ ...base, regions, target: { kind: "clip", index: 0, time: 0.5 } }).find((e) => e.kind === "volume");
+    assert(v?.kind === "volume" && v.down?.type === "range-volume", "a stepper");
+    return v as Extract<MenuEntry, { kind: "volume" }> & { down: Extract<TimelineCommand, { type: "range-volume" }> };
+  };
+  const press = (regions: VolumeRegion[], down: Extract<TimelineCommand, { type: "range-volume" }>) =>
+    applyVolumeChange(regions, [down.range], down.change, 10).regions;
+  const first = stepper([]);
+  const once = press([], first.down);
+  eq(press(once, first.down), once, "the first menu's step again: no further");
+  const again = stepper(once);
+  assert(again.level.gainDb === -1, "decided again: the reading shows the step");
+  assert(press(once, again.down)[0].gainDb === -2, "and the next step goes on from it");
 }
 
 // --- the playhead shortcuts ---------------------------------------------------------------

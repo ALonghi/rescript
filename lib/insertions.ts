@@ -206,8 +206,11 @@ export function pausePointNear(t: number, words: readonly Word[]): number {
 /**
  * The gap a pause can be opened in nearest `t`, within `reach` seconds: the
  * middle of the gap between two words (their shared edge when they touch),
- * or a split. Null when nothing is that close, or the point is inside a cut
- * (opened there, it would play somewhere else).
+ * or a split. One on a cut's edge is the junction the cut leaves, where a
+ * pause there plays (`placePoint`): its start, which is what's returned and
+ * what has to be within reach — a grip on a cut's far edge would open a pause
+ * the cut's width away from it. Null when nothing is that close, or the point
+ * is inside a cut (opened there, it would play somewhere else).
  */
 export function pauseGapNear(
   t: number,
@@ -226,10 +229,12 @@ export function pauseGapNear(
   }
   for (const s of splits) if (Math.abs(s - t) <= reach) candidates.push(s);
   let best: number | null = null;
-  for (const c of candidates) {
+  for (const raw of candidates) {
+    const k = lastStartingBy(cuts, raw + EPS);
+    const cut = k >= 0 && raw <= cuts[k].end + EPS ? cuts[k] : null;
+    if (cut && raw > cut.start + EPS && raw < cut.end - EPS) continue;
+    const c = cut ? cut.start : raw;
     if (Math.abs(c - t) > reach) continue;
-    const k = lastStartingBy(cuts, c);
-    if (k >= 0 && c > cuts[k].start + EPS && c < cuts[k].end - EPS) continue;
     if (best === null || Math.abs(c - t) < Math.abs(best - t)) best = c;
   }
   return best;

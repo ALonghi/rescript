@@ -132,11 +132,19 @@ export default function Timeline() {
   useEffect(() => {
     sceneRef.current = scene;
   }, [scene]);
-  const [menu, setMenu] = useState<OpenMenu | null>(null);
+  const [menu, setMenu] = useState<(OpenMenu & { target: TimelineTarget }) | null>(null);
   const [preview, setPreview] = useState<MenuPreview | null>(null);
   const openMenu = useCallback((target: TimelineTarget, x: number, y: number, keyboard: boolean) => {
     const entries = menuEntries(target, sceneRef.current);
-    if (entries.length > 0) setMenu({ x, y, entries, keyboard });
+    if (entries.length > 0) setMenu({ x, y, entries, keyboard, target });
+  }, []);
+  /** An entry that keeps the menu open (a volume step) changed the edit: decide its entries again. */
+  const refreshMenu = useCallback(() => {
+    setMenu((m) => {
+      if (!m) return m;
+      const entries = menuEntries(m.target, sceneRef.current);
+      return entries.length > 0 ? { ...m, entries } : null;
+    });
   }, []);
 
   const pointer = useTimelinePointer({
@@ -286,8 +294,8 @@ export default function Timeline() {
         <div
           ref={scrollRef}
           onScroll={(e) => {
-            onScroll(e);
-            if (menu) closeMenu();
+            // A pan takes the menu's place away; scrolling to show it (Shift+F10's reveal) doesn't.
+            if (onScroll(e) && menu) closeMenu();
           }}
           onPointerDown={pointer.onBackgroundPointerDown}
           onPointerMove={pointer.onPointerMove}
@@ -350,7 +358,7 @@ export default function Timeline() {
           </div>
         )}
       </div>
-      {menu && <TimelineContextMenu menu={menu} onClose={closeMenu} onPreview={setPreview} />}
+      {menu && <TimelineContextMenu menu={menu} onClose={closeMenu} onPreview={setPreview} onRefresh={refreshMenu} />}
     </footer>
   );
 }

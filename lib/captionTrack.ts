@@ -293,8 +293,8 @@ const SAMPLE_REACH = 400;
  *
  * Only the stretch between the hard breaks either side of the playhead is
  * grouped into cues: grouping restarts at each, so that stretch comes out
- * exactly as in the whole track, without laying out an hour of transcript on
- * every change.
+ * exactly as in the whole track (given the same insertions and speed),
+ * without laying out an hour of transcript on every change.
  */
 export function captionSampleWords(
   words: Word[],
@@ -302,17 +302,22 @@ export function captionSampleWords(
   style: CaptionStyle,
   frame: FrameSize,
   time: number,
-  columns = 16
+  { columns = 16, ...timing }: { columns?: number } & WordTiming = {}
 ): string[] {
   // Original case; the line budget below still follows the style's capitals.
-  const kept = captionWords(words, cuts);
-  if (kept.length === 0) return [];
-  let at = kept.findIndex((w) => w.sourceEnd > time);
-  if (at < 0) at = kept.length - 1;
+  const kept = captionWords(words, cuts, timing);
+  // The word at `time` in its own place (a copy's words play elsewhere).
+  const own = kept.flatMap((w, i) => (w.insertion === null ? [i] : []));
+  if (own.length === 0) return [];
+  let k = own.findIndex((i) => kept[i].sourceEnd > time);
+  if (k < 0) k = own.length - 1;
   // Between two words, the one nearer in time.
-  if (at > 0 && time < kept[at].sourceStart && time - kept[at - 1].sourceEnd < kept[at].sourceStart - time) {
-    at -= 1;
+  if (k > 0) {
+    const next = kept[own[k]];
+    const prev = kept[own[k - 1]];
+    if (time < next.sourceStart && time - prev.sourceEnd < next.sourceStart - time) k -= 1;
   }
+  const at = own[k];
   const layout = captionCueLayout(style, frame, { wide: hasWideChars(joinCueWords(kept)) });
   let from = at;
   while (at - from < SAMPLE_REACH && !hardBreakBefore(kept, from, layout.gap)) from--;

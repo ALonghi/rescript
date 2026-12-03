@@ -8,7 +8,7 @@
  * (lib/serializeTranscript.ts) are both built from this.
  */
 import { editClock } from "./clocks";
-import { isCopy, wordsInRange, type PlacedInsertion } from "./insertions";
+import { isCopy, lastStartingBy, wordsInRange, type PlacedInsertion } from "./insertions";
 import { NORMAL_SPEED, type RateMap } from "./speed";
 import type { TimeRange, Word } from "./types";
 
@@ -37,6 +37,17 @@ export function playedWords(
   { pauses = [], rates = NORMAL_SPEED }: WordTiming = {}
 ): PlayedWord[] {
   const clock = editClock(cuts, pauses, rates);
+  const sorted = [...cuts].sort((a, b) => a.start - b.start);
+  /**
+   * Where a word ending at `t` stops being heard: `t`, or the start of the cut
+   * that trims its end off — ahead of whatever plays at the junction that cut
+   * leaves (the insertions it took in), as a word ending on an insertion's
+   * point is.
+   */
+  const heardUntil = (t: number) => {
+    const i = lastStartingBy(sorted, t);
+    return i >= 0 && t < sorted[i].end ? sorted[i].start : t;
+  };
   const out: PlayedWord[] = [];
   for (const w of words) {
     if (w.deleted || clock.inCut((w.start + w.end) / 2)) continue;
@@ -44,7 +55,7 @@ export function playedWords(
     out.push({
       word: w,
       start: clock.toEdited(w.start, "after"),
-      end: clock.toEdited(w.end, "before"),
+      end: clock.toEdited(heardUntil(w.end), "before"),
       sourceStart: w.start,
       sourceEnd: w.end,
       insertion: null,

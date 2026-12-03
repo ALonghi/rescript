@@ -3,7 +3,8 @@
  * undo and redo carry it across, a drag's step is named by its first edit,
  * an outer `labelled` wins over the edits inside it, and the store's actions
  * name their steps as the undo button, its tooltip and the desktop Edit menu
- * show them.
+ * show them. Every edit, undo and redo also keeps the playhead out of a pause
+ * or copy that's gone, and within one that got shorter.
  * Run: bun tests/history-test.ts
  */
 import {
@@ -83,6 +84,28 @@ const empty: HistoryState = {
   assert(many.past.length === MAX_UNDO_STEPS, "capped");
   assert(historyLabels(many).undo === "history.joinClips", "the newest step keeps its name");
   console.log("history bookkeeping: ok");
+}
+
+// --- the playhead never stays inside a pause that's gone ----------------------
+{
+  const p1 = { id: 1, at: 1, duration: 1, fill: { kind: "pause" as const } };
+  let s: HistoryState = { ...empty, currentTime: 1, insertPlayhead: null };
+  s = { ...s, ...commitEdit(s, { insertions: [p1] }, "history.addPause") };
+  s = { ...s, insertPlayhead: { id: 1, offset: 0.8 } };
+  s = { ...s, ...commitEdit(s, { insertions: [{ ...p1, duration: 0.5 }] }, "history.pauseLength") };
+  assert(s.insertPlayhead?.offset === 0.5, "shortened under the playhead: it stays inside");
+  s = { ...s, ...undoEdit(s)! };
+  assert(s.insertPlayhead?.id === 1 && s.insertPlayhead.offset === 0.5, "undo the shortening: still in the pause");
+  s = { ...s, ...undoEdit(s)! };
+  assert(s.insertions.length === 0 && s.insertPlayhead === null && s.currentTime === 1, "undo the add: out of it, on its frame");
+  s = { ...s, ...redoEdit(s)! };
+  s = { ...s, insertPlayhead: { id: 1, offset: 0.2 } };
+  s = { ...s, ...beginGestureEdit(s)! };
+  s = { ...s, ...commitEdit(s, { insertions: [] }, "history.deletePause") };
+  assert(s.insertPlayhead === null, "inside a drag too (one pushed back shut)");
+  const plain = commitEdit(empty, { manualCuts: [] }, "history.deleteRange");
+  assert(!("insertPlayhead" in plain), "an edit that leaves insertions alone leaves the playhead alone");
+  console.log("history playhead: ok");
 }
 
 // --- one press, one step: the page and the desktop menu both see ⌘Z -----------

@@ -37,7 +37,8 @@ import {
 } from "@/lib/aaf/patchAaf";
 import { writeBlendProject } from "@/lib/blend/writeBlend";
 import type { FrameRate, HeldRange } from "@/lib/exportArgs";
-import { addFcpxmlExtras, addXmemlExtras, type NleMarker } from "@/lib/interchange/nleExtras";
+import { addFcpxmlExtras, addXmemlExtras, spineOf, type NleMarker } from "@/lib/interchange/nleExtras";
+import { gridLengths } from "@/lib/interchange/recordGrid";
 
 export type TimelineExportFormat =
   | "resolve"
@@ -154,13 +155,11 @@ export function buildNleTimeline(options: TimelineExportOptions): Timeline {
     duration: secondsToRational(Math.max(duration, 0.001), frameRate),
   };
 
-  const makeClip = (range: HeldRange, index: number, kind: "video" | "audio") => {
+  const onFrames = (frames: number) => rational(frames * fr.den, fr.num);
+  const makeClip = (range: HeldRange, index: number, frames: number, kind: "video" | "audio") => {
     const startTime = secondsToRational(range.start, frameRate);
     // Its length on the timeline; a retimed clip's speed is added after (nleExtras).
-    const clipDur = secondsToRational(
-      Math.max(timelineLength(range), 1 / 120),
-      frameRate
-    );
+    const clipDur = onFrames(frames);
     return {
       kind: "clip" as const,
       name: `${mediaFileName} ${index + 1}`,
@@ -184,16 +183,20 @@ export function buildNleTimeline(options: TimelineExportOptions): Timeline {
     };
   };
 
-  const gap = (seconds: number) => ({
-    kind: "gap" as const,
-    sourceRange: { startTime: ZERO, duration: secondsToRational(seconds, frameRate) },
-  });
-  const items = (kind: "video" | "audio") =>
-    keepRanges.flatMap((r, i) => [
-      ...(r.holdBefore ? [gap(r.holdBefore.seconds)] : []),
-      makeClip(r, i, kind),
-      ...(r.holdAfter ? [gap(r.holdAfter.seconds)] : []),
-    ]);
+  // Clips and gaps where they play, on the frame grid (lib/interchange/recordGrid.ts).
+  const spine = spineOf(keepRanges);
+  const frames = gridLengths(
+    spine.map((item) => ({ seconds: item.length, min: item.kind === "clip" ? 1 : 0 })),
+    fr.num / fr.den
+  );
+  const items = (kind: "video" | "audio") => {
+    let clip = 0;
+    return spine.map((item, i) =>
+      item.kind === "clip"
+        ? makeClip(item.range, clip++, frames[i], kind)
+        : { kind: "gap" as const, sourceRange: { startTime: ZERO, duration: onFrames(frames[i]) } }
+    );
+  };
   const tracks: Timeline["tracks"] = [];
   if (withVideo) tracks.push({ kind: "video", name: "V1", items: items("video") });
   if (withAudio) tracks.push({ kind: "audio", name: "A1", items: items("audio") });
@@ -429,11 +432,22 @@ export function serializeSamplitudeEdl(options: TimelineExportOptions): string {
     `#------ ----- ------------ ------------ ------------ ------------ -------- -- -- ------------ ----- ---------------------------------- ------------ ----- ---------------------------------- -----`,
   ];
 
+  // Clips and gaps where they play, on the sample grid (lib/interchange/recordGrid.ts).
+  const spine = spineOf(keepRanges);
+  const samples = gridLengths(
+    spine.map((item) => ({ seconds: item.length, min: item.kind === "clip" ? 1 : 0 })),
+    rate
+  );
   let playIn = 0;
-  keepRanges.forEach((range, index) => {
-    playIn += Math.round((range.holdBefore?.seconds ?? 0) * rate);
-    const lengthSec = Math.max(range.end - range.start, 1 / rate);
-    const lengthSamples = Math.max(1, Math.round(lengthSec * rate));
+  let clipIndex = 0;
+  spine.forEach((item, i) => {
+    if (item.kind === "gap") {
+      playIn += samples[i];
+      return;
+    }
+    const { range } = item;
+    const index = clipIndex++;
+    const lengthSamples = samples[i];
     const recordIn = Math.round(range.start * rate);
     const playOut = playIn + lengthSamples;
     const recordOut = recordIn + lengthSamples;
@@ -450,7 +464,7 @@ export function serializeSamplitudeEdl(options: TimelineExportOptions): string {
         `"${clipName}"`,
       ].join(" ")
     );
-    playIn = playOut + Math.round((range.holdAfter?.seconds ?? 0) * rate);
+    playIn = playOut;
   });
 
   return lines.join("\n") + "\n";

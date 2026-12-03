@@ -439,12 +439,21 @@ export function useTimelinePointer({
     if (!dragRef.current) setHover(NO_HOVER);
   }, []);
 
-  const begin = useCallback((e: ReactPointerEvent, drag: Drag) => {
-    dragRef.current = drag;
-    setDragging(drag.type);
-    setHover(NO_HOVER);
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-  }, []);
+  /**
+   * Start `drag`. The scroller captures the pointer, not the handle pressed:
+   * a handle can unmount mid-drag (the pause grip hides once a drag starts,
+   * chips and marks scrolled out of view are culled), and its capture would
+   * go with it — moves outside the timeline, and the release, would be lost.
+   */
+  const begin = useCallback(
+    (e: ReactPointerEvent, drag: Drag) => {
+      dragRef.current = drag;
+      setDragging(drag.type);
+      setHover(NO_HOVER);
+      (scrollRef.current ?? (e.currentTarget as HTMLElement)).setPointerCapture(e.pointerId);
+    },
+    [scrollRef]
+  );
 
   const onBackgroundPointerDown = useCallback(
     (e: ReactPointerEvent) => {
