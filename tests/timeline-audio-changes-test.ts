@@ -189,4 +189,15 @@ assert(playedRange(2, 3, [{ start: 0, end: 2 }, { start: 3, end: 9 }]) === null,
   }
 }
 
+// A bleep reads back as one, and changing its level makes it a plain change.
+{
+  const bleep: VolumeRegion = { id: 1, start: 6, end: 7, gainDb: 0, muted: true, bleep: true };
+  const target = volumeTarget(bleep);
+  const level = levelOver([bleep], target);
+  assert(level.muted && level.bleep === true, "a bleep's level says so");
+  const next = applyVolumeChange([bleep], [target], { gainDb: -6, muted: false }, 2);
+  const turned = levelOver(next.regions, target);
+  assert(!turned.muted && turned.gainDb === -6 && !turned.bleep, "set to -6 dB: no longer a bleep");
+}
+
 console.log("ALL TIMELINE AUDIO CHANGES TESTS PASSED");

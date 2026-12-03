@@ -63,6 +63,8 @@ export interface VolumeLevel {
   muted: boolean;
   /** Gain in dB while not muted. */
   gainDb: number;
+  /** Muted with a tone over it (lib/audio/regions.ts): kind "muted", told apart by its text. */
+  bleep?: boolean;
 }
 
 /** Null for 0 dB unmuted, which changes nothing (only a hand-edited project has one). */
@@ -73,7 +75,7 @@ export function volumeKind(level: VolumeLevel): VolumeKind | null {
 }
 
 function sameLevel(a: VolumeLevel, b: VolumeLevel): boolean {
-  return a.muted === b.muted && (a.muted || Math.abs(a.gainDb - b.gainDb) < 1e-6);
+  return a.muted === b.muted && !!a.bleep === !!b.bleep && (a.muted || Math.abs(a.gainDb - b.gainDb) < 1e-6);
 }
 
 /** A stretch of a mark that plays, drawn in its own region's style. */
@@ -148,7 +150,7 @@ export function layoutVolumeMarks(
   // The widest region in the last mark: only a mark of narrow ones gathers more.
   let widest = 0;
   for (const region of [...regions].sort((a, b) => a.start - b.start)) {
-    const level: VolumeLevel = { muted: region.muted, gainDb: region.gainDb };
+    const level: VolumeLevel = { muted: region.muted, gainDb: region.gainDb, ...(region.bleep ? { bleep: true } : {}) };
     const kind = volumeKind(level);
     if (!kind) continue;
     const parts = clipToRanges(region.start, region.end, keep);
@@ -319,7 +321,8 @@ export function layoutChangeMarks(
 /**
  * A mark's label: the fullest that fits before the next mark (at `nextX`),
  * placed as {@link flowLabel} does. Always the change's icon, with the gain
- * and its unit, then the gain alone ("+6 dB", "+6"); `mutedText`; or how
+ * and its unit, then the gain alone ("+6 dB", "+6"); `mutedText` (for a
+ * bleep, pass its own text: "Bleeped"); or how
  * many changes a gathered mark stands for. At the least the icon alone;
  * null with no room even for that.
  */
@@ -338,6 +341,6 @@ export function markLabel(
 /** A mark's tooltip and accessible name, as a message key and its values. */
 export function volumeTitle(mark: VolumeMark): { key: MessageKey; params?: Record<string, string | number> } {
   if (!mark.level) return { key: "audio.timeline.changes", params: { count: mark.count } };
-  if (mark.level.muted) return { key: "audio.timeline.muted" };
+  if (mark.level.muted) return { key: mark.level.bleep ? "audio.volume.bleepTitle" : "audio.timeline.muted" };
   return { key: "audio.timeline.volume", params: { db: gainText(mark.level.gainDb) } };
 }
