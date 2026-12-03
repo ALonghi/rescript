@@ -19,6 +19,7 @@ import {
   selectSequence,
   selectTrackClock,
 } from "@/lib/editPlan";
+import { markerEdited } from "@/lib/markers";
 import { markIn, markOut, rangeAt } from "@/lib/rangeSelection";
 import { aroundSpanWindow, aroundWindow, rangeWindow, type PlayWindow } from "@/lib/sequencePlayback";
 import type { EditorState } from "@/lib/store";
@@ -98,21 +99,28 @@ export function editedSpan(s: EditorState, range: TrackRange): { start: number; 
 }
 
 /**
- * What Play Around plays from the keyboard: around the selected range,
- * pause or copy; the selected cut's junction; the pause or copy the playhead
- * is in; else the playhead.
+ * What Play Around plays from the keyboard: around what's selected — the
+ * range, pause or copy; the cut's junction; the marker — else around where
+ * the playhead is: the pause or copy it's in, or its point. (The timeline's
+ * menu shows ⇧/ on the entry that plays the same.)
  */
 export function playAroundWindow(s: EditorState): PlayWindow | null {
   const length = selectSequence(s).length;
-  const inside = s.insertPlayhead ? s.insertions.find((i) => i.id === s.insertPlayhead!.id) : undefined;
-  const selected =
-    s.timeRange ?? (s.selectedInsertionId != null ? actionRange(s) : null) ?? (inside ? insertionRange(inside) : null);
-  if (selected) {
-    const span = editedSpan(s, selected);
+  const around = (range: TrackRange) => {
+    const span = editedSpan(s, range);
     return span ? aroundSpanWindow(span.start, span.end, length) : null;
-  }
+  };
+  const selected = s.timeRange ?? (s.selectedInsertionId != null ? actionRange(s) : null);
+  if (selected) return around(selected);
   const cut = s.selectedCutIndex != null ? selectCuts(s)[s.selectedCutIndex] : undefined;
-  const at = cut ? selectEditClock(s).toEdited(cut.end, "after") : selectPlayheadEdited(s);
+  const marker = s.selectedMarkerId != null ? s.markers.find((m) => m.id === s.selectedMarkerId) : undefined;
+  const inside = s.insertPlayhead ? s.insertions.find((i) => i.id === s.insertPlayhead!.id) : undefined;
+  if (!cut && !marker && inside) return around(insertionRange(inside));
+  const at = cut
+    ? selectEditClock(s).toEdited(cut.end, "after")
+    : marker
+      ? markerEdited(marker, selectPlacedInsertions(s), selectEditClock(s))
+      : selectPlayheadEdited(s);
   return length > 0 ? aroundWindow(at, length) : null;
 }
 

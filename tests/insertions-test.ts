@@ -8,6 +8,7 @@
  */
 import {
   clampPauseDuration,
+  copyInsertion,
   END_OF_TRANSCRIPT,
   formatPauseDuration,
   mapPausesToWords,
@@ -19,6 +20,7 @@ import {
   pausesOutside,
   placeInsertions,
   sameInsertions,
+  withinMedia,
   type PlacedInsertion,
 } from "../lib/insertions";
 import { editClock, trackClock } from "../lib/clocks";
@@ -181,6 +183,25 @@ const word = (id: number, start: number, end: number, deleted = false): Word => 
   eq(normalizeInsertions(undefined), [], "older saves have none");
   assert(sameInsertions(read, normalizeInsertions(read)), "round trip");
   assert(!sameInsertions(read, [read[0]]), "differ");
+}
+
+// --- copies stay inside the media: read back, and as played -----------------------------------
+{
+  const past = copyInsertion(1, 2, { start: 50, end: 70 });
+  const beyond = copyInsertion(2, 2, { start: 5000, end: 6000 });
+  eq(withinMedia(past, 60), copyInsertion(1, 2, { start: 50, end: 60 }), "cut back to the media's end, its length with it");
+  assert(withinMedia(beyond, 60) === null, "wholly past it: none");
+  assert(withinMedia(past, 0) === past, "the media's length not known yet: as it is");
+  const p = pause(3, 80, 1);
+  assert(withinMedia(p, 60) === p, "a pause: as it is (it plays where it's placed)");
+  // A saved project or a bundle can't carry one past the end.
+  const saved = [past, beyond].map((c) => JSON.parse(JSON.stringify(c)) as unknown);
+  eq(normalizeInsertions(saved, 60).map((i) => [i.id, i.duration]), [[1, 10]], "read against the media: cut back, or dropped");
+  eq(normalizeInsertions(saved).length, 2, "without its length: as saved");
+  // As placed (what the preview and both exports play from): never past the end.
+  const placed = placeInsertions([past, beyond, pause(4, 1, 1)], [], 60);
+  eq(placed.map((x) => [x.id, x.duration]), [[4, 1], [1, 10]], "cut back; one wholly past it doesn't play");
+  assert(heldRanges([{ start: 0, end: 60 }], placed).every((r) => r.end <= 60), "the export is never asked for more than there is");
 }
 
 // --- lengths ------------------------------------------------------------------------

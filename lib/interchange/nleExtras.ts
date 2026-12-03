@@ -1,22 +1,31 @@
 /**
  * What @chatoctopus/timeline's FCPXML and FCP7 XML writers don't write —
- * speed and markers — added to their output. The writers are given each
- * clip's timeline length (so every clip and gap lands where it plays); this
- * then retimes the sped-up or slowed-down clips and puts the markers in:
+ * speed, and where a retimed clip plays — added to their output, with the
+ * markers.
  *
- * - FCPXML: a retimed clip has a `<timeMap>` from its own (local) time to
- *   the media's, linear at its rate, and its `start` in local time; markers
- *   are `<chapter-marker>`s inside the clip or gap they fall in, at its local
+ * The writers' model has no speed: a clip's source range is also its length
+ * on the timeline, and they reject one that runs past the media's end. So
+ * they're given each clip's source range in source time (its own length,
+ * which is always inside the media), and this puts every clip and gap on the
+ * frame grid where the edit plays it ({@link frameSpine}), retimes the
+ * sped-up or slowed-down clips and puts the markers in:
+ *
+ * - FCPXML: every spine element's `offset` and `duration` on the grid; a
+ *   retimed clip has a `<timeMap>` from its own (local) time to the media's,
+ *   linear at its rate, and its `start` in local time; markers are
+ *   `<chapter-marker>`s inside the clip or gap they fall in, at its local
  *   time there.
- * - FCP7 XML (Premiere, Resolve): a retimed clipitem plays its source frames
- *   `in`–`out` over its timeline span, with Premiere's Time Remap effect
- *   (`timeremap`) at its speed in percent; markers are sequence `<marker>`s.
+ * - FCP7 XML (Premiere, Resolve): every clipitem's `start`–`end` on the grid
+ *   and its source frames `in`–`out`; a retimed one has Premiere's Time Remap
+ *   effect (`timeremap`) at its speed in percent; markers are sequence
+ *   `<marker>`s.
  *
  * Both writers render each element as a self-closing tag until it has
  * children, with attribute values escaped, so the elements are found by
  * plain matching (and the tests pin the shapes this relies on).
  */
 import type { HeldRange } from "../exportArgs";
+import { gridLengths } from "./recordGrid";
 
 /** A marker on the edited timeline. */
 export interface NleMarker {
@@ -28,7 +37,7 @@ export interface NleMarker {
 /** One spine element as the writers emit them: a clip, or a gap (a pause). */
 export type SpineItem = { kind: "clip"; range: HeldRange; offset: number; length: number } | { kind: "gap"; offset: number; length: number };
 
-/** The ranges as the writers lay them out: gaps for holds, clips at their timeline length. */
+/** The ranges where the edit plays them, in seconds: gaps for holds, clips at their timeline length. */
 export function spineOf(ranges: readonly HeldRange[]): SpineItem[] {
   const out: SpineItem[] = [];
   let offset = 0;
@@ -46,6 +55,63 @@ export function spineOf(ranges: readonly HeldRange[]): SpineItem[] {
   return out;
 }
 
+/** A spine element on the frame grid: the frame it starts on and how many it plays. */
+export type FrameItem =
+  | (Extract<SpineItem, { kind: "gap" }> & { at: number; frames: number })
+  | (Extract<SpineItem, { kind: "clip" }> & {
+      at: number;
+      frames: number;
+      /** First source frame it plays. */
+      sourceIn: number;
+      /** Source frames it plays: as many as it takes on the timeline at 1×, its own length at another speed. */
+      sourceFrames: number;
+    });
+
+/**
+ * Frames of media `seconds` long: the last one counts, however little of it
+ * there is — beyond a thousandth of a frame, which is a duration's own
+ * rounding (46.866667 s is 1406 frames at 30 fps, not 1407).
+ */
+export function mediaFrames(seconds: number, fps: Fps): number {
+  return Math.max(1, Math.ceil(seconds * (fps.num / fps.den) - 1e-3));
+}
+
+/**
+ * The spine of `ranges` on the frame grid at `fps`: every element starting on
+ * the frame its edited time rounds to (lib/interchange/recordGrid.ts), a clip
+ * at least one frame long; and each clip's source, in source frames, never
+ * past the media's last frame (`mediaSeconds`). The writers are given these
+ * source spans; the extras put each element where `at`/`frames` say.
+ */
+export function frameSpine(ranges: readonly HeldRange[], fps: Fps, mediaSeconds: number): FrameItem[] {
+  const perSecond = fps.num / fps.den;
+  const spine = spineOf(ranges);
+  const lengths = gridLengths(
+    spine.map((item) => ({ seconds: item.length, min: item.kind === "clip" ? 1 : 0 })),
+    perSecond
+  );
+  const media = mediaFrames(mediaSeconds, fps);
+  let at = 0;
+  return spine.map((item, i) => {
+    const placed = { at, frames: lengths[i] };
+    at += lengths[i];
+    if (item.kind === "gap") return { ...item, ...placed };
+    const { start, end, rate = 1 } = item.range;
+    const first = Math.round(start * perSecond);
+    // At 1× the source plays frame for frame; at another speed, its own length (the extras retime it).
+    const wanted = rate === 1 ? placed.frames : Math.max(1, Math.round(end * perSecond) - first);
+    const sourceFrames = Math.min(wanted, media);
+    // A rounded edge can reach a frame past the media's end: start that much earlier.
+    return { ...item, ...placed, sourceIn: Math.max(0, Math.min(first, media - sourceFrames)), sourceFrames };
+  });
+}
+
+/** Frames everything in `spine` plays for. */
+function spineFrames(spine: readonly FrameItem[]): number {
+  const last = spine[spine.length - 1];
+  return last ? last.at + last.frames : 0;
+}
+
 function escapeXml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 }
@@ -58,8 +124,12 @@ export interface Fps {
 
 /** Seconds on the frame grid, as FCPXML writes them ("1001/30000s", "0s"). */
 export function fcpTime(seconds: number, fps: Fps): string {
-  const frames = Math.max(0, Math.round((seconds * fps.num) / fps.den));
-  if (frames === 0) return "0s";
+  return fcpFrames(Math.round((seconds * fps.num) / fps.den), fps);
+}
+
+/** A whole number of frames as an FCPXML time. */
+function fcpFrames(frames: number, fps: Fps): string {
+  if (frames <= 0) return "0s";
   const num = frames * fps.den;
   const den = fps.num;
   const g = gcd(num, den);
@@ -71,12 +141,23 @@ function gcd(a: number, b: number): number {
 }
 
 /**
- * Retime and mark an FCPXML document written from `ranges` (one primary
- * spine of asset-clips and gaps, in the ranges' order). `mediaSeconds` is
+ * `tag` (an element's opening tag) with its `name` attribute set to `value`.
+ * The writers escape every value, so a `"` only ever closes one.
+ */
+function withAttribute(tag: string, name: "offset" | "duration" | "start", value: string): string {
+  const key = ` ${name}="`;
+  const at = tag.indexOf(key);
+  if (at < 0) return tag;
+  const from = at + key.length;
+  return tag.slice(0, from) + value + tag.slice(tag.indexOf('"', from));
+}
+
+/**
+ * Place, retime and mark an FCPXML document written from `spine` (one
+ * primary spine of asset-clips and gaps, in its order). `mediaSeconds` is
  * the asset's length, which a time map covers.
  */
-export function addFcpxmlExtras(xml: string, ranges: readonly HeldRange[], markers: readonly NleMarker[], fps: Fps, mediaSeconds: number): string {
-  const spine = spineOf(ranges);
+export function addFcpxmlExtras(xml: string, spine: readonly FrameItem[], markers: readonly NleMarker[], fps: Fps, mediaSeconds: number): string {
   const tags = [...xml.matchAll(/<(asset-clip|gap)\b[^>]*?\/>/g)];
   if (tags.length !== spine.length) return xml;
   let out = "";
@@ -86,14 +167,14 @@ export function addFcpxmlExtras(xml: string, ranges: readonly HeldRange[], marke
     const tag = m[0];
     const indent = /\n([ \t]*)$/.exec(xml.slice(0, m.index))?.[1] ?? "";
     const children: string[] = [];
-    let open = tag.slice(0, -2);
+    let open = withAttribute(withAttribute(tag.slice(0, -2), "offset", fcpFrames(item.at, fps)), "duration", fcpFrames(item.frames, fps));
     // Where the element's own clock starts: a clip's `start`, a gap's 0.
     let local = 0;
     if (item.kind === "clip") {
       const rate = item.range.rate ?? 1;
-      local = item.range.start / rate;
+      local = item.sourceIn / (fps.num / fps.den) / rate;
+      open = withAttribute(open, "start", fcpTime(local, fps));
       if (rate !== 1) {
-        open = open.replace(/ start="[^"]*"/, ` start="${fcpTime(local, fps)}"`);
         children.push(
           "<timeMap>",
           `  <timept time="0s" value="0s" interp="linear"/>`,
@@ -110,25 +191,35 @@ export function addFcpxmlExtras(xml: string, ranges: readonly HeldRange[], marke
       );
     }
     out += xml.slice(last, m.index);
-    out += children.length === 0 ? tag : `${open}>\n${children.map((c) => `${indent}  ${c}`).join("\n")}\n${indent}</${m[1]}>`;
+    out += children.length === 0 ? `${open}/>` : `${open}>\n${children.map((c) => `${indent}  ${c}`).join("\n")}\n${indent}</${m[1]}>`;
     last = (m.index ?? 0) + tag.length;
   });
-  return out + xml.slice(last);
+  out += xml.slice(last);
+  // The sequence is as long as everything on it.
+  return out.replace(/<sequence\b[^>]*>/, (open) => withAttribute(open, "duration", fcpFrames(spineFrames(spine), fps)));
 }
 
 /**
- * Retime and mark an FCP7 XML (xmeml) document written from `ranges`: each
- * track's clipitems are the ranges' clips in order.
+ * Place, retime and mark an FCP7 XML (xmeml) document written from `spine`:
+ * each track's clipitems are its clips in order.
  */
-export function addXmemlExtras(xml: string, ranges: readonly HeldRange[], markers: readonly NleMarker[], fps: Fps): string {
+export function addXmemlExtras(xml: string, spine: readonly FrameItem[], markers: readonly NleMarker[], fps: Fps): string {
   const frames = (seconds: number) => Math.round((seconds * fps.num) / fps.den);
+  const clips = spine.filter((item) => item.kind === "clip");
   let out = xml.replace(/<track>[\s\S]*?<\/track>/g, (track) => {
     let k = 0;
-    return track.replace(/<clipitem id="[^"]*">[\s\S]*?<\/clipitem>/g, (item) => {
-      const range = ranges[k++];
-      const rate = range?.rate ?? 1;
-      if (!range || rate === 1) return item;
-      const inFrame = Number(/<in>(\d+)<\/in>/.exec(item)?.[1] ?? 0);
+    return track.replace(/<clipitem id="[^"]*">[\s\S]*?<\/clipitem>/g, (whole) => {
+      const clip = clips[k++];
+      if (!clip) return whole;
+      // Each first one in the clipitem is its own (its <file> follows them).
+      const item = whole
+        .replace(/<duration>\d+<\/duration>/, `<duration>${clip.frames}</duration>`)
+        .replace(/<start>\d+<\/start>/, `<start>${clip.at}</start>`)
+        .replace(/<end>\d+<\/end>/, `<end>${clip.at + clip.frames}</end>`)
+        .replace(/<in>\d+<\/in>/, `<in>${clip.sourceIn}</in>`)
+        .replace(/<out>\d+<\/out>/, `<out>${clip.sourceIn + clip.sourceFrames}</out>`);
+      const rate = clip.range.rate ?? 1;
+      if (rate === 1) return item;
       const indent = /\n([ \t]*)<\/clipitem>$/.exec(item)?.[1] ?? "";
       const pad = `${indent}  `;
       const effect = [
@@ -146,11 +237,19 @@ export function addXmemlExtras(xml: string, ranges: readonly HeldRange[], marker
         "  </effect>",
         "</filter>",
       ];
-      return item
-        .replace(/<out>\d+<\/out>/, `<out>${inFrame + frames(range.end - range.start)}</out>`)
-        .replace(/\n([ \t]*)<\/clipitem>$/, `\n${effect.map((l) => pad + l).join("\n")}\n$1</clipitem>`);
+      return item.replace(/\n([ \t]*)<\/clipitem>$/, `\n${effect.map((l) => pad + l).join("\n")}\n$1</clipitem>`);
     });
   });
+  // The sequence is as long as everything on it: its own <duration> and <out>, ahead of its media.
+  const media = out.indexOf("<media>");
+  if (media >= 0) {
+    const total = spineFrames(spine);
+    const head = out
+      .slice(0, media)
+      .replace(/<duration>\d+<\/duration>/, `<duration>${total}</duration>`)
+      .replace(/<out>\d+<\/out>/, `<out>${total}</out>`);
+    out = head + out.slice(media);
+  }
   if (markers.length > 0) {
     const block = markers
       .map((m) => `    <marker>\n      <comment/>\n      <name>${escapeXml(m.name)}</name>\n      <in>${frames(m.start)}</in>\n      <out>-1</out>\n    </marker>`)

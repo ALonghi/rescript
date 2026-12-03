@@ -13,11 +13,13 @@ import {
   audioInputArgs,
   audioMasterChain,
   audioSegmentParts,
+  readerToneHolds,
   UNPROCESSED_AUDIO,
   type AudioGraph,
   type ReaderAudio,
 } from "./audio/exportGraph";
 import { MEASURE_INSTANCE, trialInstance } from "./audio/loudness";
+import { captionLayers } from "./captionReaders";
 import { assignReaders, readerInputArgs, seekArgs, type ReaderPlan } from "./exportReaders";
 import { isNormalRate } from "./speed";
 
@@ -335,9 +337,10 @@ export interface CaptionFiles {
   /** The ASS script (`buildCaptionAss`), on the first reader's clock (source time). */
   assPath: string;
   /**
-   * The scripts of the other readers, in order, each on its own reader's
-   * clock (lib/captionReaders.ts): an edit that plays the source out of order
-   * reads it more than once (lib/exportReaders.ts).
+   * The other scripts, in order (`captionScripts`, lib/captionReaders.ts),
+   * each on its reader's clock: an edit that plays the source out of order
+   * reads it more than once (lib/exportReaders.ts), and a reader given ranges
+   * that overlap in the source burns a script for each layer of them.
    */
   readerAssPaths?: readonly string[];
   /** Directory holding the caption font files. */
@@ -401,9 +404,10 @@ interface InputLayout {
  * Lay out every reader's inputs: reader 0 is the source as input 0, with the
  * audio graph's envelopes and clean-up inputs after it; each other reader is
  * the source opened again at its seek, then its own copies of those inputs,
- * the time-aligned ones seeked to match.
+ * the time-aligned ones seeked to match. A reader reads the noise sample for
+ * room tone only when it plays a pause over some (`readerToneHolds`).
  */
-function inputLayout(plan: ReaderPlan, audio: AudioGraph | null, sourcePath: string | undefined): InputLayout {
+function inputLayout(ranges: readonly HeldRange[], plan: ReaderPlan, audio: AudioGraph | null, sourcePath: string | undefined): InputLayout {
   const args: string[] = [];
   const readers: ReaderAudio[] = [];
   let next = 1;
@@ -419,7 +423,7 @@ function inputLayout(plan: ReaderPlan, audio: AudioGraph | null, sourcePath: str
       add(readerInputArgs(reader, sourcePath));
     }
     const extras = next;
-    if (audio) add(audioInputArgs(audio, r > 0 ? seekArgs(reader) : []));
+    if (audio) add(audioInputArgs(audio, r > 0 ? seekArgs(reader) : [], readerToneHolds(ranges, audio, plan.of, r)));
     readers.push({ source, extras, seek: reader.seek, tag: r === 0 ? "" : `r${r}_` });
   });
   return { args, readers, next };
@@ -438,9 +442,11 @@ function chapterArgs(layout: InputLayout, chaptersPath: string | null | undefine
 }
 
 /**
- * Each range's video input label: its reader's frames, through that
- * reader's caption script when there are captions (split when it feeds more
- * than one trim). Pushes the caption filters onto `parts`.
+ * Each range's video input label: its reader's frames, through the caption
+ * script of its layer (lib/captionReaders.ts `captionLayers`) when there are
+ * captions — split when that feeds more than one trim. A reader's frames go
+ * to each of its layers, so a stretch of the source two of its ranges play
+ * carries each one's captions only. Pushes the caption filters onto `parts`.
  */
 function videoInputs(
   ranges: readonly HeldRange[],
@@ -452,15 +458,16 @@ function videoInputs(
   const raw = (i: number) => `[${layout.readers[plan.of[i]].source}:v]`;
   if (!captions) return raw;
   const labels: string[] = ranges.map((_, i) => raw(i));
-  plan.readers.forEach((_, r) => {
-    const mine = ranges.map((_, i) => i).filter((i) => plan.of[i] === r);
-    const assPath = r === 0 ? captions.assPath : captions.readerAssPaths?.[r - 1];
-    if (mine.length === 0 || !assPath) return;
-    // One reader, one range: the label it has always had.
-    const outs = plan.readers.length === 1 && mine.length === 1 ? ["[cap]"] : mine.map((i) => `[cap${i}]`);
+  const scripts = [captions.assPath, ...(captions.readerAssPaths ?? [])];
+  const layers = captionLayers(ranges, plan);
+  layers.forEach(({ reader, ranges: mine }, k) => {
+    const assPath = scripts[k];
+    if (!assPath) return;
+    // One script, one range: the label it has always had.
+    const outs = layers.length === 1 && mine.length === 1 ? ["[cap]"] : mine.map((i) => `[cap${i}]`);
     const filter = captionFilter({ ...captions, assPath });
-    parts.push(`[${layout.readers[r].source}:v]${filter}${mine.length === 1 ? "" : `,split=${mine.length}`}${outs.join("")}`);
-    mine.forEach((i, k) => (labels[i] = outs[k]));
+    parts.push(`[${layout.readers[reader].source}:v]${filter}${mine.length === 1 ? "" : `,split=${mine.length}`}${outs.join("")}`);
+    mine.forEach((i, j) => (labels[i] = outs[j]));
   });
   return (i) => labels[i];
 }
@@ -496,7 +503,7 @@ export function buildVideoExport(
 ): ExportPlan {
   const scale = scaleFilter(resolution);
   const plan = assignReaders(keepRanges);
-  const layout = inputLayout(plan, withAudio ? audio : null, sources.sourcePath);
+  const layout = inputLayout(keepRanges, plan, withAudio ? audio : null, sources.sourcePath);
   const parts: string[] = [];
   const labels: string[] = [];
   const videoIn = videoInputs(keepRanges, plan, layout, captions, parts);
@@ -584,7 +591,7 @@ export function buildAudioExport(
   sources: ExportSources = {}
 ): ExportPlan {
   const plan = assignReaders(keepRanges);
-  const layout = inputLayout(plan, audio, sources.sourcePath);
+  const layout = inputLayout(keepRanges, plan, audio, sources.sourcePath);
   const filter = audioOnlyGraph(keepRanges, audio, "[outa]", plan, layout);
 
   const codecArgs =
@@ -624,7 +631,7 @@ export function buildLoudnessMeasure(
 ): ExportPlan {
   const unscaled: AudioGraph = { ...audio, gainDb: 0, limit: false };
   const plan = assignReaders(keepRanges);
-  const layout = inputLayout(plan, unscaled, sources.sourcePath);
+  const layout = inputLayout(keepRanges, plan, unscaled, sources.sourcePath);
   // framelog=verbose keeps the per-frame lines out of the log at the default level.
   const head = audioOnlyGraph(keepRanges, unscaled, "[cat]", plan, layout);
   if (trialGainsDb.length === 0) {

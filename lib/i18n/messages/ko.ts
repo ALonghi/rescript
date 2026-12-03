@@ -331,6 +331,8 @@ export const ko: Record<MessageKey, string> = {
     "Blender 동영상 편집 프로젝트 (.blend, Blender 5.2 이상) — 원본 미디어와 같은 폴더에 저장하세요.",
   "export.aafOverCap":
     "이 편집에는 클립이 {count}개입니다. AAF는 최대 {max}개까지 지원합니다. Resolve, Premiere, Final Cut, Reaper 또는 Samplitude EDL을 사용하세요.",
+  "export.aafOverPauses":
+    "이 편집에는 쉼이 {count}곳에 있습니다. AAF는 최대 {max}곳까지 지원합니다. Resolve, Premiere, Final Cut, Reaper 또는 Samplitude EDL을 사용하세요.",
   "export.preparing": "준비 중…",
   "import.reading": "자막 읽는 중…",
   "import.importing": "가져오는 중…",

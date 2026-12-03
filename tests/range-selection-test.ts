@@ -7,7 +7,8 @@
  * store (components/timeline/clipActions.ts).
  * Run: bun tests/range-selection-test.ts
  */
-import { editorKeyAction, type KeyPress } from "../components/editorKeys";
+import { editorKeyAction, repeatsWhenHeld, type KeyPress } from "../components/editorKeys";
+import { retakeKeyAction } from "../components/retakes/reviewModel";
 import { runTimelineCommand, type TimelineActions } from "../components/timeline/timelineCommands";
 import { rangeRate, timelineMenu, type MenuEntry, type MenuState } from "../components/timeline/timelineMenu";
 import { editClock, trackClock } from "../lib/clocks";
@@ -103,7 +104,7 @@ const span = (r: TrackRange | null) => (r ? rangeTrack(clock, r) : null);
 // --- the keyboard's map ------------------------------------------------------------------------------
 {
   const press = (key: string, more: Partial<KeyPress> = {}): KeyPress => ({ key, code: more.code ?? "", shiftKey: false, metaKey: false, ctrlKey: false, altKey: false, ...more });
-  const place = { inPopup: false, ownSpace: false, onControl: false };
+  const place = { inPopup: false, ownSpace: false, onControl: false, review: false };
   const action = (p: KeyPress, at = place) => {
     const a = editorKeyAction(p, at);
     return a?.kind === "clip" ? a.action : a?.kind ?? null;
@@ -121,6 +122,38 @@ const span = (r: TrackRange | null) => (r ? rangeTrack(clock, r) : null);
   eq(action(press(">"), { ...place, inPopup: true }), "rate", "but its transport keys");
   eq([action(press("z", { metaKey: true })), action(press("z", { ctrlKey: true, shiftKey: true }))], ["undo", "redo"], "undo, redo");
   eq(action(press("d", { metaKey: true })), null, "⌘D is the browser's");
+
+  // The retake review open: D and P are its, from anywhere (focus on the timeline, the transcript).
+  const reviewing = { ...place, review: true };
+  const review = (p: KeyPress) => retakeKeyAction(p, { target: "other", hasSelection: false, popupOpen: false });
+  eq([review(press("d")), review(press("p")), review(press("P", { shiftKey: true }))], ["skip", "play-original", "play-result"], "the review's D, P, ⇧P");
+  eq([action(press("d"), reviewing), action(press("p"), reviewing), action(press("P", { shiftKey: true }), reviewing)], [null, null, null], "the editor leaves them to it");
+  eq(
+    ["s", "i", "x", "m", "/"].map((k) => action(press(k), reviewing)),
+    ["split", "mark-in", "select-clip", "add-marker", "play-range"],
+    "its other keys stay the editor's"
+  );
+  eq([action(press(" ", { code: "Space" }), reviewing), action(press("z", { metaKey: true }), reviewing)], ["play", "undo"], "Space, ⌘Z");
+  eq([action(press("M", { shiftKey: true }), reviewing), action(press("D", { shiftKey: true }), reviewing)], ["mute", "duplicate"], "⇧M; ⇧D isn't the review's");
+  // ⌫, Esc and Return act on a selection first (the editor's handler only takes them when there's one), then reach the review.
+  eq([action(press("Backspace"), reviewing), action(press("Escape"), reviewing), action(press("Enter"), reviewing)], ["delete", "clear-selection", "rename-marker"], "selection first");
+  // No key both take whatever is selected: the editor yields every other one the review answers to.
+  for (const p of ["a", "d", "j", "k", "p", "P", "ArrowLeft", "ArrowRight"].map((k) => press(k, { shiftKey: k === "P" }))) {
+    const ownsIt = retakeKeyAction(p, { target: "other", hasSelection: true, popupOpen: true }) !== null;
+    assert(!ownsIt || action(p, reviewing) === null, `${p.key}: the review's alone`);
+  }
+
+  // Held down, a key does its thing once; only the speed steps and undo repeat.
+  const held = (p: KeyPress) => action({ ...p, repeat: true });
+  eq(
+    [held(press("d")), held(press("M", { shiftKey: true })), held(press("p")), held(press("Backspace")), held(press(" ", { code: "Space" })), held(press("/"))],
+    ["held", "held", "held", "held", "held", "held"],
+    "no stacked copies, no mute toggling on every repeat"
+  );
+  eq([held(press(">")), held(press("<")), held(press("z", { metaKey: true })), held(press("z", { metaKey: true, shiftKey: true }))], ["rate", "rate", "undo", "redo"], "nudges and undo repeat");
+  eq(held(press("j")), null, "not the editor's: not taken");
+  assert(repeatsWhenHeld({ kind: "rate", direction: 1 }) && !repeatsWhenHeld({ kind: "clip", action: "duplicate" }), "repeatsWhenHeld");
+  eq(action({ ...press("d"), repeat: true }, reviewing), null, "the review's keys, held: the review's (it doesn't repeat them either)");
   console.log("keys: ok");
 }
 
@@ -163,8 +196,16 @@ const ids = (entries: MenuEntry[]) => entries.map((e) => (e.kind === "separator"
   const copyMenu = timelineMenu({ ...base, target: { kind: "copy", id: 2, offset: 0.5 } });
   eq(ids(copyMenu).slice(0, 2), ["play-range", "play-around"], "a copy plays as a range");
   assert(!ids(copyMenu).includes("restore"), "nothing cut in a copy");
-  // A marker.
-  eq(ids(timelineMenu({ ...base, target: { kind: "marker", id: 7 } })), ["rename-marker", "play-around", "|", "delete-marker"], "a marker");
+  // A marker: selected as its menu opens, so Return names it, ⇧/ plays around it, ⌫ deletes it.
+  const markerMenu = timelineMenu({ ...base, target: { kind: "marker", id: 7 } });
+  eq(ids(markerMenu), ["rename-marker", "play-around", "|", "delete-marker"], "a marker");
+  eq(markerMenu.map((e) => (e.kind === "item" ? e.shortcut : "|")), ["↵", "⇧/", "|", "⌫"], "its keys");
+  // A range's marker goes at its start (media 3 here): M only when the playhead is there.
+  const markerKey = (playhead: number) => {
+    const entry = timelineMenu({ ...base, playhead, range, target: { kind: "range" } }).find((e) => e.kind === "item" && e.id === "add-marker");
+    return entry?.kind === "item" ? (entry.shortcut ?? "") : null;
+  };
+  eq([markerKey(1.5), markerKey(3)], ["", "M"], "M at the range's start");
   eq(timelineMenu({ ...base, target: { kind: "marker", id: 99 } }), [], "a marker that's gone");
   eq(timelineMenu({ ...base, target: { kind: "range" } }), [], "no range selected");
   // Mixed speed reads as none.
@@ -250,7 +291,77 @@ async function throughTheStore() {
   console.log("store: ok");
 }
 
+// --- a word clicked on the timeline; the playhead at a pause's point --------------------------------------------
+async function wordsAndThePlayhead() {
+  const { useEditorStore } = await import("../lib/store");
+  const { actionRange, deleteSelection, playAroundWindow, runClipAction } = await import("../components/timeline/clipActions");
+  const { selectTarget } = await import("../components/timeline/useTimelinePointer");
+  const { spanX, trackScale } = await import("../components/timeline/geometry");
+  const { selectEditClock, selectPlacedInsertions, selectPlayheadEdited, selectPlayheadTrack, selectSequence, selectTrackClock } =
+    await import("../lib/editPlan");
+  const { markerEdited, markerTrack } = await import("../lib/markers");
+  const { locate, spotEdited } = await import("../lib/sequencePlayback");
+  const s = () => useEditorStore.getState();
+  s().setWords(words.map((w) => ({ ...w, deleted: false })));
+
+  // A chip clicked selects the word as the transcript does: its range, on its own, so the keys act on it.
+  s().setSelectedClipIndex(0);
+  selectTarget({ kind: "word", wordId: 3, time: 2.6 });
+  eq([s().selectedClipIndex, s().selectedWordIds], [null, [3]], "the word, and no clip");
+  eq(actionRange(s()), baseRange({ start: 2.6, end: 3.4 }, true), "what D, ⇧M and / act on: the word");
+  assert(runClipAction("duplicate", s()), "D");
+  const dup = s().insertions.find((i) => i.fill.kind === "range");
+  assert(dup?.fill.kind === "range" && dup.fill.start === 2.6 && dup.fill.end === 3.4, "D copied the word, not its clip");
+  // Each kind of selection lets go of the others: no clip left behind words, no words behind a clip or a cut.
+  s().setSelectedWords([3]);
+  s().setSelectedClipIndex(0);
+  eq([s().selectedWordIds, s().timeRange], [[], null], "a clip after words: the words go");
+  s().setSelectedWords([3]);
+  s().setSelectedCutIndex(0);
+  eq([s().selectedWordIds, s().timeRange], [[], null], "a cut after words: likewise");
+  console.log("word click: ok");
+
+  // A 1 s pause at word 3's start, the playhead put at that start (a chip pressed there): it's after the pause, for
+  // all of them: where the timeline draws it (the chip's left), where Play starts, where I marks and M adds, the readout.
+  s().setWords(words.map((w) => ({ ...w, deleted: false })));
+  const pauseId = s().addPause(2.6, 1)!;
+  s().seekTo(2.6);
+  const clock = selectTrackClock(s());
+  near(selectPlayheadTrack(s()), spanX(trackScale(clock, 100), 2.6, 3.4).left / 100, "drawn where word 3's chip starts");
+  near(selectPlayheadTrack(s()), 3.6, "after the pause");
+  const seq = selectSequence(s());
+  const spot = locate(seq, s(), selectEditClock(s()));
+  near(spot ? spotEdited(seq, spot) : undefined, selectPlayheadEdited(s()), "Play starts where it's drawn");
+  near(selectPlayheadEdited(s()), 3.6, "the readout: after the pause");
+  assert(spot && seq.pieces[spot.index].kind === "media", "Play plays the word, not the pause");
+  assert(runClipAction("mark-in", s()), "I");
+  near(rangeTrack(clock, s().timeRange!)?.start, 3.6, "I marks in after the pause");
+  eq(actionRange(s()) === s().timeRange, true, "the range I made is what the keys act on");
+  s().setTimeRange(null);
+  assert(runClipAction("select-clip", s()), "X");
+  eq(s().timeRange?.from.kind, "base", "X takes the clip, not the pause behind the playhead");
+  s().setTimeRange(null);
+  assert(runClipAction("add-marker", s()), "M");
+  const marker = s().markers[0];
+  near(markerTrack(marker, selectPlacedInsertions(s()), clock, selectEditClock(s())), 3.6, "M marks where the playhead shows");
+  // Before the pause is inside it, at its start: drawn there, and Play plays the pause.
+  s().seekToInsertion(pauseId, 0);
+  near(selectPlayheadTrack(s()), 2.6, "in the pause: at its start");
+  const inPause = locate(seq, s(), selectEditClock(s()));
+  assert(inPause && seq.pieces[inPause.index].kind === "hold", "Play plays the pause");
+
+  // ⇧/ plays around the selected marker (the marker's menu shows ⇧/), wherever the playhead is.
+  s().seekTo(8);
+  s().selectMarker(marker.id);
+  const around = playAroundWindow(s());
+  near(around?.back, markerEdited(marker, selectPlacedInsertions(s()), selectEditClock(s())), "around the marker");
+  // The header's Delete is ⌫: the selected marker goes.
+  assert(deleteSelection(s()) && s().markers.length === 0, "Delete: the marker");
+  console.log("playhead side: ok");
+}
+
 void throughTheStore()
+  .then(wordsAndThePlayhead)
   .then(() => console.log("ALL RANGE SELECTION TESTS PASSED"))
   .catch((err) => {
     console.error(err);

@@ -331,6 +331,8 @@ export const ja: Record<MessageKey, string> = {
     "Blender の動画編集プロジェクト（.blend、Blender 5.2 以降）— 元のメディアと同じフォルダーに保存してください。",
   "export.aafOverCap":
     "この編集には {count} クリップあります。AAF は最大 {max} までです。Resolve、Premiere、Final Cut、Reaper、または Samplitude EDL を使ってください。",
+  "export.aafOverPauses":
+    "この編集には {count} か所に間があります。AAF は最大 {max} か所までです。Resolve、Premiere、Final Cut、Reaper、または Samplitude EDL を使ってください。",
   "export.preparing": "準備中…",
   "import.reading": "文字起こしを読み込み中…",
   "import.importing": "インポート中…",

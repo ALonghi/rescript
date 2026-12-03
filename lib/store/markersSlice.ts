@@ -6,8 +6,9 @@
 import type { StateCreator } from "zustand";
 import type { EditorState } from "@/lib/store";
 import { selectEditClock, selectPlacedInsertions, selectTrackClock } from "../editPlan";
-import { cleanMarkerName, markerTrack, normalizeMarkers, sameMarkers } from "../markers";
-import type { Marker } from "../types";
+import { normalizeInsertions } from "../insertions";
+import { anchoredMarkers, cleanMarkerName, markerOrder, markerTrack, normalizeMarkers } from "../markers";
+import type { Insertion, Marker } from "../types";
 import { commitEdit, type EditLabel } from "./history";
 
 /** Two markers closer than this (track seconds) are at the same place: adding there selects the one there. */
@@ -46,24 +47,33 @@ export const MARKERS_INITIAL: Pick<MarkersSlice, "markers" | "nextMarkerId" | "s
   editingMarkerId: null,
 };
 
-/** The slice's state for a project opened from the library (older saves have none). */
-export function markersStateFromProject(record: { markers?: unknown }): typeof MARKERS_INITIAL {
-  const markers = normalizeMarkers(record.markers);
+/**
+ * The slice's state for a project opened from the library (older saves have
+ * none). One inside a pause or a copy the project no longer has is back on the
+ * recording at its own time (saves from before edits did that left it there):
+ * ids start again from the highest one left, so a new pause could otherwise
+ * be given that one's id and take the marker in. The insertions are read as
+ * the insertions slice reads them (`insertionsStateFromProject`).
+ */
+export function markersStateFromProject(record: {
+  markers?: unknown;
+  insertions?: unknown;
+  duration?: number;
+}): typeof MARKERS_INITIAL {
+  const markers = anchoredMarkers(normalizeMarkers(record.markers), normalizeInsertions(record.insertions, record.duration));
   return { markers, nextMarkerId: markers.reduce((m, x) => Math.max(m, x.id), 0) + 1, selectedMarkerId: null, editingMarkerId: null };
 }
 
 /** `onChange` runs after every edit (the store passes its autosave scheduler). */
 export function createMarkersSlice(onChange: () => void): StateCreator<EditorState, [], [], MarkersSlice> {
   return (set, get) => {
+    // A drag back to where it started is dropped as a no-op by the history,
+    // which gives it back the array it started from.
     const commit = (markers: Marker[], label: EditLabel, extra: Partial<EditorState> = {}) => {
-      const s = get();
-      // A drag back to where it started ends on the array it started from: no undo step.
-      const start = s.gestureActive ? s.past[s.past.length - 1]?.markers : undefined;
-      const next = start && sameMarkers(start, markers) ? start : markers;
-      set(commitEdit(s, { markers: next, ...extra }, label));
+      set(commitEdit(get(), { markers, ...extra }, label));
       onChange();
     };
-    const sorted = (list: Marker[]) => [...list].sort((a, b) => a.at - b.at || a.id - b.id);
+    const sorted = (list: Marker[]) => [...list].sort(markerOrder);
     return {
       ...MARKERS_INITIAL,
       addMarker: (anchor, name = "") => {
@@ -89,7 +99,7 @@ export function createMarkersSlice(onChange: () => void): StateCreator<EditorSta
           return there.id;
         }
         const id = s.nextMarkerId;
-        const marker: Marker = { id, name: cleanMarkerName(name), ...cleanAnchor(where) };
+        const marker: Marker = { id, name: cleanMarkerName(name), ...cleanAnchor(where, s.insertions) };
         commit(sorted([...s.markers, marker]), "history.addMarker", { nextMarkerId: id + 1 });
         get().selectMarker(id);
         return id;
@@ -105,7 +115,7 @@ export function createMarkersSlice(onChange: () => void): StateCreator<EditorSta
         const s = get();
         const target = s.markers.find((m) => m.id === id);
         if (!target || !Number.isFinite(anchor.at) || anchor.at < 0) return;
-        const next = { id, name: target.name, ...cleanAnchor(anchor) };
+        const next = { id, name: target.name, ...cleanAnchor(anchor, s.insertions) };
         if (next.at === target.at && next.insertion === target.insertion && next.offset === target.offset) return;
         commit(sorted(s.markers.map((m) => (m.id === id ? next : m))), "history.moveMarker");
       },
@@ -148,7 +158,11 @@ export function createMarkersSlice(onChange: () => void): StateCreator<EditorSta
   };
 }
 
-/** Only the fields an anchor has (an insertion anchor carries its offset). */
-function cleanAnchor(a: MarkerAnchor): MarkerAnchor {
-  return a.insertion !== undefined ? { at: a.at, insertion: a.insertion, offset: Math.max(0, a.offset ?? 0) } : { at: a.at };
+/**
+ * Only the fields an anchor has (an insertion anchor carries its offset). One
+ * inside an insertion the edit doesn't have is at its time on the recording.
+ */
+function cleanAnchor(a: MarkerAnchor, insertions: readonly Insertion[]): MarkerAnchor {
+  const inside = a.insertion !== undefined && insertions.some((i) => i.id === a.insertion);
+  return inside ? { at: a.at, insertion: a.insertion, offset: Math.max(0, a.offset ?? 0) } : { at: a.at };
 }

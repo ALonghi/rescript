@@ -10,7 +10,8 @@
  *   uses (driven as lib/ffmpeg.ts drives it) and the native binary through
  *   the desktop's own electron/audioJob.ts — each as long as the kept media
  *   plus the pauses, audio and video alike, with the frame held and room
- *   tone (or silence) under it.
+ *   tone (or silence) under it; with noise reduction and a copy read by a
+ *   reader of its own; and room tone alone leaving a plain cut's peaks be.
  * The render part skips when native ffmpeg hasn't been fetched
  * (`bun run fetch:ffmpeg --host`), which also builds the source.
  * Run: bun tests/pause-export-test.ts
@@ -19,17 +20,19 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AudioGraph, AudioRequest } from "../lib/audio/exportGraph";
-import { audioSegmentParts, UNPROCESSED_AUDIO } from "../lib/audio/exportGraph";
+import { audioSegmentParts, MIN_HOLD_S, UNPROCESSED_AUDIO } from "../lib/audio/exportGraph";
+import { prepareAudioGraph } from "../lib/audio/exportJob";
 import { planBlendStrips } from "../lib/blend/writeBlend";
 import {
   buildAudioExport,
   buildVideoExport,
   MAX_HOLD_S,
+  type ExportPlan,
   type HeldRange,
 } from "../lib/exportArgs";
 import { parseExportRequest } from "../lib/exportRequest";
 import { WASM_ENCODER_TUNING } from "../lib/ffmpeg";
-import { MAX_INSERTIONS, MAX_PAUSE_S, placeInsertions } from "../lib/insertions";
+import { MAX_INSERTIONS, MAX_PAUSE_S, MIN_PAUSE_S, placeInsertions } from "../lib/insertions";
 import { editSequence, exportRanges } from "../lib/sequence";
 import { NORMAL_SPEED } from "../lib/speed";
 import {
@@ -50,11 +53,48 @@ import {
   nativeRender,
   rmsDb,
   run,
+  samples,
   SPEECH_FIXTURE as FIXTURE,
   wasmRender,
   type PlanFor,
 } from "./renderHarness";
 const pause = (id: number, at: number, duration: number): Insertion => ({ id, at, duration, fill: { kind: "pause" } });
+
+/**
+ * What ffmpeg would reject or waste in a filtergraph: a label made but read
+ * other than once (an unconnected output), one read but never made, and an
+ * input nothing reads.
+ */
+function graphProblems(plan: ExportPlan): string[] {
+  const made: string[] = [];
+  const read: string[] = [];
+  for (const chain of plan.filter.split(";")) {
+    let rest = chain;
+    for (let m = /\[([\w:]+)\]$/.exec(rest); m; m = /\[([\w:]+)\]$/.exec(rest)) {
+      made.push(m[1]);
+      rest = rest.slice(0, m.index);
+    }
+    for (let m = /^\[([\w:]+)\]/.exec(rest); m; m = /^\[([\w:]+)\]/.exec(rest)) {
+      read.push(m[1]);
+      rest = rest.slice(m[0].length);
+    }
+  }
+  const mapped = plan.streamArgs.filter((a) => /^\[\w+\]$/.test(a)).map((a) => a.slice(1, -1));
+  const times = (list: string[], label: string) => list.filter((l) => l === label).length;
+  const inputs = 1 + plan.inputArgs.filter((a) => a === "-i").length;
+  return [
+    ...made.filter((l) => times(read, l) + times(mapped, l) !== 1).map((l) => `[${l}] read ${times(read, l)} times`),
+    ...read.filter((l) => !/^\d+:[av]$/.test(l) && !made.includes(l)).map((l) => `[${l}] never made`),
+    ...Array.from({ length: inputs }, (_, i) => i).filter((i) => !read.some((l) => l.startsWith(`${i}:`))).map((i) => `input ${i} never read`),
+  ];
+}
+
+/** Sample peak, dBFS, of `file` (mono 48 kHz, as decoded for the tests). */
+function peakDb(bin: string, file: string): number {
+  let peak = 0;
+  for (const v of samples(bin, file)) peak = Math.max(peak, Math.abs(v));
+  return 20 * Math.log10(peak + 1e-12);
+}
 
 /** 8 s source, two kept ranges, a 1.5 s pause inside the first and a 1 s one after it. */
 const KEEPS = [
@@ -110,6 +150,26 @@ const HOLD = { start: 1.5, end: 3 };
   const noTone = audioSegmentParts(RANGES, UNPROCESSED_AUDIO).join(";");
   assert(!noTone.includes("rtcycle") && noTone.includes("apad=pad_dur=1.500"), "no clean-up stage: silence");
 
+  // A copy is read by a reader of its own. Each reader reads the noise sample for room tone,
+  // splits it from the denoiser's copy and loops it only for the pauses it plays itself: one
+  // with none leaves no output of a split unread, and opens no input it doesn't read.
+  const denoised: AudioGraph = { ...graph, cleanup: { ...stage, request: { ...stage.request, denoise: { reductionDb: 12, floorDb: -50 } } } };
+  const held: Array<[string, HeldRange[]]> = [
+    ["the pause on the first reader", [{ start: 4, end: 6, holdAfter: { seconds: 1, tone: TONE } }, { start: 1, end: 2 }, { start: 6, end: 8 }]],
+    ["the pause on the copy's reader", [{ start: 4, end: 6 }, { start: 1, end: 2, holdAfter: { seconds: 1, tone: TONE } }, { start: 6, end: 8 }]],
+  ];
+  for (const [where, ranges] of held) {
+    for (const [what, g] of [["noise reduction", denoised], ["room tone alone", graph]] as const) {
+      const plan = buildAudioExport(ranges, { format: "wav" }, g, { sourcePath: "/src" });
+      const problems = graphProblems(plan);
+      assert(problems.length === 0, `${what}, ${where}: ${problems.join(", ")}\n${plan.filter}`);
+      const video = buildVideoExport(ranges, { withAudio: true }, {}, null, g, { sourcePath: "/src" });
+      assert(graphProblems(video).length === 0, `${what}, ${where}, video: ${graphProblems(video).join(", ")}`);
+    }
+  }
+  const sampleReads = (g: AudioGraph) => buildAudioExport(held[0][1], { format: "wav" }, g, { sourcePath: "/src" }).inputArgs.filter((a) => a === stage.request.sample.start.toFixed(3)).length;
+  assert(sampleReads(graph) === 1 && sampleReads(denoised) === 2, "the sample read for room tone where it plays, for the denoiser by every reader");
+
   // The desktop's request check.
   const request = (keepRanges: unknown) =>
     parseExportRequest({ kind: "audio", keepRanges, editedDuration: 8, options: { format: "wav" } });
@@ -131,6 +191,38 @@ const HOLD = { start: 1.5, end: 3 };
   assert(request([{ start: 0, end: 1, holdAfter: { seconds: 1, tone: 99 } }]) === null, "tone within gain limits");
   assert(request([{ start: 0, end: 1, holdAfter: "1" }]) === null, "a malformed hold");
   assert(request([{ start: 0, end: 1 }, { start: 1, end: 2 }]) !== null, "ranges a pause split touch");
+  // Every hold is at least a pause at its shortest. A shorter one only a forged request carries:
+  // its room tone, cut from an endless loop by a length rounding to nothing, would never end.
+  assert(MIN_HOLD_S === MIN_PAUSE_S, "the export's shortest hold is the editor's shortest pause");
+  assert(request([{ start: 0, end: 1, holdAfter: { seconds: 0.0004, tone: 1 } }]) === null, "a hold too short to render");
+  assert(request([{ start: 0, end: 1, holdBefore: { seconds: MIN_PAUSE_S / 2 } }]) === null, "shorter than any pause");
+  assert(request([{ start: 0, end: 1, holdAfter: { seconds: MIN_PAUSE_S, tone: 1 } }]) !== null, "a pause at its shortest");
+  // The graph, given one anyway: silence, never a room-tone loop it can't stop.
+  const forged = audioSegmentParts([{ start: 0, end: 1, holdAfter: { seconds: 0.0004, tone: 1 } }], graph).join(";");
+  assert(!forged.includes("aloop") && !forged.includes("atrim=duration=0.000") && forged.includes("apad=pad_dur=0.000"), `a forged hold is silence:\n${forged}`);
+}
+
+// --- room tone in the pauses, and nothing else ------------------------------------------------
+{
+  // No gain anywhere: nothing to measure, nothing to limit — a plain cut's peaks, room tone in its pauses.
+  const calls: string[] = [];
+  const ports = {
+    sourcePath: "/src",
+    probeSource: async () => (calls.push("probe"), "  Stream #0:0: Audio: pcm_s16le, 48000 Hz, stereo, s16, 1536 kb/s"),
+    writeEnvelope: async () => (calls.push("write"), "/envelope.wav"),
+    measure: async () => (calls.push("measure"), ""),
+  };
+  const opts = { measureShare: 0.2, onProgress: () => {} };
+  const toneOnly: AudioRequest = { duration: 8, cleanup: { sample: { start: 0.05, end: 0.45 } } };
+  const paused = await prepareAudioGraph(toneOnly, RANGES, ports, opts);
+  assert(calls.join() === "probe", `room tone alone: probed, never measured (${calls})`);
+  assert(!paused.graph.limit && paused.graph.gainDb === 0 && paused.graph.cleanup?.holdTone, "no limiter, the room tone on");
+  assert(paused.progressStart === 0, "the render has the whole progress bar");
+  calls.length = 0;
+  const noPause = await prepareAudioGraph(toneOnly, [{ start: 0, end: 3 }, { start: 1, end: 2 }], ports, opts);
+  assert(noPause.graph === UNPROCESSED_AUDIO && calls.length === 0, "no pause to fill (a copy is no pause): a plain cut");
+  const gained = await prepareAudioGraph({ ...toneOnly, curve: { times: [0, 8], gains: [1, 2] } }, RANGES, ports, opts);
+  assert(gained.graph.limit && calls.includes("measure"), "with gain, measured and limited as ever");
 }
 
 // --- interchange ----------------------------------------------------------------------
@@ -197,6 +289,14 @@ async function renders() {
       "-t", "8", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2", src,
     ]);
     assert(made.status === 0, made.stderr);
+    // Loud speech, its peaks over the limiter's ceiling, on the same noise floor (PCM: peaks kept exactly).
+    const hot = join(dir, "hot.wav");
+    const madeHot = run(bin, [
+      "-v", "error", "-y", "-i", FIXTURE, "-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.004:duration=8:seed=7",
+      "-filter_complex", "[0:a]volume=4.5dB[s];[s][1:a]amix=inputs=2:duration=shortest:normalize=0[a]", "-map", "[a]",
+      "-t", "8", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", hot,
+    ]);
+    assert(madeHot.status === 0, madeHot.stderr);
     // Room tone needs a noise sample to loop: the clean-up request carries it.
     const withTone: AudioRequest = { duration: 8, cleanup: { sample: { start: 0.05, end: 0.45 } } };
     // Lossless video, so held frames compare equal after decoding.
@@ -236,6 +336,28 @@ async function renders() {
       const lv = frames(bin, leadVideo);
       assert(Math.abs(lv.count - 2.5 * 25) <= 2, label(`leading hold: ${lv.count} frames, expected ${2.5 * 25}`));
       assert(lv.longestHold >= 0.5 * 25 - 2, label("the first frame held"));
+
+      // Noise reduction, a pause over room tone, and a copy read by a reader of its own that has no pause.
+      const copied: HeldRange[] = [{ start: 4, end: 6, holdAfter: { seconds: 1, tone: TONE } }, { start: 1, end: 2 }, { start: 6, end: 8 }];
+      const denoise: AudioRequest = { ...withTone, cleanup: { ...withTone.cleanup, denoise: { reductionDb: 12, floorDb: -50 } } };
+      const cleaned = await render(denoise, lossless(copied), copied, 6);
+      const ca = audioSeconds(bin, cleaned);
+      assert(Math.abs(ca - 6) < 0.05, label(`noise reduction, a pause and a copy: ${ca.toFixed(3)} s of audio, expected 6`));
+      assert(Math.abs(frames(bin, cleaned).count - 6 * 25) <= 2, label(`noise reduction, a pause and a copy: ${frames(bin, cleaned).count} frames`));
+      const denoisedTone = rmsDb(bin, cleaned, 2.1, 2.9);
+      assert(denoisedTone > -90 && denoisedTone < -10, label(`room tone in the pause, denoised (${denoisedTone.toFixed(1)} dBFS)`));
+
+      // Room tone in a pause, and a copy, nothing else on: no gain, so no limiter — the peaks a plain cut has.
+      const peaked: HeldRange[] = [{ start: 0.5, end: 4, holdAfter: { seconds: 1, tone: 1 } }, { start: 2, end: 3 }, { start: 4, end: 8 }];
+      const asWav: PlanFor = (g, sources) => buildAudioExport(peaked, { format: "wav" }, g, sources);
+      const fromHot = async (request: AudioRequest | undefined) => (await renderer(hot, job(request, asWav, peaked, 9.5))).file;
+      const plainPeak = peakDb(bin, await fromHot(undefined));
+      const hotToned = await fromHot(withTone);
+      const tonedPeak = peakDb(bin, hotToned);
+      assert(plainPeak > -1.5, `the source's peaks reach over the limiter's ceiling (${plainPeak.toFixed(2)} dBFS)`);
+      assert(Math.abs(tonedPeak - plainPeak) < 0.05, label(`room tone alone leaves the peaks be: ${tonedPeak.toFixed(2)} vs ${plainPeak.toFixed(2)} dBFS`));
+      const roomTone = rmsDb(bin, hotToned, 3.6, 4.4);
+      assert(roomTone > -75 && roomTone < -10, label(`and fills the pause (${roomTone.toFixed(1)} dBFS)`));
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

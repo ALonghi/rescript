@@ -22,7 +22,7 @@ import {
 } from "../lib/rangeOps";
 import { copyInsertion } from "../lib/insertions";
 import { baseRange, insertionRange, rangeScene, type TrackRange } from "../lib/trackRange";
-import type { Insertion, Word } from "../lib/types";
+import type { Insertion, Marker, Word } from "../lib/types";
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(msg);
@@ -44,6 +44,7 @@ const STATE: RangeEditState = {
   insertions: [],
   speedRegions: [],
   volumeRegions: [],
+  markers: [],
   duration: 10,
   nextManualCutId: 1,
   nextInsertionId: 1,
@@ -154,6 +155,74 @@ const cuts = (s: RangeEditState) => getCutRanges(s.words, s.duration, s.manualCu
   eq(brief(apply(withCopy, split).insertions), ["copy@5[1-2]x1", "copy@5[2-3]x2"], "the copy split where the range starts, its second half at 2×");
   assert(split?.select && split.select.from.kind === "insert", "the re-timed piece selected");
   console.log("speed: ok");
+}
+
+// --- markers inside a copy go with the second of the recording they mark ------------------------
+{
+  // A minute of media; copy 7 plays [20, 30] at 5. Marker 1 is 8 s into it: it marks second 28.
+  const copy = copyInsertion(7, 5, { start: 20, end: 30 });
+  const marker: Marker = { id: 1, name: "M", at: 5, insertion: 7, offset: 8 };
+  const s: RangeEditState = { ...STATE, duration: 60, insertions: [copy], nextInsertionId: 8, markers: [marker] };
+  const inCopy = (from: number, to: number): TrackRange => ({ from: { kind: "insert", id: 7, offset: from }, to: { kind: "insert", id: 7, offset: to } });
+  /** Each marker as the copy it's in and the second it marks, or its time on the recording. */
+  const marks = (st: RangeEditState) =>
+    st.markers.map((m) => {
+      const i = st.insertions.find((x) => x.id === m.insertion);
+      return i?.fill.kind === "range" ? `${i.id}:${round(i.fill.start + (m.offset ?? 0) * i.fill.rate)}` : `rec@${round(m.at)}`;
+    });
+
+  // Seconds 2–5 of it deleted: two pieces, and the marker on the one playing 28 (not clamped into the first).
+  const split = apply(s, deleteRange(s, inCopy(2, 5)));
+  eq(brief(split.insertions), ["copy@5[20-22]x1", "copy@5[25-30]x1"], "split around what went");
+  eq(marks(split), ["8:28"], "the marker on the piece that plays its second");
+  // Its head deleted: what's left keeps the id, and the marker is read against what that plays.
+  const headless = apply(s, deleteRange(s, inCopy(0, 5)));
+  eq([brief(headless.insertions), marks(headless)], [["copy@5[25-30]x1"], ["7:28"]], "the id on the tail, the marker on its second");
+  // In what went: at the junction it leaves.
+  const inGap: RangeEditState = { ...s, markers: [{ ...marker, offset: 3 }] };
+  eq(marks(apply(inGap, deleteRange(inGap, inCopy(2, 5)))), ["8:25"], "taken out from under it: at the junction");
+  // All of it: back on the recording, at its time.
+  const gone = apply(s, deleteRange(s, insertionRange(copy)));
+  eq([gone.insertions.length, gone.markers], [0, [{ id: 1, name: "M", at: 5 }]], "the copy gone: on the recording");
+
+  // Part of it at another speed: on the piece playing its second.
+  const sped = apply(s, rangeSpeed(s, inCopy(2, 5), 2));
+  eq(brief(sped.insertions), ["copy@5[20-22]x1", "copy@5[22-25]x2", "copy@5[25-30]x1"], "three pieces");
+  eq(marks(sped), ["9:28"], "the marker on the last one");
+  eq(marks(apply(inGap, rangeSpeed(inGap, inCopy(2, 5), 2))), ["8:23"], "one in the re-timed piece, at its speed");
+  const whole = apply(s, rangeSpeed(s, insertionRange(copy), 2));
+  eq([whole.markers[0].insertion, whole.markers[0].offset], [7, 4], "all of it at 2×: 4 s in is still 28");
+
+  // Moved: the marker goes along, its time where the copy is now (track 40 is second 30).
+  const moved = apply(s, moveRange(s, insertionRange(copy), 40));
+  eq([brief(moved.insertions), marks(moved), moved.markers[0].at], [["copy@30[20-30]x1"], ["8:28"], 30], "moved, the marker with it");
+  // Part of it moved: what's in that part goes, the rest stays with what's left.
+  const two: RangeEditState = { ...s, markers: [{ ...marker, offset: 3 }, { ...marker, id: 2, offset: 8 }] };
+  const part = apply(two, moveRange(two, inCopy(2, 5), 40));
+  eq(brief(part.insertions), ["copy@5[20-22]x1", "copy@5[25-30]x1", "copy@30[22-25]x1"], "the part moved");
+  eq(marks(part), ["9:28", "8:23"], "each marker with its second");
+  console.log("markers in copies: ok");
+}
+
+// --- markers inside a pause, and edits that change nothing ------------------------------------------
+{
+  // A 2 s pause at 3, a marker 1.5 s into it.
+  const s: RangeEditState = { ...STATE, insertions: [pause(3, 3, 2)], nextInsertionId: 4, markers: [{ id: 1, name: "", at: 3, insertion: 3, offset: 1.5 }] };
+  const inPause = (from: number, to: number): TrackRange => ({ from: { kind: "insert", id: 3, offset: from }, to: { kind: "insert", id: 3, offset: to } });
+  const shorter = apply(s, deleteRange(s, inPause(0.5, 1)));
+  eq([brief(shorter.insertions), shorter.markers[0].offset], [["pause@3:1.5"], 1], "half a second before it gone: it moves up");
+  eq(apply(s, deleteRange(s, inPause(1, 2))).markers[0].offset, 1, "in what went: at the junction");
+  // Track 8 is second 6, between words.
+  const moved = apply(s, moveRange(s, insertionRange(s.insertions[0]), 8));
+  eq([brief(moved.insertions), moved.markers], [["pause@6:2"], [{ id: 1, name: "", at: 6, insertion: 4, offset: 1.5 }]], "the pause moved, the marker in it");
+
+  // Muting what's muted, deleting what's cut: nothing to undo, so no edit.
+  const muted = apply(STATE, rangeVolume(STATE, baseRange({ start: 1, end: 2 }), { gainDb: 0, muted: true }));
+  eq(rangeVolume(muted, baseRange({ start: 1, end: 2 }), { gainDb: 0, muted: true }), null, "muting a muted range");
+  const cut: RangeEditState = { ...STATE, manualCuts: [{ id: 1, start: 2, end: 6 }], nextManualCutId: 2 };
+  eq(deleteRange(cut, baseRange({ start: 3, end: 4 })), null, "deleting inside a cut");
+  eq(cuts(apply(cut, deleteRange(cut, baseRange({ start: 5, end: 7 })))), [[2, 7]], "one reaching past it still cuts");
+  console.log("markers in pauses, no-op edits: ok");
 }
 
 console.log("ALL RANGE OPS TESTS PASSED");

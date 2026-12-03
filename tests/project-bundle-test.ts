@@ -303,6 +303,35 @@ async function manifestTests() {
     const none = parseManifest(JSON.stringify(buildManifest(source(), { includeMedia: false, sampleHash: null, appVersion: "9.9.9" })));
     assert(!("audio" in none.project) && !("volumeRegions" in none.project), "no audio in, none out");
   }
+  // Pauses, copies and markers: copies kept inside the media (12.5 s here),
+  // markers only inside the pauses and copies the project has. On the way in
+  // and on the way out.
+  {
+    const insertions = [
+      { id: 1, at: 2, duration: 1, fill: { kind: "pause" } },
+      { id: 2, at: 3, duration: 1000, fill: { kind: "range", start: 5000, end: 6000, rate: 1 } },
+      { id: 3, at: 4, duration: 5, fill: { kind: "range", start: 10, end: 15, rate: 1 } },
+    ];
+    const markers = [
+      { id: 1, name: "In the pause", at: 2, insertion: 1, offset: 0.5 },
+      { id: 2, name: "In the copy past the end", at: 3, insertion: 2, offset: 1 },
+      { id: 3, name: "In one since deleted", at: 5, insertion: 9, offset: 1 },
+    ];
+    const m = validManifest();
+    m.project.insertions = insertions;
+    m.project.markers = markers;
+    const built = buildManifest({ ...source(), insertions, markers } as ManifestSource, {
+      includeMedia: false,
+      sampleHash: null,
+      appVersion: "9.9.9",
+    });
+    for (const [project, label] of [[parseManifest(JSON.stringify(m)).project, "read"], [built.project, "written"]] as const) {
+      const kept = (project.insertions ?? []).map((i) => (i.fill.kind === "range" ? [i.id, i.fill.start, i.fill.end] : [i.id]));
+      assert(JSON.stringify(kept) === JSON.stringify([[1], [3, 10, 12.5]]), `${label}: copies inside the media (${JSON.stringify(kept)})`);
+      const anchors = (project.markers ?? []).map((x) => [x.id, x.insertion ?? null]);
+      assert(JSON.stringify(anchors) === JSON.stringify([[1, 1], [2, null], [3, null]]), `${label}: markers only in what's there (${JSON.stringify(anchors)})`);
+    }
+  }
 }
 
 function identityTests() {

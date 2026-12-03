@@ -76,8 +76,24 @@ export function withRange(i: Insertion, range: TimeRange, rate?: number): Insert
   return copyInsertion(i.id, i.at, range, rate ?? i.fill.rate);
 }
 
-/** Saved insertions read leniently: anything malformed or of an unknown kind is dropped. */
-export function normalizeInsertions(raw: unknown): Insertion[] {
+/**
+ * `i` as the media can play it: a copy cut back to the media's end, null when
+ * too little of it is left; a pause as it is. While the media's length isn't
+ * known (0), as it is.
+ */
+export function withinMedia(i: Insertion, duration: number): Insertion | null {
+  if (!isCopy(i) || !(duration > 0) || i.fill.end <= duration + EPS) return i;
+  if (duration - i.fill.start < MIN_COPY_S) return null;
+  return copyInsertion(i.id, i.at, { start: i.fill.start, end: duration }, i.fill.rate);
+}
+
+/**
+ * Saved insertions read leniently: anything malformed or of an unknown kind is
+ * dropped. Given the media's length, copies are kept inside it
+ * ({@link withinMedia}): a saved project or a bundle can't make the preview or
+ * the export play past the end of the media.
+ */
+export function normalizeInsertions(raw: unknown, mediaDuration = 0): Insertion[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<number>();
   const out: Insertion[] = [];
@@ -97,8 +113,10 @@ export function normalizeInsertions(raw: unknown): Insertion[] {
       if (typeof start !== "number" || typeof end !== "number" || !Number.isFinite(start) || !Number.isFinite(end)) continue;
       if (start < 0 || end > MAX_TIME_S || end - start < MIN_COPY_S) continue;
       const r = typeof rate === "number" && rate >= MIN_RATE / 2 ? rate : 1;
+      const copy = withinMedia(copyInsertion(id, at, { start, end }, r), mediaDuration);
+      if (!copy) continue;
       seen.add(id);
-      out.push(copyInsertion(id, at, { start, end }, r));
+      out.push(copy);
     }
   }
   // Stable: several at one point keep the order they play in.
@@ -162,7 +180,9 @@ export function placePoint(at: number, cuts: readonly TimeRange[], duration: num
 
 /**
  * Where each insertion plays, given the cuts (sorted, merged: `getCutRanges`),
- * in the order they play: by point, then by anchor, then as listed.
+ * in the order they play: by point, then by anchor, then as listed. A copy
+ * plays only what the media has ({@link withinMedia}: one saved against a
+ * longer file, the media relinked shorter); one wholly past its end doesn't.
  */
 export function placeInsertions(
   insertions: readonly Insertion[],
@@ -170,8 +190,12 @@ export function placeInsertions(
   duration: number
 ): PlacedInsertion[] {
   if (insertions.length === 0) return [];
-  return insertions
-    .map((ins, index) => ({ placed: { ...ins, point: placePoint(ins.at, cuts, duration) }, index }))
+  const placed: Array<{ placed: PlacedInsertion; index: number }> = [];
+  insertions.forEach((ins, index) => {
+    const playable = withinMedia(ins, duration);
+    if (playable) placed.push({ placed: { ...playable, point: placePoint(ins.at, cuts, duration) }, index });
+  });
+  return placed
     .sort((a, b) => a.placed.point - b.placed.point || a.placed.at - b.placed.at || a.index - b.index)
     .map((x) => x.placed);
 }

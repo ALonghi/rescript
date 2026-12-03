@@ -3,8 +3,10 @@
  * (hooks/useSequencePlayer.ts) acts on: where the playhead is in the edit's
  * sequence (lib/sequence.ts), what happens when the piece playing ends, which
  * frame a second media element should be waiting on so a jump plays without
- * a stall, and when the player next has something to do (a hidden tab has no
- * animation frames to poll with).
+ * a stall, when the player next has something to do (a hidden tab has no
+ * animation frames to poll with), how far into a pause its clock has got,
+ * when a played stretch (Play Around, Play Range) is over, and which pause's
+ * room tone the preview's audio plays (hooks/usePreviewAudio.ts).
  *
  * The store's playhead is a time of the recording (`currentTime`, what the
  * media element shows) and, inside a pause or a copy, which one and how far
@@ -193,6 +195,47 @@ export function pauseOf(placed: readonly PlacedInsertion[], id: number): PlacedI
   return p && p.fill.kind === "pause" ? p : null;
 }
 
+/**
+ * The pause whose room tone media element `el` plays now, if any: the one
+ * the playhead is in while playing, and only for the element showing the
+ * edit (the standby waits silent, or both would play it, louder than the
+ * export). A copy is an insertion too, but it plays the recording: no room
+ * tone there.
+ */
+export function heldPause<E>(
+  placed: readonly PlacedInsertion[],
+  s: { playing: boolean; insertPlayhead: Playhead["insertPlayhead"]; videoEl: E | null },
+  el: E
+): PlacedInsertion | null {
+  if (!s.playing || !s.insertPlayhead || s.videoEl !== el) return null;
+  return pauseOf(placed, s.insertPlayhead.id);
+}
+
+/**
+ * A pause being held: `from` edited seconds into it at `startedAt`
+ * (milliseconds, performance.now()), running at preview speed `rate` since.
+ */
+export interface HoldClock {
+  from: number;
+  startedAt: number;
+  rate: number;
+}
+
+/** Edited seconds into the pause at `now`. */
+export function holdOffset(clock: HoldClock, now: number): number {
+  return clock.from + (Math.max(0, now - clock.startedAt) / 1000) * clock.rate;
+}
+
+/**
+ * The clock once the preview's speed is `rate` at `now`: what's held so far
+ * stays held at the speed it ran at, so a change of speed mid-pause doesn't
+ * move the playhead. The same clock when the speed hasn't changed.
+ */
+export function holdAtRate(clock: HoldClock, now: number, rate: number): HoldClock {
+  if (rate === clock.rate) return clock;
+  return { from: holdOffset(clock, now), startedAt: now, rate };
+}
+
 /** A stretch of the edit to play, then stop or go round again (Play Around, Play Range). */
 export interface PlayWindow {
   /** Edited seconds. */
@@ -219,4 +262,32 @@ export function aroundSpanWindow(start: number, end: number, length: number, rea
 /** Play Range: edited [start, end] round and round, back to its start when stopped. */
 export function rangeWindow(start: number, end: number): PlayWindow {
   return { from: start, to: end, loop: true, back: start };
+}
+
+/** How close (edited seconds) playback has to get to a stretch's end to have played it. */
+const WINDOW_EPS = 1e-3;
+
+/** What a played stretch does once it's played out. */
+export type WindowEnd =
+  /** Round again, from its start. */
+  | { kind: "loop"; from: SequenceSpot }
+  /** Stop, with the playhead back where it goes (null: nowhere to go). */
+  | { kind: "stop"; back: SequenceSpot | null };
+
+/**
+ * Whether playback that has got to edited second `at` (a piece's end, once
+ * it's played to it) has played `win` out, and what follows. A stretch that
+ * reaches the edit's end (Play Around near it, a range up to it) ends there:
+ * playback gets no further. One the edit no longer has room to loop (an edit
+ * took its start away) stops. The player asks before it moves on past a
+ * piece's end, so a stretch ending where a jump starts never hands playback
+ * to the other element only to undo it.
+ */
+export function windowEnd(seq: EditSequence, win: PlayWindow | null, at: number): WindowEnd | null {
+  if (!win) return null;
+  const to = Math.min(win.to, seq.length);
+  if (at < to - WINDOW_EPS) return null;
+  const from = win.loop && win.from < to - WINDOW_EPS ? spotAtEdited(seq, win.from) : null;
+  if (from) return { kind: "loop", from };
+  return { kind: "stop", back: spotAtEdited(seq, win.back ?? win.from) };
 }

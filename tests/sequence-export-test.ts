@@ -12,9 +12,10 @@
  * - real renders through ffmpeg.wasm and native ffmpeg: lengths, the copy's
  *   frames and audio identical to its source's (bit for bit from PCM; from
  *   AAC, without a click where the copy starts), a mute on the source heard
- *   in its copy too, speed keeping the pitch, chapters in MP4, WebM and M4A —
- *   and memory: a section moved to the start of a long 720p recording takes
- *   no more than playing it in order does.
+ *   in its copy too, speed keeping the pitch, chapters in MP4, WebM and M4A,
+ *   a section slowed late in the source placed in the NLE files and Blender
+ *   where the render plays it — and memory: a section moved to the start of
+ *   a long 720p recording takes no more than playing it in order does.
  * The render part skips when native ffmpeg hasn't been fetched.
  * Run: bun tests/sequence-export-test.ts
  */
@@ -22,6 +23,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AudioRequest } from "../lib/audio/exportGraph";
+import { planBlendStrips } from "../lib/blend/writeBlend";
 import { ffmetadata, tidyChapters, webvttChapters, youtubeChapters, youtubeChaptersValid } from "../lib/chapters";
 import { getKeepRanges } from "../lib/edits";
 import { buildAudioExport, buildVideoExport, type HeldRange } from "../lib/exportArgs";
@@ -30,6 +32,7 @@ import { parseExportRequest } from "../lib/exportRequest";
 import { WASM_ENCODER_TUNING } from "../lib/ffmpeg";
 import { copyInsertion, placeInsertions } from "../lib/insertions";
 import { editSequence, exportRanges } from "../lib/sequence";
+import { serializeTimelineXml } from "../lib/serializeTimeline";
 import { atempoChain, NORMAL_SPEED, rateMap } from "../lib/speed";
 import type { Insertion, TimeRange } from "../lib/types";
 import {
@@ -229,6 +232,72 @@ function aligned(a: Float32Array, b: Float32Array, lead: number): { shift: numbe
   return best;
 }
 
+/** Seconds of an FCPXML time ("38/25s", "3s", "0s"). */
+function fcpSeconds(time: string): number {
+  const [num, den = "1"] = time.replace(/s$/, "").split("/");
+  return Number(num) / Number(den);
+}
+
+/**
+ * A section slowed late in the source (at 1× its place would run past the
+ * media's end) and a slowed copy of the source's end opening the edit,
+ * rendered: the Premiere / Resolve and Final Cut files and the Blender plan
+ * put every clip where the render plays it — the rendered frame there is the
+ * clip's first source frame — with sound and without. `audioSlack`: frames
+ * the render may run late after a retimed segment when it has sound.
+ */
+async function slowedLate(bin: string, render: Render, src: string, source: string[], label: (what: string) => string, audioSlack: number) {
+  const edits: Array<[string, HeldRange[]]> = [
+    ["slowed late", [{ start: 0, end: 5 }, { start: 5, end: 7, rate: 0.5 }, { start: 7, end: 8 }]],
+    ["slowed copy of the end", [{ start: 6, end: 8, rate: 0.5 }, { start: 0, end: 6 }]],
+  ];
+  for (const [name, keeps] of edits) {
+    for (const withAudio of [false, true]) {
+      const what = (s: string) => label(`${name}, ${withAudio ? "with" : "without"} audio: ${s}`);
+      const edited = keeps.reduce((sum, r) => sum + (r.end - r.start) / (r.rate ?? 1), 0);
+      const out = await render(src, {
+        request: undefined,
+        plan: (g, sources) => ({
+          ...buildVideoExport(keeps, { withAudio, format: "mp4", frameRate: { num: FPS, den: 1 } }, WASM_ENCODER_TUNING, null, g, sources),
+          codecArgs: ["-r", String(FPS), "-c:v", "ffv1", ...(withAudio ? ["-c:a", "pcm_s16le"] : [])],
+          ext: "mkv",
+        }),
+        ranges: keeps,
+        editedDuration: edited,
+      });
+      const rendered = frameHashes(bin, out.file);
+      const slack = withAudio ? audioSlack : 0;
+      assert(Math.abs(rendered.length - edited * FPS) <= slack, what(`${rendered.length} frames, expected ${edited * FPS}`));
+      /** Whether the render plays source frame `from` at frame `at` (or up to `slack` frames later). */
+      const plays = (at: number, from: number) => rendered.slice(at, at + slack + 1).includes(source[from]);
+      const options = { keepRanges: keeps, duration: 8, mediaFileName: "talk.mkv", frameRate: "25" as const, withVideo: true, withAudio };
+      const xml = serializeTimelineXml(options, "premiere");
+      const items = [...xml.matchAll(/<clipitem id="clipitem-video-\d+">([\s\S]*?)<\/clipitem>/g)];
+      eq(items.length, keeps.length, what("a clipitem per range"));
+      for (const [, body] of items) {
+        const at = Number(/<start>(\d+)<\/start>/.exec(body)![1]);
+        const from = Number(/<in>(\d+)<\/in>/.exec(body)![1]);
+        assert(plays(at, from), what(`XML: frame ${at} is source frame ${from}`));
+      }
+      // Final Cut: a clip's start is on its own clock, its speed times slower than the media's.
+      const clips = [...serializeTimelineXml(options, "fcpx").matchAll(/<asset-clip [^>]*offset="([^"]+)"[^>]*start="([^"]+)"/g)];
+      eq(clips.length, keeps.length, what("an asset-clip per range"));
+      clips.forEach((m, i) => {
+        const at = Math.round(fcpSeconds(m[1]) * FPS);
+        const from = Math.round(fcpSeconds(m[2]) * (keeps[i].rate ?? 1) * FPS);
+        assert(plays(at, from), what(`FCPXML: frame ${at} is source frame ${from}`));
+      });
+      // Blender (no speed: the source at 1× from each clip's cut).
+      const blend = planBlendStrips(keeps, { num: FPS, den: 1 }, 8 * FPS, withAudio);
+      for (const clip of blend.clips) {
+        const at = clip.timelineStart - 1;
+        assert(plays(at, clip.sourceIn), what(`Blender: frame ${at} is source frame ${clip.sourceIn}`));
+      }
+      assert(Math.abs(blend.frames - rendered.length) <= slack, what(`Blender's timeline ${blend.frames} frames, the render ${rendered.length}`));
+    }
+  }
+}
+
 /** The dominant frequency of a tone, from its zero crossings. */
 function pitch(s: Float32Array): number {
   let crossings = 0;
@@ -338,6 +407,9 @@ async function renders() {
       near(audioSeconds(bin, pitched.file), 1.5, label("a 3 s tone at 2×: 1.5 s"), 0.03);
       const hz = pitch(samples(bin, pitched.file, 0.2, 1.3));
       assert(Math.abs(hz - 440) < 10, label(`pitch kept at 2× (${hz.toFixed(1)} Hz)`));
+      // ffmpeg 5.1 (the wasm core) runs a retimed segment's video a frame or two past its length when
+      // the export has sound, and the rest of the render with it; native is frame-exact.
+      await slowedLate(bin, render, src, source, label, name === "wasm" ? 2 : 0);
 
       // Chapters, in MP4, WebM and M4A.
       const chapters = ffmetadata([{ start: 0, title: "Teaser" }, { start: 1, title: "Intro" }, { start: 6, title: "Ending" }], MOVE.length);
@@ -362,7 +434,7 @@ async function renders() {
       });
       const m4aMeta = run(bin, ["-v", "error", "-i", m4a.file, "-f", "ffmetadata", "-"]).stdout;
       assert(m4aMeta.includes("title=Intro") && m4aMeta.includes("START=1000"), label(`m4a chapters:\n${m4aMeta}`));
-      console.log(`${name}: duplicate, move, mute in the copy, speed and chapters rendered`);
+      console.log(`${name}: duplicate, move, mute in the copy, speed, slowed late (placed as rendered) and chapters rendered`);
     }
 
     await memory(bin, dir);

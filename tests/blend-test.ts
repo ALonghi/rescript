@@ -206,6 +206,28 @@ async function main() {
       "the first frame held for the 15 frames ahead of the clip"
     );
     eq(planBlendStrips(base.keepRanges, base.frameRate, 1406, true).clips[0].leadFrames, 0, "no lead without one");
+    // Speed: Blender has none. A range at half speed late in a 60 s source keeps
+    // its 20 s place in the render, its source at 1× from the cut: 15 s of it
+    // before the media ends, the last frame held for the rest. The clip after
+    // it starts where the render starts it, with sound or without.
+    const late = [{ start: 0, end: 45 }, { start: 45, end: 55, rate: 0.5 }, { start: 55, end: 60 }];
+    for (const withAudio of [false, true]) {
+      const plan = planBlendStrips(late, { num: 30, den: 1 }, 1800, withAudio);
+      eq(
+        plan.clips.map((c) => [c.sourceIn, c.sourceOut, c.timelineStart, c.holdFrames]),
+        [
+          [0, 1350, 1, 0],
+          [1350, 1800, 1351, 150],
+          [1650, 1800, 1951, 0],
+        ],
+        `slowed late, ${withAudio ? "with" : "without"} audio: its place kept, the clip after it where the render has it`
+      );
+      eq(plan.frames, 2100, "the timeline: 45 + 20 + 5 s");
+      if (withAudio) eq(plan.clips[1].soundFrames, 450, "its sound stops at the media's end");
+    }
+    // Sped up: half the place, the source at 1× for it.
+    const fast = planBlendStrips([{ start: 0, end: 10, rate: 2 }, { start: 10, end: 12 }], { num: 30, den: 1 }, 600, false);
+    eq(fast.clips.map((c) => [c.sourceIn, c.sourceOut, c.timelineStart]), [[0, 150, 1], [300, 360, 151]], "2×: 5 s of place, 5 s of source");
     eq(blenderFps({ num: 30000, den: 1001 }), { fps: 30, base: 1.001 }, "NTSC fps");
     eq(blenderFps({ num: 25, den: 1 }), { fps: 25, base: 1 }, "integer fps");
     console.log("frame plan: ok");
@@ -313,6 +335,17 @@ async function main() {
     const silent = await parse(await writeBlendProject({ ...base, withAudio: false }));
     eq(strips(silent).length, 4, "one movie strip per keep");
     eq(silent.blocks.filter((b) => b.code === "SO").length, 0, "no sound datablock");
+    // Silent, a range slowed late in the source: its last frame held to the next clip, which lands where the render plays it.
+    const slowed = await parse(
+      await writeBlendProject({
+        ...base,
+        withAudio: false,
+        duration: 60,
+        keepRanges: [{ start: 0, end: 45 }, { start: 45, end: 55, rate: 0.5 }, { start: 55, end: 60 }],
+      })
+    );
+    const shown = (s: StructView) => [s.getFloat("start") + s.getFloat("startofs"), s.getFloat("start") + s.getInt("len") - s.getFloat("endofs")];
+    eq(strips(slowed).map(shown), [[1, 1351], [1351, 1801], [1801, 1951], [1951, 2101]], "the slowed clip, its held frame, the clip after it");
     console.log("audio-only / silent video: ok");
   }
 

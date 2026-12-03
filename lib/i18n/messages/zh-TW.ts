@@ -330,6 +330,8 @@ export const zhTW: Record<MessageKey, string> = {
     "Blender 影片剪輯專案（.blend，Blender 5.2 以上）— 請儲存在與原始媒體相同的資料夾中。",
   "export.aafOverCap":
     "此編輯有 {count} 個片段；AAF 最多支援 {max} 個。請改用 Resolve、Premiere、Final Cut、Reaper 或 Samplitude EDL。",
+  "export.aafOverPauses":
+    "此編輯在 {count} 處有停頓；AAF 最多支援 {max} 處。請改用 Resolve、Premiere、Final Cut、Reaper 或 Samplitude EDL。",
   "export.preparing": "正在準備…",
   "import.reading": "正在讀取逐字稿…",
   "import.importing": "正在匯入…",

@@ -27,7 +27,11 @@ const GRIP_MIN_GAP_PX = 12;
 const TAP_GAP_PX = 16;
 /** A press that moves less than this (px) is a click. */
 const CLICK_SLOP_PX = 3;
-/** Holding a touch this long (ms) without moving opens the context menu. */
+/**
+ * Holding a touch this long (ms) without moving opens the context menu.
+ * Until it moves past the slop (px), the touch is only a press: no drag
+ * starts, so the menu never opens over one half done.
+ */
 const LONG_PRESS_MS = 480;
 const LONG_PRESS_SLOP_PX = 8;
 /** A range's end dragged within this many px of a word's or a pause's edge snaps to it. */
@@ -100,7 +104,6 @@ export function selectTarget(target: TimelineTarget): void {
     }
     case "cut":
       store.setSelectedCutIndex(target.index);
-      store.setSelectedWords([]);
       return;
     case "word":
       store.setSelectedWords([target.wordId]);
@@ -141,8 +144,9 @@ function selectedSpan(scale: TrackScale, clips: readonly ClipSegment[]) {
 
 /**
  * The timeline's pointer handling: hover, and the drags a press starts.
- * - The ruler scrubs. A touch held still anywhere opens the context menu
- *   (`onLongPress`).
+ * - The ruler scrubs. A touch held still on the ruler, the track, a word, a
+ *   marker or a pause opens the context menu (`onLongPress`): iOS has no
+ *   `contextmenu` for touch.
  * - On the word lane and the track, a click seeks and selects what's under
  *   the pointer; a drag selects a range (on the word lane, whole words) with
  *   the playhead following; a drag that starts on the selection moves it
@@ -151,8 +155,9 @@ function selectedSpan(scale: TrackScale, clips: readonly ClipSegment[]) {
  * - The selected range's ends, word edges, clip edges (trim, bounded to the
  *   clip and the gap beside it), copy edges and markers drag.
  * - A gap between words pulls a pause open as it's dragged right (a press
- *   that doesn't move is a click there); a pause's end resizes it. On a
- *   touch screen, a tap near a gap picks it so its grip shows.
+ *   that doesn't move is a click there); a pause's end resizes it, a press
+ *   on it selects it with the playhead there. On a touch screen, a tap near
+ *   a gap picks it so its grip shows.
  * Each edit is one undo step. `scene` is what hit-testing reads; `scale`
  * maps the pointer to times.
  */
@@ -164,7 +169,8 @@ export function useTimelinePointer({
 }: {
   scrollRef: RefObject<HTMLDivElement | null>;
   scene: TargetScene;
-  onLongPress: (clientX: number, clientY: number) => void;
+  /** A touch held still at a client point (on marker `markerId`, if one was pressed). */
+  onLongPress: (clientX: number, clientY: number, markerId: number | null) => void;
   /**
    * A drag that changes a pause's (or a copy's) length changes the track's:
    * the timeline's fit is held at this length through it (null lets it go),
@@ -198,16 +204,23 @@ export function useTimelinePointer({
     pressRef.current = null;
   }, []);
 
-  /** A touch held still opens the context menu instead. */
+  /**
+   * A touch held still opens the context menu instead (for marker
+   * `markerId` when one was pressed). It takes the press over: the drag it
+   * began is let go of, with nothing of it left showing. None has moved yet
+   * (`onPointerMove` holds a drag back until the touch leaves the slop, and
+   * that calls the long-press off), so there's nothing to undo or commit.
+   */
   const armLongPress = useCallback(
-    (e: ReactPointerEvent) => {
+    (e: ReactPointerEvent, markerId: number | null = null) => {
       if (e.pointerType !== "touch") return;
       const { clientX, clientY } = e;
       const timer = setTimeout(() => {
         pressRef.current = null;
         dragRef.current = null;
         setDragging(null);
-        onLongPress(clientX, clientY);
+        setGhost(null);
+        onLongPress(clientX, clientY, markerId);
       }, LONG_PRESS_MS);
       pressRef.current = { x: clientX, y: clientY, timer };
     },
@@ -321,7 +334,11 @@ export function useTimelinePointer({
     (e: ReactPointerEvent) => {
       const { x, y } = pointAt(e.clientX, e.clientY);
       const press = pressRef.current;
-      if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > LONG_PRESS_SLOP_PX) cancelLongPress();
+      if (press) {
+        // Still a press the long-press may take: no drag moves yet. Past the slop it's a drag, and no long-press.
+        if (Math.hypot(e.clientX - press.x, e.clientY - press.y) <= LONG_PRESS_SLOP_PX) return;
+        cancelLongPress();
+      }
       const drag = dragRef.current;
       if (!drag) {
         const next = hoverAt(x, y);
@@ -502,9 +519,12 @@ export function useTimelinePointer({
     [pointAt, scene, scale, begin, armLongPress, gapNear]
   );
 
-  /** A press on a word chip: a click selects it (`click`), a drag selects the words it crosses. */
+  /**
+   * A press on a word chip: the playhead goes to the word; a click selects
+   * it as the transcript does (its range), a drag selects the words it crosses.
+   */
   const startChipPress = useCallback(
-    (e: ReactPointerEvent, word: Word, click: () => void) => {
+    (e: ReactPointerEvent, word: Word) => {
       if (e.button !== 0) return;
       e.stopPropagation();
       setTappedGap(null);
@@ -526,7 +546,7 @@ export function useTimelinePointer({
         wordId: word.id,
         moved: false,
         click: () => {
-          click();
+          selectTarget({ kind: "word", wordId: word.id, time: word.start });
           if (gap !== null) setTappedGap(gap);
         },
       });
@@ -548,6 +568,7 @@ export function useTimelinePointer({
     [begin, scale]
   );
 
+  /** A press on a marker selects it; a drag moves it, a click puts the playhead there, a long touch opens its menu. */
   const startMarkerDrag = useCallback(
     (e: ReactPointerEvent, id: number) => {
       if (e.button !== 0) return;
@@ -555,8 +576,22 @@ export function useTimelinePointer({
       const { x } = pointAt(e.clientX, e.clientY);
       useEditorStore.getState().selectMarker(id);
       begin(e, { type: "marker", id, x0: x, moved: false });
+      armLongPress(e, id);
     },
-    [pointAt, begin]
+    [pointAt, begin, armLongPress]
+  );
+
+  /** A press on a pause selects it and puts the playhead in it, where pressed; a long touch opens its menu. */
+  const startPausePress = useCallback(
+    (e: ReactPointerEvent, id: number) => {
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      setTappedGap(null);
+      useEditorStore.getState().selectInsertion(id);
+      seekToX(scale, pointAt(e.clientX, e.clientY).x);
+      armLongPress(e);
+    },
+    [scale, pointAt, armLongPress]
   );
 
   const startCopyTrim = useCallback(
@@ -644,6 +679,7 @@ export function useTimelinePointer({
     startChipPress,
     startRangeEdge,
     startMarkerDrag,
+    startPausePress,
     startCopyTrim,
     startWordDrag,
     startTrimDrag,

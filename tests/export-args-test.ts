@@ -13,6 +13,8 @@ import {
   parseVideoFrameRate,
   scaleFilter,
 } from "../lib/exportArgs";
+import { captionLayers, captionTracksByLayer } from "../lib/captionReaders";
+import { assignReaders, MAX_READERS } from "../lib/exportReaders";
 import { parseExportRequest } from "../lib/exportRequest";
 import { WASM_ENCODER_TUNING } from "../lib/ffmpeg";
 import { createProgressParser, progressRatio, progressSeconds } from "../lib/ffmpegProgress";
@@ -316,6 +318,40 @@ function main() {
   eq(progressSeconds(-23_000), null, "negative while the muxer settles ignored");
   // Strict: JSON.stringify(NaN) is "null" too, so eq() would miss a NaN.
   eq(progressSeconds(Number.NaN) === null, true, "N/A ignored");
+
+  // Burned-in captions past the reader cap. 26 copies, each played before its source, then the
+  // whole recording: the readers run out, and the first takes the last copies and the recording,
+  // playing the copies' stretches twice. Its frames carry a script per layer of ranges that
+  // don't overlap, so the recording never shows the copies' captions, nor a copy its source's.
+  {
+    const copies = Array.from({ length: 26 }, (_, k) => ({ start: 300 - k * 10, end: 302 - k * 10 }));
+    const played = [...copies, { start: 0, end: 400 }];
+    const plan = assignReaders(played);
+    eq(plan.readers.length, MAX_READERS, "the readers capped");
+    eq(plan.of.slice(24), [0, 0, 0], "the rest back on the first reader");
+    const layers = captionLayers(played, plan);
+    eq(layers.filter((l) => l.reader === 0).map((l) => l.ranges), [[0, 24, 25], [26]], "the first reader: its copies, and the recording apart");
+    eq(layers.length, MAX_READERS + 1, "a script per layer");
+    for (const { ranges: mine } of layers) {
+      const apart = mine.every((i) => mine.every((j) => i === j || played[i].end <= played[j].start || played[j].end <= played[i].start));
+      assert(apart, `a layer's ranges never overlap in the source (${mine})`);
+    }
+    // A caption over each copy (2 s each on the edited timeline), one over the recording's start.
+    const cue = (start: number, text: string) => ({ start, end: start + 2, lines: [[{ text, start }]] });
+    const track = { frame: { width: 1920, height: 1080 }, cues: [...copies.map((_, k) => cue(k * 2, `copy${k + 1}`)), cue(52, "recording")] };
+    const tracks = captionTracksByLayer(track, played, plan);
+    const said = (k: number) => tracks[k].cues.map((c) => `${c.lines[0][0].text}@${c.start}`);
+    eq(said(0), ["copy26@50", "copy25@60", "copy1@300"], "the copies' layer: their own captions, on the source's clock");
+    eq(said(1), ["recording@0"], "the recording's: its own alone");
+    const paths = layers.map((_, k) => `/cap${k}.ass`);
+    const captions = { assPath: paths[0], readerAssPaths: paths.slice(1), fontsDir: "/fonts", displaySize: { width: 1920, height: 1080 } };
+    const filter = buildVideoExport(played, { withAudio: false }, {}, captions, undefined, { sourcePath: "/src" }).filter;
+    assert(filter.includes("[0:v]ass=filename=/cap0.ass:fontsdir=/fonts:original_size=1920x1080,split=3[cap0][cap24][cap25]"), `the copies' layer:\n${filter}`);
+    assert(filter.includes("[0:v]ass=filename=/cap1.ass:fontsdir=/fonts:original_size=1920x1080[cap26]") && filter.includes("[cap26]trim=start=0.000:end=400.000"), "the recording through its own");
+    // In order (every reader under the cap), a script per reader, as before.
+    const dup = [{ start: 0, end: 3 }, { start: 2, end: 3 }, { start: 3, end: 8 }];
+    eq(captionLayers(dup, assignReaders(dup)), [{ reader: 0, ranges: [0, 2] }, { reader: 1, ranges: [1] }], "a duplicate: one layer per reader");
+  }
 
   console.log("ALL EXPORT ARGS TESTS PASSED");
 }

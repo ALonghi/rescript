@@ -15,7 +15,8 @@ const TRACK_TOP_PX = WORDBAR_H - 5;
  * The pauses the edit adds, each a block through both lanes where it plays:
  * its length on top, in line with the words, and the room tone it holds as a
  * flat line through the track. Pressing one selects it and puts the playhead
- * in it; its right edge drags to resize it. While the pointer is on a gap
+ * in it (holding a touch on it opens its menu); its right edge drags to
+ * resize it. While the pointer is on a gap
  * between words (`gap`), or a finger has tapped one, a grip shows there to
  * pull a new pause open.
  */
@@ -38,7 +39,8 @@ function TimelinePauses({
   gap: number | null;
   onResizeDown: (e: ReactPointerEvent, id: number) => void;
   onOpenDown: (e: ReactPointerEvent, point: number) => void;
-  onBlockDown: (e: ReactPointerEvent, id: number, x: number) => void;
+  /** A press on a pause's block (not its resize edge). */
+  onBlockDown: (e: ReactPointerEvent, id: number) => void;
 }) {
   const { t } = useI18n();
   const selected = useEditorStore((s) => s.selectedInsertionId);
@@ -60,10 +62,7 @@ function TimelinePauses({
             data-pause={insertion.id}
             role="img"
             aria-label={t("timeline.pause", { duration: label })}
-            onPointerDown={(e) => {
-              if (e.button !== 0) return;
-              onBlockDown(e, insertion.id, e.clientX);
-            }}
+            onPointerDown={(e) => onBlockDown(e, insertion.id)}
             className={`group absolute z-[6] flex cursor-pointer flex-col items-center overflow-hidden rounded-md border transition-[background-color,border-color,box-shadow] duration-150 ease-out ${
               active
                 ? "border-sky-400 bg-sky-100/90 shadow-[0_0_0_3px_rgba(14,165,233,0.18)] dark:border-sky-400/80 dark:bg-sky-900/45"

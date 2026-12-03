@@ -333,6 +333,8 @@ export const en = {
     "Blender video editing project (.blend, Blender 5.2+) — save it in the same folder as the original media.",
   "export.aafOverCap":
     "This edit has {count} clips; AAF supports up to {max}. Use Resolve, Premiere, Final Cut, Reaper, or Samplitude EDL instead.",
+  "export.aafOverPauses":
+    "This edit pauses in {count} places; AAF supports up to {max}. Use Resolve, Premiere, Final Cut, Reaper, or Samplitude EDL instead.",
   "export.preparing": "Preparing…",
   "import.reading": "Reading transcript…",
   "import.importing": "Import…",

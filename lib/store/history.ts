@@ -3,17 +3,19 @@
  * returns the update to apply (or null for "nothing to do"), so the store's
  * actions stay one line and this bookkeeping is tested without zustand.
  * Hides the snapshot cap, gesture coalescing (one undo step per drag),
- * dropping a gesture that changed nothing, clearing the selection, keeping
- * the playhead out of a pause or copy that's gone (and within one that got
- * shorter: every edit and every undo goes through here), and each
- * step's name ("Split Clip", "Add Pause"), which the undo and redo buttons
- * and the desktop Edit menu show.
+ * dropping an edit or a gesture that changed nothing, clearing the
+ * selection, keeping the playhead out of a pause or copy that's gone (and
+ * within one that got shorter) and the markers out of one too (every edit
+ * and every undo goes through here), and each step's name ("Split Clip",
+ * "Add Pause"), which the undo and redo buttons and the desktop Edit menu
+ * show.
  *
  * Names: an edit names itself (`commitEdit`'s label), unless it runs inside
  * {@link labelled}, whose name wins — "Remove Silences" is many cuts, but one
  * step called that. A drag's step takes the name of the first edit it makes.
  */
 import type { MessageKey } from "../i18n/messages/en";
+import { anchoredMarkers } from "../markers";
 import { playheadAfterEdit, type Playhead } from "../sequencePlayback";
 import type { EditSnapshot, Insertion } from "../types";
 
@@ -96,17 +98,79 @@ function entryOf(s: EditSnapshot, label: EditLabel): HistoryEntry {
   return { ...snapshotOf(s), label };
 }
 
+/** The fields an undo step takes back: every one of `EditSnapshot`'s (a new one not listed here doesn't compile). */
+const SNAPSHOT_FIELDS = Object.keys({
+  words: 0,
+  speakers: 0,
+  manualCuts: 0,
+  sceneBoundaries: 0,
+  volumeRegions: 0,
+  insertions: 0,
+  speedRegions: 0,
+  markers: 0,
+} satisfies Record<keyof EditSnapshot, 0>) as ReadonlyArray<keyof EditSnapshot>;
+
 export function snapshotsEqual(a: EditSnapshot, b: EditSnapshot): boolean {
-  return (
-    a.words === b.words &&
-    a.speakers === b.speakers &&
-    a.manualCuts === b.manualCuts &&
-    a.sceneBoundaries === b.sceneBoundaries &&
-    a.volumeRegions === b.volumeRegions &&
-    a.insertions === b.insertions &&
-    a.speedRegions === b.speedRegions &&
-    a.markers === b.markers
-  );
+  return SNAPSHOT_FIELDS.every((key) => a[key] === b[key]);
+}
+
+/** Where the drag under way began (the undo entry it pushed), or null when there's none. */
+export function gestureOrigin(s: Pick<HistoryState, "gestureActive" | "past">): EditSnapshot | null {
+  return s.gestureActive ? (s.past[s.past.length - 1] ?? null) : null;
+}
+
+/**
+ * Whether two snapshot values say the same thing: arrays and plain objects
+ * member by member (an absent member and an undefined one alike), anything
+ * else by identity. Shared members are skipped at the cost of a comparison.
+ */
+export function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!sameValue(a[i], b[i])) return false;
+    return true;
+  }
+  const x = a as Record<string, unknown>;
+  const y = b as Record<string, unknown>;
+  for (const key of Object.keys(x)) if (!sameValue(x[key], y[key])) return false;
+  for (const key of Object.keys(y)) if (!(key in x) && y[key] !== undefined) return false;
+  return true;
+}
+
+/**
+ * `next` without what it leaves as it is: a snapshot field that says what the
+ * state already does keeps the state's own array, so nothing derived from it
+ * is worked out again. In a drag, one back to what it was when the drag began
+ * takes that array again, so a drag that ends where it began is dropped as a
+ * no-op. `changed`: whether there's anything for an undo step to take back.
+ */
+function settle<T extends object>(s: HistoryState, next: T): { edit: Partial<T>; changed: boolean } {
+  const origin = gestureOrigin(s);
+  const edit = { ...next } as Record<string, unknown>;
+  let changed = false;
+  for (const key of SNAPSHOT_FIELDS) {
+    if (!(key in edit)) continue;
+    let value = edit[key];
+    if (origin && value !== origin[key] && sameValue(value, origin[key])) value = origin[key];
+    const same = value === s[key] || sameValue(value, s[key]);
+    if (same && (value === s[key] || value !== origin?.[key])) {
+      delete edit[key];
+      continue;
+    }
+    edit[key] = value;
+    if (!same) changed = true;
+  }
+  return { edit: edit as Partial<T>, changed };
+}
+
+/** `next` with the markers inside a pause or copy it takes away back on the recording (lib/markers.ts). */
+function keepMarkers<T extends object>(s: HistoryState, next: T): T {
+  const { insertions, markers = s.markers } = next as Partial<EditSnapshot>;
+  if (!insertions || insertions === s.insertions) return next;
+  const kept = anchoredMarkers(markers, insertions);
+  return kept === markers ? next : { ...next, markers: kept };
 }
 
 /** The playhead update for insertions changing to `next` (none when it stands). */
@@ -116,24 +180,30 @@ function keepPlayhead(s: HistoryState, next: readonly Insertion[] | undefined): 
   return playheadAfterEdit(head, s.insertions, next) ?? {};
 }
 
+/** What an edit sets: what it changes, the stacks, and the markers and playhead it keeps valid. */
+export type CommittedEdit<T> = Partial<T> &
+  Partial<Pick<HistoryState, "past" | "future">> &
+  Partial<Pick<EditSnapshot, "markers">> &
+  Partial<Playhead>;
+
 /**
  * An edit called `label`: `next` plus the undo entry for the state before it.
  * During a gesture the entry `beginGesture` pushed already covers it; the
- * gesture's first edit names that entry.
+ * gesture's first edit names that entry. One that changes nothing an undo
+ * would take back (the same content, if not the same arrays) makes no step,
+ * and leaves redo as it was; the rest of it (a selection) still applies.
  */
-export function commitEdit<T extends object>(
-  s: HistoryState,
-  next: T,
-  label: EditLabel
-): T & Pick<HistoryState, "future"> & Partial<Pick<HistoryState, "past">> & Partial<Playhead> {
+export function commitEdit<T extends object>(s: HistoryState, next: T, label: EditLabel): CommittedEdit<T> {
   const name = outerLabel ?? label;
-  const head = keepPlayhead(s, (next as Partial<EditSnapshot>).insertions);
-  if (!s.gestureActive) return { past: pushHistory(s.past, entryOf(s, name)), future: [], ...next, ...head };
+  const { edit, changed } = settle(s, keepMarkers(s, next));
+  const update = { ...edit, ...keepPlayhead(s, (edit as Partial<EditSnapshot>).insertions) };
+  if (!changed) return update;
+  if (!s.gestureActive) return { past: pushHistory(s.past, entryOf(s, name)), future: [], ...update };
   const top = s.past[s.past.length - 1];
   if (top && top.label === UNNAMED && name !== UNNAMED) {
-    return { past: [...s.past.slice(0, -1), { ...top, label: name }], future: [], ...next, ...head };
+    return { past: [...s.past.slice(0, -1), { ...top, label: name }], future: [], ...update };
   }
-  return { future: [], ...next, ...head };
+  return { future: [], ...update };
 }
 
 export function undoEdit(s: HistoryState) {

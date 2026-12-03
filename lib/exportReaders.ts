@@ -51,7 +51,9 @@ export interface ReaderPlan {
  * furthest along that hasn't passed its start, or a new one opened there.
  * In-order edits use reader 0 alone. Past {@link MAX_READERS}, a range goes
  * to the first reader again: still correct (its frames wait in memory, as
- * with a single input), just no longer cheap.
+ * with a single input), just no longer cheap. That reader can then play a
+ * stretch of the source more than once; burned-in captions give each of
+ * its ranges that overlap a script of its own (lib/captionReaders.ts).
  */
 export function assignReaders(ranges: ReadonlyArray<{ start: number; end: number }>): ReaderPlan {
   const readers: Reader[] = [];

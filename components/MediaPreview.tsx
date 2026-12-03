@@ -25,9 +25,10 @@ export default function MediaPreview() {
 
   const first = useRef<HTMLMediaElement | null>(null);
   const second = useRef<HTMLMediaElement | null>(null);
-  // Leveling, selection volume and mutes, applied as the export applies them, on both.
-  usePreviewAudio(first, mediaUrl);
-  usePreviewAudio(second, mediaUrl);
+  // Leveling, selection volume and mutes, applied as the export applies them,
+  // on both, on the player's clock (it keeps time in a hidden tab too).
+  usePreviewAudio(first, mediaUrl, player.onTick);
+  usePreviewAudio(second, mediaUrl, player.onTick);
   useCleanupPreview([first, second], mediaUrl);
   const isAudio = mediaKind === "audio";
   /** The video's frame size, once known: the caption overlay's coordinate space. */

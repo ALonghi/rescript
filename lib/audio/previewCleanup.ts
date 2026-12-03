@@ -31,11 +31,13 @@
  * speed treat them alike.
  *
  * The renders are set from useCleanupPreview; the media element's tick
- * (hooks/usePreviewAudio.ts) calls {@link tickCleanupPreview} every frame.
+ * (hooks/usePreviewAudio.ts) calls {@link tickCleanupPreview} after each of
+ * the player's ticks: every frame, and on its timer in a hidden tab.
  */
 import { attachPreviewGraph, schedulePreviewGain, type PreviewFrame, type PreviewGraph } from "./previewGain";
 import type { GainCurve } from "./envelope";
 import { BLEEP_HZ, type FillCurves } from "./muteFill";
+import { wakeAfter } from "../wakeTimer";
 
 /** Drift (seconds) a render is allowed before its speed is nudged… */
 const NUDGE_DRIFT_S = 0.012;
@@ -87,8 +89,8 @@ interface Shadow {
   leadS: number;
   /** When the seek under way started (performance.now()), 0 for none. */
   seekStarted: number;
-  /** The timer starting it as the media arrives. */
-  startTimer: ReturnType<typeof setTimeout> | null;
+  /** Cancels the timer starting it as the media arrives; null for none. */
+  startTimer: (() => void) | null;
   /** Since when (audio clock) it's been out of step with the media, or null. */
   outOfStepSince: number | null;
 }
@@ -149,14 +151,17 @@ function shadowFor(ctx: AudioContext, into: AudioNode, media: HTMLMediaElement):
 }
 
 function cancelStart(sh: Shadow): void {
-  if (sh.startTimer) clearTimeout(sh.startTimer);
+  sh.startTimer?.();
   sh.startTimer = null;
 }
 
 /**
  * Start `sh` in `wait` seconds, when the media reaches where it's parked.
- * A timer rather than the next frames: frames can be far enough apart (a
- * busy or background tab) to miss the moment every time.
+ * A timer rather than the next frames, which can be far enough apart (a busy
+ * tab) to miss the moment every time, or stop (a hidden one); and a worker's
+ * timer (lib/wakeTimer.ts), as the player's, since a hidden tab holds the
+ * page's own back to about once a second — a render starting that late after
+ * a pause never catches up.
  */
 function startIn(sh: Shadow, wait: number): void {
   cancelStart(sh);
@@ -167,7 +172,7 @@ function startIn(sh: Shadow, wait: number): void {
     void sh.el.play().catch(() => {});
   };
   if (wait <= 0) go();
-  else sh.startTimer = setTimeout(go, wait * 1000);
+  else sh.startTimer = wakeAfter(wait * 1000, go);
 }
 
 /** A seek ahead has landed: learn how long it took, and start when the media gets here. */
@@ -392,8 +397,9 @@ function scheduleFill(graph: PreviewGraph, gain: GainNode, curve: GainCurve | nu
 }
 
 /**
- * Per frame, from the media element's tick: keep the renders in step with
- * the media, pick the one to hear, and schedule the room tone and bleep levels.
+ * Per tick, from the media element's (after each of the player's): keep the
+ * renders in step with the media, pick the one to hear, and schedule the room
+ * tone and bleep levels.
  */
 export function tickCleanupPreview(
   el: HTMLMediaElement,

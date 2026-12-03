@@ -7,6 +7,7 @@
  * Run: bun tests/cleanup-store-test.ts
  */
 import type { ChannelStats } from "../lib/audio/channelScan";
+import { copyInsertion } from "../lib/insertions";
 import type { Word } from "../lib/types";
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -66,6 +67,13 @@ async function main() {
 
   // Nothing on: no request, the export stays plain.
   assert(d.selectCleanupRequest(s0) === null && d.exportAudioRequestWithCleanup(s0) === undefined, "plain by default");
+  // A copy isn't a pause: it plays the recording's own sound, so it brings no room tone and the
+  // export stays a plain cut (no measuring, no limiter); a pause does bring it.
+  const copied = { ...s0, insertions: [copyInsertion(1, words[3].start, { start: words[0].start, end: words[0].end })] };
+  assert(!d.pausesPlayRoomTone(copied) && d.selectCleanupRequest(copied) === null, "a copy alone: no room tone");
+  assert(d.exportAudioRequestWithCleanup(copied) === undefined, "a copy alone: a plain export");
+  const paused = { ...s0, insertions: [{ id: 1, at: words[3].start, duration: 1, fill: { kind: "pause" as const } }] };
+  assert(d.pausesPlayRoomTone(paused) && d.selectCleanupRequest(paused)?.sample, "a pause: room tone, from the sample");
 
   // The check finds the noise and the one-sided recording, and its fixes switch the tools on.
   const check = d.selectAudioCheck(s0);

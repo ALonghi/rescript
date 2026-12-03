@@ -400,6 +400,43 @@ async function main() {
   await store().openProject(plain);
   assert(store().audioSettings.loudnessTarget === "off" && store().volumeRegions.length === 0, "a save without audio settings gets the defaults");
 
+  // ── Markers inside pauses and copies across a reopen ──────────────────────
+  // Insertion ids start again after the highest one left when a project
+  // reopens. A marker that was inside a copy since deleted mustn't end up in
+  // whatever new pause is given that copy's id.
+
+  const { baseRange, insertionRange } = await import("../lib/trackRange");
+  const marked = await savedProject();
+  useEditorStore.setState({ insertions: [], nextInsertionId: 1, markers: [], nextMarkerId: 1 });
+  store().addPause(0.45, 0.5);
+  assert(store().duplicateTimeRange(baseRange({ start: 0.5, end: 1 })), "a copy, the highest id");
+  const copy = store().insertions.find((i) => i.fill.kind === "range")!;
+  const inCopy = store().addMarker({ at: copy.at, insertion: copy.id, offset: 0.25 })!;
+  assert(store().deleteTimeRange(insertionRange(copy)), "the copy deleted");
+  assert((await autosave.flushProjectAutosave()) === "saved", "saved");
+  await store().openProject(marked);
+  assert(store().nextInsertionId === copy.id, "reopened, the copy's id is free again");
+  assert(store().addPause(0.2, 1) === copy.id, "and a new pause gets it");
+  const after = store().markers.find((m) => m.id === inCopy);
+  assert(after && after.insertion === undefined && after.at === copy.at, "the marker stays where the copy was, not in the new pause");
+
+  // A save from before that left a marker naming an insertion that's gone,
+  // and a copy reaching past the end of its two seconds of media.
+  const older = idb.rows("projects").get(marked) as Record<string, unknown>;
+  older.insertions = [
+    { id: 4, at: 0.45, duration: 1, fill: { kind: "pause" } },
+    { id: 5, at: 1, duration: 3, fill: { kind: "range", start: 1.5, end: 4.5, rate: 1 } },
+    { id: 6, at: 1, duration: 10, fill: { kind: "range", start: 50, end: 60, rate: 1 } },
+  ];
+  older.markers = [{ id: 1, name: "Gone", at: 0.5, insertion: 7, offset: 0.1 }];
+  await store().openProject(marked);
+  const copies = store().insertions.filter((i) => i.fill.kind === "range");
+  assert(copies.length === 1 && copies[0].fill.kind === "range" && copies[0].fill.end === 2, "copies kept inside the media");
+  assert(store().nextInsertionId === 6 && store().markers[0].insertion === undefined, "the marker on the recording");
+  store().addPause(0.2, 1);
+  store().addPause(1.5, 1);
+  assert(store().markers[0].insertion === undefined, "where no new pause takes it in, whatever its id");
+
   otherTab.close();
   console.log("ALL PROJECT SAVE TESTS PASSED");
 }

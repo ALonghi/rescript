@@ -9,6 +9,8 @@
  *   on the sequence;
  * - Reaper: play rate and project markers; Samplitude and AAF: no speed, the
  *   clip keeps its place and length;
+ * - a section slowed late in the source (longer on the timeline than the
+ *   media has left): written, every clip where the render plays it;
  * and that each file still reads back (the library's own readers).
  * Run: bun tests/interchange-test.ts
  */
@@ -75,9 +77,9 @@ const FPS = { num: 25, den: 1 };
   const xml = serializeTimelineXml(options, "fcpx");
   const clips = [...xml.matchAll(/<asset-clip [^>]*>/g)].map((m) => m[0]);
   eq(clips.length, 3, "three clips");
-  // The writer's own times read "3/1s"; the ones added here, "1s": FCP takes both.
-  assert(/offset="3\/1s" duration="1\/1s" start="1\/1s"/.test(clips[1]), `the copy plays its source from 1 s at 3 s:\n${clips[1]}`);
-  assert(/offset="4\/1s" duration="2\/1s" start="1s"/.test(clips[2]), `the 2× clip: 2 s long, starting at 2 s of source = 1 s on its own clock:\n${clips[2]}`);
+  assert(/offset="3s" duration="1s" start="1s"/.test(clips[1]), `the copy plays its source from 1 s at 3 s:\n${clips[1]}`);
+  assert(/offset="4s" duration="2s" start="1s"/.test(clips[2]), `the 2× clip: 2 s long, starting at 2 s of source = 1 s on its own clock:\n${clips[2]}`);
+  assert(/<sequence duration="6s"/.test(xml), "the sequence: everything on it");
   assert(
     xml.includes('<timept time="0s" value="0s" interp="linear"/>') && xml.includes('<timept time="5s" value="10s" interp="linear"/>'),
     `a linear 2× time map over the asset:\n${xml}`
@@ -114,6 +116,49 @@ const FPS = { num: 25, den: 1 };
     assert(read.timeline.tracks.length >= 1, `${format}: reads back`);
   }
   console.log("xmeml: ok");
+}
+
+// --- slowed late in the source ---------------------------------------------------------------------
+{
+  // A 60 s source with [45, 55] at half speed (20 s of timeline, past the media's end at 1×),
+  // and a copy of its last 10 s, slowed, opening the edit. The writers check each clip's source
+  // range against the media; it's in source time, so both pass, and each clip plays where the
+  // render plays it.
+  const late: TimelineExportOptions = {
+    keepRanges: [{ start: 0, end: 45 }, { start: 45, end: 55, rate: 0.5 }, { start: 55, end: 60 }],
+    duration: 60,
+    mediaFileName: "talk.mp4",
+    frameRate: "25",
+    withVideo: true,
+    withAudio: true,
+  };
+  const copy: TimelineExportOptions = { ...late, keepRanges: [{ start: 50, end: 60, rate: 0.5 }, { start: 0, end: 60 }] };
+  /** Each video clipitem's first `<start>`, `<end>`, `<in>` and `<out>` (its own, ahead of its file). */
+  const spans = (xml: string) =>
+    [...xml.matchAll(/<clipitem id="clipitem-video-\d+">([\s\S]*?)<\/clipitem>/g)].map((m) =>
+      (["start", "end", "in", "out"] as const).map((tag) => {
+        const open = m[1].indexOf(`<${tag}>`);
+        return Number(m[1].slice(open + tag.length + 2, m[1].indexOf(`</${tag}>`, open)));
+      })
+    );
+  for (const format of ["premiere", "resolve"] as const) {
+    const xml = serializeTimelineXml(late, format);
+    eq(spans(xml), [[0, 1125, 0, 1125], [1125, 1625, 1125, 1375], [1625, 1750, 1375, 1500]], `${format}: the slowed clip 20 s long from 10 s of source, the rest after it`);
+    assert(/<duration>1750<\/duration>[\s\S]*?<out>1750<\/out>/.test(xml.slice(0, xml.indexOf("<media>"))), `${format}: the sequence is 70 s`);
+    eq(spans(serializeTimelineXml(copy, format)), [[0, 500, 1250, 1500], [500, 2000, 0, 1500]], `${format}: a slowed copy of the source's end`);
+    assert(readXMEML(xml).timeline.tracks.length >= 1, `${format}: reads back`);
+  }
+  const fcpx = serializeTimelineXml(late, "fcpx");
+  const clips = [...fcpx.matchAll(/<asset-clip [^>]*>/g)].map((m) => m[0]);
+  assert(/offset="45s" duration="20s" start="90s"/.test(clips[1]), `FCPXML: the slowed clip 20 s long, from 45 s of source on its own clock:\n${clips[1]}`);
+  assert(/offset="65s" duration="5s" start="55s"/.test(clips[2]), `FCPXML: the rest after it:\n${clips[2]}`);
+  // The writer's own time reads "60/1s"; FCP takes it as it takes "60s".
+  assert(/<asset [^>]*duration="60\/1s"/.test(fcpx) && /<sequence duration="70s"/.test(fcpx), `FCPXML: the asset is the media, the sequence the edit:\n${fcpx}`);
+  assert(fcpx.includes('<timept time="120s" value="60s" interp="linear"/>'), "FCPXML: a half-speed time map");
+  eq(readFCPXML(fcpx).timeline.tracks[0].items.length, 3, "FCPXML: reads back");
+  const copied = [...serializeTimelineXml(copy, "fcpx").matchAll(/<asset-clip [^>]*>/g)].map((m) => m[0]);
+  assert(/offset="0s" duration="20s" start="100s"/.test(copied[0]) && /offset="20s" duration="60s" start="0s"/.test(copied[1]), `FCPXML: a slowed copy of the source's end:\n${copied.join("\n")}`);
+  console.log("slowed late in the source: ok");
 }
 
 // --- Reaper, Samplitude, AAF ------------------------------------------------------------------------

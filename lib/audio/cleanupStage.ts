@@ -34,24 +34,42 @@ export interface CleanupStage {
   holdTone?: boolean;
 }
 
-/** Whether room tone is looped at all: under mutes, or in pauses. */
-function loopsRoomTone(stage: CleanupStage): boolean {
-  return !!stage.request.sample && (stage.roomToneEnvelope !== null || !!stage.holdTone);
+/**
+ * One reader's share of the stage (lib/exportReaders.ts): the suffix that
+ * keeps its labels and filter names apart ("" for the first), and how many
+ * of the holds it plays have room tone (lib/audio/exportGraph.ts).
+ */
+export interface StageReader {
+  tag: string;
+  toneHolds: number;
 }
 
-function readsSample(stage: CleanupStage): boolean {
-  return usesNoiseSample(stage.request) || loopsRoomTone(stage);
+const ONLY_READER: StageReader = { tag: "", toneHolds: 0 };
+
+/**
+ * Whether a reader loops room tone: under mutes (every reader mixes the
+ * room-tone envelope in), or in the pauses it plays itself. The one test for
+ * reading the noise sample for it, splitting it from the denoiser's copy,
+ * and looping it.
+ */
+function loopsRoomTone(stage: CleanupStage, toneHolds: number): boolean {
+  return !!stage.request.sample && (stage.roomToneEnvelope !== null || (!!stage.holdTone && toneHolds > 0));
+}
+
+function readsSample(stage: CleanupStage, toneHolds: number): boolean {
+  return usesNoiseSample(stage.request) || loopsRoomTone(stage, toneHolds);
 }
 
 /**
  * `-i` arguments for the stage's inputs, after the gain envelope's. `align`
  * goes ahead of the envelopes (on media time), for a reader opened at a seek;
- * the noise sample is its own stretch of the source either way.
+ * the noise sample is its own stretch of the source either way. `toneHolds`
+ * as in {@link StageReader}.
  */
-export function cleanupStageInputs(stage: CleanupStage, align: readonly string[] = []): string[] {
+export function cleanupStageInputs(stage: CleanupStage, align: readonly string[] = [], toneHolds = 0): string[] {
   const args: string[] = [];
   // Read for room tone even when noise reduction is off.
-  if (readsSample(stage)) args.push(...sampleInputArgs(stage.request.sample!, stage.sourcePath));
+  if (readsSample(stage, toneHolds)) args.push(...sampleInputArgs(stage.request.sample!, stage.sourcePath));
   if (stage.roomToneEnvelope && stage.request.sample) args.push(...align, "-i", stage.roomToneEnvelope);
   if (stage.bleepEnvelope) args.push(...align, "-i", stage.bleepEnvelope);
   return args;
@@ -63,9 +81,9 @@ interface Layout {
   bleep: string | null;
 }
 
-function layout(stage: CleanupStage, firstInput: number): Layout {
+function layout(stage: CleanupStage, firstInput: number, toneHolds: number): Layout {
   let next = firstInput;
-  const sample = readsSample(stage) ? `[${next++}:a]` : null;
+  const sample = readsSample(stage, toneHolds) ? `[${next++}:a]` : null;
   const roomTone = stage.roomToneEnvelope && stage.request.sample ? `[${next++}:a]` : null;
   const bleep = stage.bleepEnvelope ? `[${next++}:a]` : null;
   return { sample, roomTone, bleep };
@@ -89,25 +107,25 @@ function envelopeInput(label: string, stream: AudioStreamInfo, channels: number,
 
 /**
  * The clean-up, from `from` (the source, already formatted) to the label it
- * returns. `firstInput` is the index of the stage's first input; `tag` keeps
- * one reader's labels and filter names apart from another's
- * (lib/exportReaders.ts), "" for the first.
+ * returns. `firstInput` is the index of the stage's first input; `reader` is
+ * the reader it's for (one reader alone when absent).
  */
 export function cleanupStageParts(
   stage: CleanupStage,
   firstInput: number,
   from: string,
-  tag = ""
+  reader: StageReader = ONLY_READER
 ): { parts: string[]; out: string } {
-  const { sample, roomTone } = layout(stage, firstInput);
+  const { tag, toneHolds } = reader;
+  const { sample } = layout(stage, firstInput, toneHolds);
   const parts: string[] = [];
   let sampleForDenoise: string | null = null;
-  if (sample) {
-    const denoiseReads = usesNoiseSample(stage.request);
-    if (denoiseReads && (roomTone || loopsRoomTone(stage))) {
+  if (sample && usesNoiseSample(stage.request)) {
+    // Room tone loops the sample too (fillStageParts reads `[smpr]`).
+    if (loopsRoomTone(stage, toneHolds)) {
       parts.push(`${sample}asplit[smpd${tag}][smpr${tag}]`);
       sampleForDenoise = `[smpd${tag}]`;
-    } else if (denoiseReads) {
+    } else {
       sampleForDenoise = sample;
     }
   }
@@ -122,25 +140,25 @@ export function cleanupStageParts(
 
 /**
  * Room tone and bleep mixed into `from` (the audio after the gain curve);
- * returns the parts and the label to read on from. With `holds`, also that
- * many endless loops of room tone for the pauses the export holds
- * (`holdTones`, empty when there's no room tone to loop).
+ * returns the parts and the label to read on from. Also an endless loop of
+ * room tone for each of the reader's `toneHolds` (`holdTones`, empty when
+ * there's no room tone to loop).
  */
 export function fillStageParts(
   stage: CleanupStage,
   firstInput: number,
   from: string,
-  holds = 0,
-  tag = ""
+  reader: StageReader = ONLY_READER
 ): { parts: string[]; out: string; holdTones: string[] } {
-  const { sample, roomTone, bleep } = layout(stage, firstInput);
+  const { tag, toneHolds } = reader;
+  const { sample, roomTone, bleep } = layout(stage, firstInput, toneHolds);
   const channels = channelsOut(stage);
   const rate = stage.stream.sampleRate;
   const parts: string[] = [];
   const mix = [from];
   const mutes = !!(roomTone && sample && stage.request.sample);
   const holdTones: string[] = [];
-  const loops = (mutes ? 1 : 0) + (sample && stage.request.sample && stage.holdTone ? holds : 0);
+  const loops = loopsRoomTone(stage, toneHolds) ? (mutes ? 1 : 0) + (stage.holdTone ? toneHolds : 0) : 0;
   if (loops > 0 && sample && stage.request.sample) {
     const sampleLabel = usesNoiseSample(stage.request) ? `[smpr${tag}]` : sample;
     parts.push(

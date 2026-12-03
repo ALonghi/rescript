@@ -46,6 +46,8 @@ function otherPopupOpen(): boolean {
  * `enabled`. Listens on the document in the bubble phase, after the editor's
  * capture-phase shortcuts, so Space, S, ⌘Z and Delete on a selection keep
  * doing what they always do; text fields and other popups keep their keys.
+ * D and P are the editor's too (duplicate, add a pause): while the review is
+ * open the editor leaves them to it (components/editorKeys.ts).
  */
 export function useRetakeReviewKeys(
   enabled: boolean,

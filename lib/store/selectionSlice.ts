@@ -6,9 +6,11 @@
  *   first word's start to the last one's end;
  * - a range set on the timeline selects, in the transcript, the words it
  *   takes in whole;
- * - a clip, a cut or a pause selected clears the range (each is its own kind
- *   of selection).
- * The pause selection itself lives with the pauses (insertionsSlice).
+ * - a clip, a cut, a pause, a marker or a range (words are one) is each its
+ *   own kind of selection: selecting one lets go of the others, so what the
+ *   keys act on is what shows as selected.
+ * The pause and marker selections live with them (insertionsSlice,
+ * markersSlice).
  */
 import type { StateCreator } from "zustand";
 import type { EditorState } from "@/lib/store";
@@ -49,13 +51,20 @@ export const SELECTION_CLEARED: Pick<
 };
 
 /**
- * A clip selected, on its own: any cut, pause, range or marker selection
- * goes, so ⌫ deletes the clip that shows as selected. Null leaves the
- * others as they are.
+ * A clip selected, on its own: any cut, pause, range, words or marker
+ * selection goes, so ⌫ and D act on the clip that shows as selected. Null
+ * leaves the others as they are.
  */
 export function clipSelection(selectedClipIndex: number | null): Partial<EditorState> {
   if (selectedClipIndex == null) return { selectedClipIndex };
-  return { selectedClipIndex, selectedCutIndex: null, selectedInsertionId: null, timeRange: null, selectedMarkerId: null };
+  return {
+    selectedClipIndex,
+    selectedCutIndex: null,
+    selectedInsertionId: null,
+    timeRange: null,
+    selectedWordIds: [],
+    selectedMarkerId: null,
+  };
 }
 
 /** The range a word selection is: first word's start to last word's end (null for none). */
@@ -79,16 +88,17 @@ export const createSelectionSlice: StateCreator<EditorState, [], [], SelectionSl
     set({
       selectedCutIndex,
       ...(selectedCutIndex != null
-        ? { selectedClipIndex: null, selectedInsertionId: null, timeRange: null, selectedMarkerId: null }
+        ? { selectedClipIndex: null, selectedInsertionId: null, timeRange: null, selectedWordIds: [], selectedMarkerId: null }
         : {}),
     }),
   setSelectedWords: (selectedWordIds) =>
     set({
       selectedWordIds,
       timeRange: wordSelectionRange(get().words, selectedWordIds),
-      // A fresh word selection from the transcript supersedes a prior cut pick.
-      // Timeline cut-word clicks re-select the cut afterward.
-      ...(selectedWordIds.length > 0 ? { selectedCutIndex: null, selectedInsertionId: null, selectedMarkerId: null } : {}),
+      // Words selected (in the transcript, or a chip clicked on the timeline) are a range, on its own.
+      ...(selectedWordIds.length > 0
+        ? { selectedClipIndex: null, selectedCutIndex: null, selectedInsertionId: null, selectedMarkerId: null }
+        : {}),
     }),
   setTimeRange: (timeRange) => {
     if (!timeRange) {

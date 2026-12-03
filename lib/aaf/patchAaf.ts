@@ -273,23 +273,42 @@ function ensureContent(content: CFB.CFB$Blob | undefined | null): Uint8Array {
     : Uint8Array.from(content);
 }
 
+/** The clips and Fillers a composition of `items` takes, and whether the scaffold has room for each. */
+export interface AafComponents {
+  clips: number;
+  fillers: number;
+  /** More clips than {@link AAF_MAX_CLIPS}. */
+  overClips: boolean;
+  /** More Fillers than {@link AAF_MAX_FILLERS}. */
+  overFillers: boolean;
+}
+
+/**
+ * What a composition of `items` takes of the scaffold: the writer's limits,
+ * which the export dialog checks before offering the download.
+ */
+export function aafComponents(items: readonly AafItem[]): AafComponents {
+  const clips = items.filter((i) => i.kind === "clip").length;
+  const fillers = items.length - clips;
+  return { clips, fillers, overClips: clips > AAF_MAX_CLIPS, overFillers: fillers > AAF_MAX_FILLERS };
+}
+
 /**
  * Build a metadata-only AAF composition. The NLE will ask the user to relink
  * to the original media file by name.
  */
 export async function writeAafComposition(input: AafExportInput): Promise<Blob> {
   const { items, duration, mediaFileName, frameRate, withVideo, withAudio } = input;
-  const clipCount = items.filter((i) => i.kind === "clip").length;
-  const fillerCount = items.length - clipCount;
+  const { clips: clipCount, fillers: fillerCount, overClips, overFillers } = aafComponents(items);
   if (clipCount === 0) {
     throw new Error("Everything has been deleted — nothing to export.");
   }
-  if (clipCount > AAF_MAX_CLIPS) {
+  if (overClips) {
     throw new Error(
       `AAF export supports up to ${AAF_MAX_CLIPS} clips (this edit has ${clipCount}).`
     );
   }
-  if (fillerCount > AAF_MAX_FILLERS) {
+  if (overFillers) {
     throw new Error(`AAF export supports up to ${AAF_MAX_FILLERS} pauses (this edit has ${fillerCount}).`);
   }
   if (!withVideo && !withAudio) {

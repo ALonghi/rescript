@@ -159,6 +159,19 @@ async function main() {
   store.getState().seekToEdited(5.5);
   h = store.getState();
   assert(h.insertPlayhead === null && Math.abs(h.currentTime - 4.5) < 1e-9, "past it, back on the recording");
+  // Into a pause while playing, the element is left playing on its frame: the
+  // player pauses it to hold the pause, as a pause of its own. One from the
+  // store would reach the player as the viewer's, and stop playback.
+  let storePauses = 0;
+  const media = { paused: false, currentTime: 0, playbackRate: 1, play: async () => {}, pause: () => void storePauses++ };
+  store.setState({ videoEl: media as unknown as HTMLMediaElement, playing: true });
+  store.getState().seekToInsertion(held, 0.2);
+  assert(storePauses === 0 && media.currentTime === 4, "seeking into a pause: on its frame, not paused from the store");
+  store.getState().seekToEdited(4.5);
+  store.getState().playWindowed({ from: 4.5, to: 5.5, loop: false });
+  h = store.getState();
+  assert(storePauses === 0 && h.playing && h.playWindow?.to === 5.5, "nor by edited time, nor by a stretch starting in it");
+  store.setState({ videoEl: null, playWindow: null });
   store.setState({ playing: true });
   store.getState().setPlaying(false);
   assert(!store.getState().playing, "a pause from the element stops playback");
@@ -191,6 +204,37 @@ async function main() {
   store.getState().seekToInsertion(copy.id, 0.5);
   store.getState().setWords(words);
   assert(store.getState().insertPlayhead === null, "a new transcript: no copy left to be inside");
+
+  // Adding at a pause as long as a pause gets: it's selected, and there's nothing to undo.
+  store.getState().setWords(words);
+  const full = store.getState().addPause(4, 30)!;
+  const atFull = store.getState().past.length;
+  store.getState().selectInsertion(null);
+  assert(store.getState().addPause(4, 1) === full && store.getState().selectedInsertionId === full, "the full pause, selected");
+  assert(store.getState().past.length === atFull && store.getState().insertions[0].duration === 30, "no step for a pause that can't grow");
+
+  // A copy re-trimmed keeps a marker inside it on the second it marks; a drag
+  // that goes back puts it back, and leaves no step.
+  const { baseRange } = await import("../lib/trackRange");
+  store.getState().setWords(words);
+  assert(store.getState().duplicateTimeRange(baseRange({ start: 2, end: 3.5 })), "copied");
+  const dup = store.getState().insertions[0];
+  const mark = store.getState().addMarker({ at: dup.at, insertion: dup.id, offset: 1 })!; // second 3
+  const markIn = () => store.getState().markers.find((m) => m.id === mark)!;
+  store.getState().setCopySource(dup.id, 2.5, 3.5);
+  assert(markIn().insertion === dup.id && Math.abs(markIn().offset! - 0.5) < 1e-9, "half a second off its head: still on second 3");
+  const trimmed = store.getState().past.length;
+  store.getState().beginGesture();
+  store.getState().setCopySource(dup.id, 3.2, 3.5);
+  assert(markIn().offset === 0, "trimmed past it: at the edge");
+  store.getState().setCopySource(dup.id, 2.5, 3.5);
+  store.getState().endGesture();
+  assert(Math.abs(markIn().offset! - 0.5) < 1e-9 && store.getState().past.length === trimmed, "dragged back: where it was, no step");
+  // Deleted, the copy leaves the marker on the recording; undo puts it back inside.
+  assert(store.getState().deleteTimeRange(insertionRange(store.getState().insertions[0])), "the copy deleted");
+  assert(markIn().insertion === undefined && markIn().at === dup.at, "on the recording, where the copy was");
+  store.getState().undo();
+  assert(markIn().insertion === dup.id, "undone: inside it again");
 
   store.getState().reset();
   s = store.getState();

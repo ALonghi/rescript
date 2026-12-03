@@ -7,11 +7,13 @@ import type { MessageKey } from "@/lib/i18n/messages/en";
 import { useEditorStore } from "@/lib/store";
 import type { ClipSegment, TimeRange } from "@/lib/types";
 import { useI18n } from "../I18nProvider";
+import { deleteSelection } from "./clipActions";
 
 /**
  * The timeline header's edit buttons: Split at the playhead (S), Delete the
- * selected clip or pause (⌫) and Restore the selected cut or cut words (⌫),
- * each disabled until there's something for it to act on.
+ * selected marker, pause or clip (⌫, and what ⌫ does to it) and Restore the
+ * selected cut or cut words (⌫), each disabled until there's something for
+ * it to act on.
  */
 export default function TimelineEditButtons({
   ready,
@@ -31,13 +33,22 @@ export default function TimelineEditButtons({
   const selectedCutIndex = useEditorStore((s) => s.selectedCutIndex);
   const selectedWordIds = useEditorStore((s) => s.selectedWordIds);
   const selectedPause = useEditorStore((s) => s.selectedInsertionId);
+  const selectedMarker = useEditorStore((s) => s.selectedMarkerId);
 
   const splitOk = !inPause && canSplitAt(currentTime, duration, cuts, sceneBoundaries);
-  // Clip delete is for a clip-body click (no word selection). Clicking a word
-  // also selects its clip for trim handles — don't treat that as "delete clip".
+  // A clip clicked on the track (words selected are a range, which ⌫ cuts or restores as words).
   const deleteOk =
+    selectedMarker !== null ||
     selectedPause !== null ||
     (selectedClipIndex != null && selectedWordIds.length === 0 && clips.some((c) => c.index === selectedClipIndex));
+  const deleteTitle: MessageKey =
+    selectedMarker !== null
+      ? "timeline.menu.deleteMarker"
+      : selectedPause !== null
+        ? "timeline.deletePauseTitle"
+        : deleteOk
+          ? "timeline.deleteTitle"
+          : "timeline.deleteDisabled";
   const wordsAllCutOut = useMemo(() => {
     if (selectedWordIds.length === 0) return false;
     const idSet = new Set(selectedWordIds);
@@ -64,14 +75,11 @@ export default function TimelineEditButtons({
       <EditButton
         icon={Trash2}
         label="timeline.delete"
-        title={selectedPause !== null ? "timeline.deletePauseTitle" : deleteOk ? "timeline.deleteTitle" : "timeline.deleteDisabled"}
+        title={deleteTitle}
         kbd="⌫"
         enabled={ready && deleteOk}
-        onPress={() => {
-          const store = useEditorStore.getState();
-          if (store.selectedInsertionId !== null) store.removeInsertion(store.selectedInsertionId);
-          else store.deleteSelectedClip();
-        }}
+        // As ⌫: the marker, pause or clip selected (one at a time: each selection lets go of the others).
+        onPress={() => deleteSelection(useEditorStore.getState())}
       />
       <EditButton
         icon={RotateCcw}

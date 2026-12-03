@@ -10,9 +10,20 @@
  * a range of the original (lib/insertions.ts): duplicating plays what the
  * range plays again right after it — media at its speed, pauses — and
  * moving does the same at the target, then takes the range out where it was.
+ * A marker inside a pause or copy that a command splits, trims, re-speeds or
+ * moves goes with what it marks (lib/insertionCarry.ts).
  */
 import { applyVolumeChange, type VolumeChange, type VolumeRegion } from "./audio/regions";
 import { addManualCut, deleteWordsCoveredBy, restoreRangesResult } from "./edits";
+import {
+  carryEach,
+  carryEither,
+  intoPieces,
+  movedCarry,
+  pauseCarved,
+  type Carry,
+  type CarryOne,
+} from "./insertionCarry";
 import {
   clampPauseDuration,
   copyInsertion,
@@ -21,7 +32,9 @@ import {
   MIN_COPY_S,
   MIN_PAUSE_S,
   pausePointNear,
+  sameInsertions,
 } from "./insertions";
+import { carryMarkers } from "./markers";
 import { clampRate, setSpeed } from "./speed";
 import {
   anchorEdited,
@@ -35,7 +48,7 @@ import {
   type RangeScene,
   type TrackRange,
 } from "./trackRange";
-import type { Insertion, ManualCut, SceneBoundary, SpeedRegion, TimeRange, Word } from "./types";
+import type { Insertion, ManualCut, Marker, SceneBoundary, SpeedRegion, TimeRange, Word } from "./types";
 
 const EPS = 1e-6;
 
@@ -47,6 +60,7 @@ export interface RangeEditState {
   insertions: Insertion[];
   speedRegions: SpeedRegion[];
   volumeRegions: VolumeRegion[];
+  markers: Marker[];
   duration: number;
   nextManualCutId: number;
   nextInsertionId: number;
@@ -96,29 +110,42 @@ function insertAll(list: readonly Insertion[], items: Insertion[], place: Placem
   return out;
 }
 
-/** Insertions for what plays in a range: copies of its media at their speed, and its pauses. */
-function copiesOf(parts: readonly PlayedPart[], firstId: number): Insertion[] {
-  const out: Insertion[] = [];
+/**
+ * Insertions for what plays in a range: copies of its media at their speed,
+ * and its pauses. `byPart[k]` is what `parts[k]` became (null: too short to keep).
+ */
+function copiesOf(parts: readonly PlayedPart[], firstId: number): { items: Insertion[]; byPart: (Insertion | null)[] } {
+  const items: Insertion[] = [];
   let id = firstId;
-  for (const p of parts) {
-    if (p.kind === "media") {
-      if (p.end - p.start >= MIN_COPY_S - EPS) out.push(copyInsertion(id++, 0, { start: p.start, end: p.end }, p.rate));
-    } else if (p.seconds >= MIN_PAUSE_S - EPS) {
-      out.push({ id: id++, at: 0, duration: clampPauseDuration(p.seconds), fill: { kind: "pause" } });
+  const byPart = parts.map((p): Insertion | null => {
+    const made: Insertion | null =
+      p.kind === "media"
+        ? p.end - p.start >= MIN_COPY_S - EPS
+          ? copyInsertion(id, 0, { start: p.start, end: p.end }, p.rate)
+          : null
+        : p.seconds >= MIN_PAUSE_S - EPS
+          ? { id, at: 0, duration: clampPauseDuration(p.seconds), fill: { kind: "pause" } }
+          : null;
+    if (made) {
+      items.push(made);
+      id++;
     }
-  }
-  return out;
+    return made;
+  });
+  return { items, byPart };
 }
 
 /**
  * Take [from, to] (seconds into it) out of an insertion: a copy keeps what's
  * either side (two copies when the middle goes), a pause gets shorter; none
- * left when it's all taken. `nextId` gives the second half of a split copy.
+ * left when it's all taken. `nextId` gives the second half of a split copy;
+ * `carry` says where what was inside it went.
  */
-function carveInsertion(i: Insertion, from: number, to: number, nextId: number): { kept: Insertion[]; nextId: number } {
+function carveInsertion(i: Insertion, from: number, to: number, nextId: number): { kept: Insertion[]; nextId: number; carry: CarryOne } {
   if (!isCopy(i)) {
     const left = i.duration - (to - from);
-    return { kept: left >= MIN_PAUSE_S - EPS ? [{ ...i, duration: clampPauseDuration(left) }] : [], nextId };
+    const kept = left >= MIN_PAUSE_S - EPS ? { ...i, duration: clampPauseDuration(left) } : null;
+    return { kept: kept ? [kept] : [], nextId, carry: pauseCarved(i, from, to, kept) };
   }
   const { start, rate } = i.fill;
   const at = (offset: number) => start + offset * rate;
@@ -128,31 +155,46 @@ function carveInsertion(i: Insertion, from: number, to: number, nextId: number):
   if (to < i.duration - EPS && i.fill.end - at(to) >= MIN_COPY_S) {
     kept.push(copyInsertion(kept.length > 0 ? id++ : i.id, i.at, { start: at(to), end: i.fill.end }, rate));
   }
-  return { kept, nextId: id };
+  return { kept, nextId: id, carry: intoPieces(i, kept) };
 }
 
-/** The insertions with the covered parts of `parts.inserts` taken out. */
-function withoutCovered(s: RangeEditState, parts: RangeParts): { insertions: Insertion[]; nextInsertionId: number } {
+/** The insertions with the covered parts of `parts.inserts` taken out, and where what was inside those went. */
+function withoutCovered(s: RangeEditState, parts: RangeParts): { insertions: Insertion[]; nextInsertionId: number; carry: Carry } {
   let nextId = s.nextInsertionId;
   const covered = new Map(parts.inserts.map((c) => [c.span.insertion.id, c]));
   const insertions: Insertion[] = [];
+  const carried = new Map<number, CarryOne>();
   for (const i of s.insertions) {
     const c = covered.get(i.id);
     if (!c) {
       insertions.push(i);
       continue;
     }
-    if (c.whole) continue;
+    if (c.whole) {
+      carried.set(i.id, () => null);
+      continue;
+    }
     const carved = carveInsertion(i, c.from, c.to, nextId);
     nextId = carved.nextId;
     insertions.push(...carved.kept);
+    carried.set(i.id, carved.carry);
   }
-  return { insertions, nextInsertionId: nextId };
+  return { insertions, nextInsertionId: nextId, carry: carryEach(carried) };
 }
 
-/** Cut the recording's own stretch of a range (and the words inside it). */
-function cutBase(s: RangeEditState, base: TimeRange | null): Pick<RangeEditState, "words" | "manualCuts" | "nextManualCutId"> {
-  if (!base || base.end - base.start < 1e-4) return { words: s.words, manualCuts: s.manualCuts, nextManualCutId: s.nextManualCutId };
+/**
+ * Cut the recording's own stretch of a range (and the words inside it).
+ * Nothing when it's all cut already (`cuts`: the edit's): that would only be
+ * an undo step that does nothing.
+ */
+function cutBase(
+  s: RangeEditState,
+  cuts: readonly TimeRange[],
+  base: TimeRange | null
+): Pick<RangeEditState, "words" | "manualCuts" | "nextManualCutId"> {
+  const unchanged = { words: s.words, manualCuts: s.manualCuts, nextManualCutId: s.nextManualCutId };
+  if (!base || base.end - base.start < 1e-4) return unchanged;
+  if (cuts.some((c) => c.start <= base.start + EPS && c.end >= base.end - EPS)) return unchanged;
   const added = addManualCut(s.manualCuts, base.start, base.end, s.nextManualCutId);
   return { words: deleteWordsCoveredBy(s.words, base.start, base.end), manualCuts: added.cuts, nextManualCutId: added.nextId };
 }
@@ -161,11 +203,11 @@ function cutBase(s: RangeEditState, base: TimeRange | null): Pick<RangeEditState
 export function deleteRange(s: RangeEditState, range: TrackRange): RangeEdit | null {
   const r = resolve(s, range);
   if (!r) return null;
-  const base = cutBase(s, r.parts.base);
-  const ins = withoutCovered(s, r.parts);
-  const changed = base.manualCuts !== s.manualCuts || base.words !== s.words || r.parts.inserts.length > 0;
+  const base = cutBase(s, r.scene.cuts, r.parts.base);
+  const { insertions, nextInsertionId, carry } = withoutCovered(s, r.parts);
+  const changed = base.manualCuts !== s.manualCuts || base.words !== s.words || !sameInsertions(insertions, s.insertions);
   if (!changed) return null;
-  return { ...base, ...ins, select: null };
+  return { ...base, insertions, nextInsertionId, markers: carryMarkers(s.markers, carry, insertions), select: null };
 }
 
 /** Restore: whatever's cut inside the range comes back. */
@@ -196,6 +238,8 @@ export function rangeVolume(s: RangeEditState, range: TrackRange, change: Volume
   }
   if (spans.length === 0) return null;
   const next = applyVolumeChange(s.volumeRegions, spans, change, s.nextVolumeRegionId);
+  // Already at that level (a muted range muted again): nothing to undo.
+  if (next.regions === s.volumeRegions) return null;
   return { volumeRegions: next.regions, nextVolumeRegionId: next.nextId };
 }
 
@@ -218,7 +262,7 @@ function snapped(place: Placement, words: readonly Word[], free: boolean): Place
 export function duplicateRange(s: RangeEditState, range: TrackRange): RangeEdit | null {
   const r = resolve(s, range);
   if (!r) return null;
-  const copies = copiesOf(playedBetween(r.scene.sequence, r.e0, r.e1), s.nextInsertionId);
+  const copies = copiesOf(playedBetween(r.scene.sequence, r.e0, r.e1), s.nextInsertionId).items;
   if (copies.length === 0) return null;
   const insertions = insertAll(s.insertions, copies, r.parts.after);
   return {
@@ -256,21 +300,26 @@ function placementOf(scene: RangeScene, target: number): Placement {
 }
 
 function moveTo(s: RangeEditState, r: Resolved, place: Placement): RangeEdit | null {
-  const copies = copiesOf(playedBetween(r.scene.sequence, r.e0, r.e1), s.nextInsertionId);
-  if (copies.length === 0) return null;
+  const parts = playedBetween(r.scene.sequence, r.e0, r.e1);
+  const copies = copiesOf(parts, s.nextInsertionId);
+  if (copies.items.length === 0) return null;
   // Out where it was first (ids of what's moved are free then), in at the target.
-  const removed = withoutCovered({ ...s, nextInsertionId: s.nextInsertionId + copies.length }, r.parts);
-  const base = cutBase(s, r.parts.base);
+  const removed = withoutCovered({ ...s, nextInsertionId: s.nextInsertionId + copies.items.length }, r.parts);
+  const base = cutBase(s, r.scene.cuts, r.parts.base);
   const target = place.afterId !== null && !removed.insertions.some((i) => i.id === place.afterId)
     ? { ...place, afterId: null }
     : place.beforeId !== null && !removed.insertions.some((i) => i.id === place.beforeId)
       ? { ...place, beforeId: null }
       : place;
+  const insertions = insertAll(removed.insertions, copies.items, target);
+  // What's inside the moved section goes with it; what's left of a pause or copy either side of it stays.
+  const carry = carryEither(movedCarry(r.scene.sequence, r.e0, r.e1, parts, copies.byPart), removed.carry);
   return {
     ...base,
-    insertions: insertAll(removed.insertions, copies, target),
+    insertions,
     nextInsertionId: removed.nextInsertionId,
-    select: selection(copies),
+    markers: carryMarkers(s.markers, carry, insertions),
+    select: selection(copies.items),
   };
 }
 
@@ -284,7 +333,7 @@ function startPlacement(s: RangeEditState, scene: RangeScene): Placement {
 export function copyRangeToStart(s: RangeEditState, range: TrackRange): RangeEdit | null {
   const r = resolve(s, range);
   if (!r) return null;
-  const copies = copiesOf(playedBetween(r.scene.sequence, r.e0, r.e1), s.nextInsertionId);
+  const copies = copiesOf(playedBetween(r.scene.sequence, r.e0, r.e1), s.nextInsertionId).items;
   if (copies.length === 0) return null;
   return {
     insertions: insertAll(s.insertions, copies, startPlacement(s, r.scene)),
@@ -323,6 +372,8 @@ export function rangeSpeed(s: RangeEditState, range: TrackRange, rate: number): 
   const insertions: Insertion[] = [];
   /** The piece of each re-timed copy the range covered: what stays selected. */
   const middle = new Map<number, Insertion>();
+  /** Where what was inside each re-timed copy went: onto the piece playing the same second. */
+  const carried = new Map<number, CarryOne>();
   for (const i of s.insertions) {
     const c = covered.get(i.id);
     if (!c || !isCopy(i) || i.fill.rate === target) {
@@ -336,11 +387,13 @@ export function rangeSpeed(s: RangeEditState, range: TrackRange, rate: number): 
     if (c.from > EPS && src(c.from) - start >= MIN_COPY_S) pieces.push([start, src(c.from), was]);
     pieces.push([src(c.from), src(c.to), target]);
     if (c.to < i.duration - EPS && i.fill.end - src(c.to) >= MIN_COPY_S) pieces.push([src(c.to), i.fill.end, was]);
-    pieces.forEach(([a, b, k], n) => {
+    const made = pieces.map(([a, b, k], n) => {
       const piece = copyInsertion(n === 0 ? i.id : nextInsertionId++, i.at, { start: a, end: b }, k);
       if (k === target) middle.set(i.id, piece);
-      insertions.push(piece);
+      return piece;
     });
+    insertions.push(...made);
+    carried.set(i.id, intoPieces(i, made));
   }
   if (!changed) return null;
   // Ends inside a re-timed copy move onto the piece that took the new speed.
@@ -352,7 +405,8 @@ export function rangeSpeed(s: RangeEditState, range: TrackRange, rate: number): 
   const select: TrackRange = forward
     ? { ...range, from: end(range.from, false), to: end(range.to, true) }
     : { ...range, from: end(range.from, true), to: end(range.to, false) };
-  return { speedRegions, nextSpeedRegionId, insertions, nextInsertionId, select };
+  const markers = carryMarkers(s.markers, carryEach(carried), insertions);
+  return { speedRegions, nextSpeedRegionId, insertions, nextInsertionId, markers, select };
 }
 
 /** Track seconds of one of a resolved range's anchors. */

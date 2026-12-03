@@ -90,16 +90,19 @@ export const PLAYBACK_RESET: Pick<PlaybackSlice, "currentTime" | "playing" | "in
 };
 
 export const createPlaybackSlice: StateCreator<EditorState, [], [], PlaybackSlice> = (set, get) => {
-  /** Put the playhead where edited second `e` plays, the element on its frame. */
+  /**
+   * Put the playhead where edited second `e` plays, the element on its frame.
+   * Into a pause while playing, the element is left playing: the player
+   * pauses it to hold the pause, as a pause of its own. One from here would
+   * read as the viewer stopping playback.
+   */
   const placeAtEdited = (e: number) => {
     const s = get();
     const seq = selectSequence(s);
     const spot = spotAtEdited(seq, e);
     if (!spot) return;
     const head = playheadAt(seq, spot);
-    const media = s.videoEl;
-    if (media && !media.paused && head.insertPlayhead && seq.pieces[spot.index].kind === "hold") media.pause();
-    if (media) media.currentTime = head.currentTime;
+    if (s.videoEl) s.videoEl.currentTime = head.currentTime;
     set({ currentTime: head.currentTime, insertPlayhead: head.insertPlayhead, retakePreview: null });
   };
   return {
@@ -120,14 +123,11 @@ export const createPlaybackSlice: StateCreator<EditorState, [], [], PlaybackSlic
       const placed = selectPlacedInsertions(s).find((p) => p.id === id);
       if (!placed) return;
       const at = Math.min(Math.max(0, offset), placed.duration);
-      // A copy shows its own frame; a pause, the frame before it (the player holds it there).
+      // A copy shows its own frame; a pause, the frame before it (the player
+      // holds it there, pausing the element itself if it's playing).
       const time = placed.fill.kind === "range" ? placed.fill.start + at * placed.fill.rate : placed.point;
-      const media = s.videoEl;
       set({ currentTime: time, retakePreview: null, playWindow: null, insertPlayhead: { id, offset: at } });
-      if (media) {
-        if (placed.fill.kind === "pause" && !media.paused) media.pause();
-        media.currentTime = time;
-      }
+      if (s.videoEl) s.videoEl.currentTime = time;
     },
     seekToEdited: (e) => {
       placeAtEdited(e);

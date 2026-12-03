@@ -84,7 +84,11 @@ export interface AudioGraph {
   envelope: { path: string; stream: AudioStreamInfo } | null;
   /** Static gain after the concat, from the loudness target. */
   gainDb: number;
-  /** Peak-limit the result (whenever any gain is applied). */
+  /**
+   * Peak-limit the result: whenever the export works on the recording's
+   * sound — gain, clean-up, fills — but not for room tone in its pauses
+   * alone, which applies no gain (lib/audio/exportJob.ts).
+   */
   limit: boolean;
   /**
    * Limit at 4× the sample rate. A sample-peak limiter doing several dB of
@@ -110,12 +114,13 @@ export const UNPROCESSED_AUDIO: AudioGraph = {
 /**
  * `-i` arguments for the graph's extra inputs, after a reader's source.
  * `align` goes ahead of each one that runs on media time (the envelopes):
- * a reader opened at a seek reads them from the same point.
+ * a reader opened at a seek reads them from the same point. `toneHolds`: how
+ * many holds the reader plays room tone in ({@link readerToneHolds}).
  */
-export function audioInputArgs(graph: AudioGraph, align: readonly string[] = []): string[] {
+export function audioInputArgs(graph: AudioGraph, align: readonly string[] = [], toneHolds = 0): string[] {
   return [
     ...(graph.envelope ? [...align, "-i", graph.envelope.path] : []),
-    ...(graph.cleanup ? cleanupStageInputs(graph.cleanup, align) : []),
+    ...(graph.cleanup ? cleanupStageInputs(graph.cleanup, align, toneHolds) : []),
   ];
 }
 
@@ -158,7 +163,7 @@ export function audioSegmentParts(
   readers: { of: readonly number[]; inputs: readonly ReaderAudio[] } = singleReader(keepRanges.length)
 ): string[] {
   const parts: string[] = [];
-  const toned = graph.cleanup?.holdTone ? tonedHolds(keepRanges) : [];
+  const toned = tonedHolds(keepRanges, graph);
   const stream = graph.envelope?.stream ?? graph.cleanup?.stream;
   /** The room-tone loop of each toned hold, by its index in `toned`. */
   const tones: Array<string | undefined> = [];
@@ -176,8 +181,11 @@ export function audioSegmentParts(
     }
     // The stage's inputs come after the gain envelope's.
     const stageInput = reader.extras + (graph.envelope ? 1 : 0);
+    // This reader's toned holds: what its stage reads the sample for and loops (as its inputs were laid out).
+    const mineToned = readerTonedHolds(keepRanges, graph, readers.of, r);
+    const stageReader = { tag, toneHolds: mineToned.length };
     if (graph.cleanup) {
-      const cleaned = cleanupStageParts(graph.cleanup, stageInput, from, tag);
+      const cleaned = cleanupStageParts(graph.cleanup, stageInput, from, stageReader);
       parts.push(...cleaned.parts);
       from = cleaned.out;
     }
@@ -191,8 +199,7 @@ export function audioSegmentParts(
       from = `[lev${tag}]`;
     }
     if (graph.cleanup) {
-      const mineToned = toned.map((h, k) => ({ h, k })).filter(({ h }) => readers.of[h.range] === r);
-      const filled = fillStageParts(graph.cleanup, stageInput, from, mineToned.length, tag);
+      const filled = fillStageParts(graph.cleanup, stageInput, from, stageReader);
       parts.push(...filled.parts);
       from = filled.out;
       mineToned.forEach(({ k }, j) => (tones[k] = filled.holdTones[j]));
@@ -246,19 +253,61 @@ export function audioSegmentParts(
 /** Fade at each end of a hold's room tone: the 5 ms of a cut, doubled for a softer landing. */
 const HOLD_FADE_S = 0.01;
 
-/** The holds that play room tone, in graph order. */
-function tonedHolds(ranges: ReadonlyArray<HeldRange>) {
+/**
+ * Shortest hold an export plays: a pause at its shortest (`MIN_PAUSE_S`,
+ * lib/insertions.ts), which every hold is at least. A literal, not an import:
+ * this file is compiled into the Electron main process without the editor's
+ * model (tests/pause-export-test.ts keeps the two in step). Room tone is cut
+ * from an endless loop by the hold's length, and a length that rounds to
+ * nothing would cut nothing off it; so a shorter hold, which only a forged
+ * request could carry, is silence.
+ */
+export const MIN_HOLD_S = 0.1;
+
+/** Whether a hold of `seconds` is at least {@link MIN_HOLD_S} (to within rounding). */
+export function holdLongEnough(seconds: number): boolean {
+  return seconds >= MIN_HOLD_S - 1e-9;
+}
+
+/** Whether `hold` plays room tone: it has a level, and is long enough to cut from the loop. */
+function playsTone(hold: Hold | undefined): hold is Hold {
+  return !!hold?.tone && holdLongEnough(hold.seconds);
+}
+
+/** The holds that want room tone, in graph order. */
+function holdsWithTone(ranges: ReadonlyArray<HeldRange>) {
   const out: Array<{ range: number; side: "before" | "after"; hold: Hold }> = [];
   ranges.forEach((r, range) => {
-    if (r.holdBefore?.tone) out.push({ range, side: "before", hold: r.holdBefore });
-    if (r.holdAfter?.tone) out.push({ range, side: "after", hold: r.holdAfter });
+    if (playsTone(r.holdBefore)) out.push({ range, side: "before", hold: r.holdBefore });
+    if (playsTone(r.holdAfter)) out.push({ range, side: "after", hold: r.holdAfter });
   });
   return out;
 }
 
+/** The holds that play room tone in `graph`, in graph order: none when its clean-up stage has none to loop. */
+function tonedHolds(ranges: ReadonlyArray<HeldRange>, graph: AudioGraph) {
+  return graph.cleanup?.holdTone ? holdsWithTone(ranges) : [];
+}
+
+/** Reader `r`'s holds that play room tone in `graph`, each with its index `k` among them all. */
+function readerTonedHolds(ranges: ReadonlyArray<HeldRange>, graph: AudioGraph, of: readonly number[], r: number) {
+  return tonedHolds(ranges, graph)
+    .map((h, k) => ({ h, k }))
+    .filter(({ h }) => of[h.range] === r);
+}
+
+/**
+ * How many holds reader `r` (of the readers `of` assigns) plays room tone in:
+ * what its clean-up stage reads the noise sample for and loops — its inputs
+ * ({@link audioInputArgs}) and its graph ({@link audioSegmentParts}) alike.
+ */
+export function readerToneHolds(ranges: ReadonlyArray<HeldRange>, graph: AudioGraph, of: readonly number[], r: number): number {
+  return readerTonedHolds(ranges, graph, of, r).length;
+}
+
 /** Whether any of `ranges` holds a pause over room tone. */
 export function holdsWantTone(ranges: ReadonlyArray<HeldRange>): boolean {
-  return tonedHolds(ranges).length > 0;
+  return holdsWithTone(ranges).length > 0;
 }
 
 /**

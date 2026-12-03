@@ -465,13 +465,15 @@ function createWindow(cascadeFrom?: BrowserWindow): BrowserWindow {
   win.on("page-title-updated", (event) => event.preventDefault());
 
   // A reload tears down the listener the renderer registered; make it re-announce,
-  // and forget the project until the new page reports one. Commands still queued
-  // for a page that never got to run them are kept for the next one.
+  // and forget the project (and the undo history Edit › Undo / Redo name) until
+  // the new page reports them. Commands still queued for a page that never got
+  // to run them are kept for the next one.
   contents.on("did-start-navigation", (event) => {
     if (event.isSameDocument || !event.isMainFrame) return;
     readyRenderers.delete(contents);
     flushReadyRenderers.delete(contents);
     activeProjects.delete(contents);
+    editLabels.delete(contents);
     refreshProjectMenu();
     if (!win.isDestroyed()) win.setTitle(APP_TITLE);
   });

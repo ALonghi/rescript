@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useEditorStore } from "@/lib/store";
 import { getActiveSceneBoundaries, getClipSegments, getKeepRanges } from "@/lib/edits";
-import { selectEditClock, selectPlacedInsertions, selectSequence, selectTrackClock } from "@/lib/editPlan";
+import { selectEditClock, selectPlacedInsertions, selectPlayheadTrack, selectSequence, selectTrackClock } from "@/lib/editPlan";
 import { markerTrack } from "@/lib/markers";
 import { rangeTrack } from "@/lib/trackRange";
 import { isInModalDialog, isTypingTarget } from "@/lib/keyboard";
@@ -29,7 +29,7 @@ import TimelineWordChips from "./timeline/TimelineWordChips";
 import TimelineZoom, { ZoomHint } from "./timeline/TimelineZoom";
 import { timelineMenu, type MenuPreview } from "./timeline/timelineMenu";
 import { targetSpanX, timelineTargetAt, type TargetScene, type TimelineTarget } from "./timeline/targets";
-import { HANDLE_VIS_PPS, seekToX, selectTarget, useTimelinePointer } from "./timeline/useTimelinePointer";
+import { HANDLE_VIS_PPS, selectTarget, useTimelinePointer } from "./timeline/useTimelinePointer";
 import { useTimelineViewport } from "./timeline/useTimelineViewport";
 
 /** The menu entries for `target`, from the editor as it stands. */
@@ -69,7 +69,7 @@ function keyboardTarget(scene: TargetScene): TimelineTarget {
     const inside = s.currentTime > clip.start && s.currentTime < clip.end;
     return { kind: "clip", index: clip.index, time: inside ? s.currentTime : (clip.start + clip.end) / 2 };
   }
-  return timelineTargetAt(scene.scale.x(s.currentTime), "track", scene);
+  return timelineTargetAt(selectPlayheadTrack(s) * scene.scale.pps, "track", scene);
 }
 
 /** Where a target sits on the track (px): the selection and markers, which `targetSpanX` leaves to the timeline. */
@@ -92,8 +92,8 @@ export default function Timeline() {
   const sceneBoundaries = useEditorStore((s) => s.sceneBoundaries);
   const words = useEditorStore((s) => s.words);
   const duration = useEditorStore((s) => s.duration);
-  const currentTime = useEditorStore((s) => s.currentTime);
-  const insertPlayhead = useEditorStore((s) => s.insertPlayhead);
+  // Where the playhead is drawn: inside a pause or copy, or on the recording's own track.
+  const playheadTrack = useEditorStore(selectPlayheadTrack);
   const playing = useEditorStore((s) => s.playing);
   const selectedClipIndex = useEditorStore((s) => s.selectedClipIndex);
   const selectedCutIndex = useEditorStore((s) => s.selectedCutIndex);
@@ -112,9 +112,6 @@ export default function Timeline() {
     [sceneBoundaries, keeps, clock]
   );
 
-  // The playhead on the track: inside a pause, or at the media's time.
-  const span = insertPlayhead ? clock.span(insertPlayhead.id) : null;
-  const playheadTrack = span ? span.start + insertPlayhead!.offset : clock.toTrack(currentTime);
   // Held through a drag that resizes a pause, so the scale stays put under the pointer.
   const [heldLength, setHeldLength] = useState<number | null>(null);
   const { outerRef, scrollRef, width, height, scrollLeft, zoom, setZoom, pps, totalWidth, onScroll, reveal } =
@@ -150,7 +147,7 @@ export default function Timeline() {
   const pointer = useTimelinePointer({
     scrollRef,
     scene,
-    onLongPress: (clientX, clientY) => openMenuAtRef.current(clientX, clientY),
+    onLongPress: (clientX, clientY, markerId) => openMenuAtRef.current(clientX, clientY, markerId),
     holdScale: setHeldLength,
   });
   const { pointAt } = pointer;
@@ -191,12 +188,14 @@ export default function Timeline() {
       if (isTypingTarget(e.target) || isInModalDialog(e.target)) return;
       if (useEditorStore.getState().status !== "ready" || !scrollRef.current) return;
       e.preventDefault();
+      // Held down: the menu it opened stays as it is.
+      if (e.repeat) return;
       const current = sceneRef.current;
       const target = keyboardTarget(current);
       const at = keyboardTargetX(target, current);
       const el = scrollRef.current;
       const rect = el.getBoundingClientRect();
-      const mid = at ? at.left + at.width / 2 : current.scale.x(useEditorStore.getState().currentTime);
+      const mid = at ? at.left + at.width / 2 : selectPlayheadTrack(useEditorStore.getState()) * current.scale.pps;
       if (mid < el.scrollLeft || mid > el.scrollLeft + el.clientWidth) reveal(mid / current.scale.pps);
       const x = Math.min(rect.right - 8, Math.max(rect.left + 8, rect.left + mid - el.scrollLeft));
       openMenu(target, x, rect.top + RULER_H + WORDBAR_H + 6, true);
@@ -244,16 +243,6 @@ export default function Timeline() {
     });
   }, [waveform, cuts, clips, duration, scale, scrollLeft, width, height, selectedClipIndex, hover.clip, selectedCutIndex, hover.cut, dark, gain]);
 
-  // A press on a pause selects it and puts the playhead in it, where pressed.
-  const onPauseDown = useCallback(
-    (e: ReactPointerEvent, id: number, clientX: number) => {
-      e.stopPropagation();
-      useEditorStore.getState().selectInsertion(id);
-      seekToX(scale, pointAt(clientX, 0).x);
-    },
-    [scale, pointAt]
-  );
-
   const playheadX = playheadTrack * pps - scrollLeft;
   const cursor = !dragging
     ? hover.movable
@@ -273,7 +262,7 @@ export default function Timeline() {
           absolutely centred so it stays put as the side groups change width. */}
       <div className="relative flex shrink-0 flex-wrap items-center gap-x-2 border-b border-zinc-100 px-2.5 sm:h-10 sm:flex-nowrap dark:border-zinc-800">
         <div className="order-1 flex h-9 min-w-0 flex-1 items-center gap-2 sm:h-auto">
-          <TimelineTime currentTime={currentTime} cuts={cuts} duration={duration} />
+          <TimelineTime cuts={cuts} duration={duration} />
           <AudioChangesControl reveal={revealTime} />
           <ZoomHint pps={pps} ready={ready} />
         </div>
@@ -301,6 +290,8 @@ export default function Timeline() {
           onPointerMove={pointer.onPointerMove}
           onPointerLeave={pointer.onPointerLeave}
           onContextMenu={(e) => {
+            // A marker's name field keeps the browser's own menu (paste).
+            if (isTypingTarget(e.target)) return;
             e.preventDefault();
             const marker = (e.target as HTMLElement).closest<HTMLElement>("[data-marker]");
             if (ready) openMenuAt(e.clientX, e.clientY, marker ? Number(marker.dataset.marker) : null);
@@ -331,20 +322,19 @@ export default function Timeline() {
               gap={dragging ? null : (hover.gap ?? pointer.tappedGap)}
               onResizeDown={pointer.startPauseResize}
               onOpenDown={pointer.startPauseOpen}
-              onBlockDown={onPauseDown}
+              onBlockDown={pointer.startPausePress}
             />
             <TimelineWordChips
               scale={scale}
               scrollLeft={scrollLeft}
               width={width}
               cuts={cuts}
-              clips={clips}
               showHandles={pps >= HANDLE_VIS_PPS}
               onEdgeDown={pointer.startWordDrag}
               onChipDown={pointer.startChipPress}
             />
             <TimelineRange scale={scale} ghost={pointer.ghost} onEdgeDown={pointer.startRangeEdge} />
-            <TimelineMarkers scale={scale} scrollLeft={scrollLeft} width={width} onMarkerDown={pointer.startMarkerDrag} />
+            <TimelineMarkers scale={scale} onMarkerDown={pointer.startMarkerDrag} onReveal={reveal} />
             <TimelineMenuPreview preview={preview} scale={scale} clips={clips} sceneBoundaries={sceneBoundaries} />
           </div>
         </div>

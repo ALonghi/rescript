@@ -3,7 +3,7 @@
 import { useCallback, useMemo } from "react";
 import { ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
 import { formatTime, getEditedDuration } from "@/lib/edits";
-import { selectEditClock, selectSequence } from "@/lib/editPlan";
+import { selectPlayheadEdited, selectSequence } from "@/lib/editPlan";
 import { useEditorStore } from "@/lib/store";
 import type { TimeRange } from "@/lib/types";
 import { useI18n } from "../I18nProvider";
@@ -75,22 +75,12 @@ export default function TimelineTransport({ ready }: { ready: boolean }) {
  * Where the playhead is in the edit (pauses included), out of how long the
  * edit runs, and (from `sm` up) how much the cuts take out, as edited time.
  */
-export function TimelineTime({
-  currentTime,
-  cuts,
-  duration,
-}: {
-  currentTime: number;
-  cuts: TimeRange[];
-  duration: number;
-}) {
+export function TimelineTime({ cuts, duration }: { cuts: TimeRange[]; duration: number }) {
   const { t } = useI18n();
-  const clock = useEditorStore(selectEditClock);
+  const now = useEditorStore(selectPlayheadEdited);
   const total = useEditorStore((s) => selectSequence(s).length);
-  const insertPlayhead = useEditorStore((s) => s.insertPlayhead);
   const kept = useMemo(() => getEditedDuration(cuts, duration), [cuts, duration]);
   const trimmed = duration - kept;
-  const now = (insertPlayhead && clock.atInsertion(insertPlayhead.id, insertPlayhead.offset)) ?? clock.toEdited(currentTime);
   return (
     <>
       <span className="shrink-0 text-[11px] font-mono tabular-nums leading-none text-zinc-900 dark:text-zinc-100">

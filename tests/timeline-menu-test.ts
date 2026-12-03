@@ -70,6 +70,11 @@ const base: Omit<MenuState, "target"> = {
   editedLength: DURATION - 1 + 1,
 };
 const ids = (entries: MenuEntry[]) => entries.map((e) => (e.kind === "separator" ? "|" : e.kind === "item" ? e.id : e.kind));
+/** Each entry's key, by id ("lengths" for a row of them; "" for none). */
+const shortcuts = (entries: MenuEntry[]): Record<string, string> =>
+  Object.fromEntries(
+    entries.flatMap((e) => (e.kind === "item" ? [[e.id, e.shortcut ?? ""]] : e.kind === "lengths" ? [["lengths", e.shortcut ?? ""]] : []))
+  );
 
 // --- hit-testing over a track with a pause on it ---------------------------------
 {
@@ -110,7 +115,13 @@ const ids = (entries: MenuEntry[]) => entries.map((e) => (e.kind === "separator"
   );
   const around = clipMenu[0];
   eq(around.kind === "item" ? around.command : null, { type: "play", window: { from: 0, to: 2.5, loop: false, back: 0.5 } }, "play around the point pressed");
-  eq(around.kind === "item" ? around.shortcut : null, "⇧/", "play around: ⇧/");
+  // Pressed at 0.5, the playhead at 1.5: S, P, M and ⇧/ would act at the playhead, so they don't show;
+  // the clip is selected when its menu opens, so the selection's keys do what their entries do.
+  eq(
+    shortcuts(clipMenu),
+    { "play-around": "", split: "", lengths: "", "add-marker": "", "trim-start": "Q", "trim-end": "W", duplicate: "D", "copy-to-start": "", mute: "⇧M", bleep: "⇧B", "delete-clip": "⌫" },
+    "only the keys that do the same"
+  );
   const split = clipMenu[2];
   assert(split.kind === "item" && split.command.type === "split" && split.command.at === 0.2, "split at the nearer word edge");
   const del = clipMenu[clipMenu.length - 1];
@@ -125,9 +136,29 @@ const ids = (entries: MenuEntry[]) => entries.map((e) => (e.kind === "separator"
   const inPause = timelineMenu({ ...base, playhead: null, target: { kind: "clip", index: 0, time: 0.5 } });
   assert(!ids(inPause).includes("trim-start"), "no trims while the playhead is in a pause");
 
+  // At the playhead (as ⇧F10 opens it): S, P, M and ⇧/ do what the entries do.
+  const atHead = timelineMenu({ ...base, playhead: 2.2, target: { kind: "clip", index: 0, time: 2.2 } });
+  eq(
+    [shortcuts(atHead)["play-around"], shortcuts(atHead).split, shortcuts(atHead).lengths, shortcuts(atHead)["add-marker"]],
+    ["⇧/", "S", "P", "M"],
+    "the playhead's keys, at the playhead"
+  );
+  // Inside a word, P takes the nearer edge and S splits right there: P's lengths show P, the split (at the edge) no S.
+  const inWord = shortcuts(timelineMenu({ ...base, playhead: 1.2, target: { kind: "clip", index: 0, time: 1.2 } }));
+  eq([inWord.split, inWord.lengths, inWord["add-marker"]], ["", "P", "M"], "P's edge, M's point, not S's");
+  const wordAtEdge = shortcuts(timelineMenu({ ...base, playhead: 1.1, target: { kind: "word", wordId: 2, time: 1.2 } }));
+  eq([wordAtEdge.split, wordAtEdge.lengths], ["S", "P"], "a word's edge with the playhead on it");
+  const wordElsewhere = shortcuts(timelineMenu({ ...base, target: { kind: "word", wordId: 2, time: 1.2 } }));
+  eq([wordElsewhere.split, wordElsewhere.lengths, wordElsewhere.mute, wordElsewhere["delete-word"]], ["", "", "⇧M", "⌫"], "a word, the playhead elsewhere");
+  const splitAtHead = shortcuts(timelineMenu({ ...base, playhead: 7, target: { kind: "split", id: 1, time: 7 } }));
+  const splitElsewhere = shortcuts(timelineMenu({ ...base, target: { kind: "split", id: 1, time: 7 } }));
+  eq([splitAtHead.lengths, splitAtHead["play-around"], splitElsewhere.lengths, splitElsewhere["play-around"]], ["P", "⇧/", "", ""], "a split");
+  eq(shortcuts(timelineMenu({ ...base, playhead: null, target: { kind: "clip", index: 0, time: 2.2 } })).lengths, "", "the playhead in a pause: P lengthens that");
+  eq(shortcuts(timelineMenu({ ...base, target: { kind: "pause", id: 1 } }))["play-around"], "⇧/", "the selected pause: ⇧/ plays around it");
+
   // Lengths add a pause between words, at the nearer edge.
   const lengths = clipMenu[3];
-  assert(lengths.kind === "lengths" && lengths.shortcut === "P", "pause lengths, P");
+  assert(lengths.kind === "lengths", "pause lengths");
   eq(lengths.kind === "lengths" ? lengths.options.map((o) => o.command) : [], [
     { type: "add-pause", at: 0.2, seconds: 0.5 },
     { type: "add-pause", at: 0.2, seconds: 1 },

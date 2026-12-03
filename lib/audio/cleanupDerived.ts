@@ -27,8 +27,15 @@ import type { Insertion, Word } from "../types";
 export interface CleanupStateView extends AudioStateView {
   /** Per-channel scan taken during extraction; null until then. */
   channelStats: ChannelStats[] | null;
-  /** Pauses added to the edit, which play room tone too (lib/insertions.ts). */
+  /** Pauses and copies added to the edit (lib/insertions.ts); the pauses play room tone. */
   insertions?: Insertion[];
+}
+
+const hasPausesOf = memoLast((insertions: Insertion[] | undefined) => (insertions ?? []).some((i) => i.fill.kind === "pause"));
+
+/** Whether the edit has pauses: copies play the recording's own sound, and need no room tone. */
+function hasPauses(s: CleanupStateView): boolean {
+  return hasPausesOf(s.insertions);
 }
 
 const pauseNoiseOf = memoLast(
@@ -109,8 +116,7 @@ const requestOf = memoLast(
 
 /** The clean-up the export (and the preview render) applies; null for none. */
 export function selectCleanupRequest(s: CleanupStateView): CleanupRequest | null {
-  const pauses = (s.insertions?.length ?? 0) > 0;
-  return requestOf(s.audioSettings.cleanup, selectOneSided(s), selectPauseNoise(s), s.volumeRegions, pauses);
+  return requestOf(s.audioSettings.cleanup, selectOneSided(s), selectPauseNoise(s), s.volumeRegions, hasPauses(s));
 }
 
 /**
@@ -171,7 +177,7 @@ export function selectPauseTone(s: CleanupStateView): (point: number) => number 
 
 /** Whether the pauses added to the edit play room tone (else they're silence). */
 export function pausesPlayRoomTone(s: CleanupStateView): boolean {
-  return pausesHaveRoomTone(selectPauseNoise(s), (s.insertions?.length ?? 0) > 0);
+  return pausesHaveRoomTone(selectPauseNoise(s), hasPauses(s));
 }
 
 const checkOf = memoLast(

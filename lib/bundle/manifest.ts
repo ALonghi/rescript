@@ -21,7 +21,7 @@ import {
 import type { MediaKind } from "../media";
 import type { Insertion, ManualCut, Marker, SceneBoundary, SpeakerInfo, SpeedRegion, Word } from "../types";
 import { normalizeInsertions } from "../insertions";
-import { normalizeMarkers } from "../markers";
+import { anchoredMarkers, normalizeMarkers } from "../markers";
 import { normalizeSpeedRegions } from "../speed";
 import { normalizeCaptionSettings, type CaptionSettings } from "../captionStyle";
 import { normalizeAudioSettings, type AudioSettings } from "../audio/settings";
@@ -85,14 +85,34 @@ export interface BundleProject {
    */
   audio?: AudioSettings;
   volumeRegions?: VolumeRegion[];
-  /** Pauses and copies added to the edit, when it has any. Read leniently (normalizeInsertions). */
+  /**
+   * Pauses and copies added to the edit, when it has any. Read leniently, and
+   * copies kept inside the media (normalizeInsertions with `duration`).
+   */
   insertions?: Insertion[];
   /** Speed set on stretches, when it has any (normalizeSpeedRegions). */
   speedRegions?: SpeedRegion[];
-  /** Markers, when it has any (normalizeMarkers). */
+  /** Markers, when it has any (normalizeMarkers); none inside an insertion the project doesn't have (anchoredMarkers). */
   markers?: Marker[];
   /** Library poster frame (JPEG/PNG data URL), when the project had one. */
   thumbnail?: string;
+}
+
+/**
+ * A project's pauses, copies and markers as a bundle carries them, on the
+ * way out and on the way in: copies inside the media, and markers inside
+ * only the insertions there are. Null for a list the project doesn't have.
+ */
+function editAnchors(
+  insertions: unknown,
+  markers: unknown,
+  duration: number
+): { insertions: Insertion[] | null; markers: Marker[] | null } {
+  const kept = insertions === undefined ? null : normalizeInsertions(insertions, duration);
+  return {
+    insertions: kept,
+    markers: markers === undefined ? null : anchoredMarkers(normalizeMarkers(markers), kept ?? []),
+  };
 }
 
 /** The project's media, described whether or not the bundle carries it. */
@@ -329,10 +349,12 @@ function parseProject(value: unknown, notices: ManifestNotice[]): BundleProject 
   const updatedAt =
     p.updatedAt === undefined ? createdAt : num(p.updatedAt, "project.updatedAt", 0, 8.64e15);
   const thumbnail = parseThumbnail(p.thumbnail);
+  const duration = num(p.duration, "project.duration", 0, L.seconds);
+  const edit = editAnchors(p.insertions, p.markers, duration);
   return {
     name,
     mediaKind: p.mediaKind,
-    duration: num(p.duration, "project.duration", 0, L.seconds),
+    duration,
     // Settings a newer Rescript may have more values for (a new speech model,
     // a new language) fall back to the defaults instead of refusing the file,
     // and say so (see ManifestNotice).
@@ -357,9 +379,9 @@ function parseProject(value: unknown, notices: ManifestNotice[]): BundleProject 
     ...(p.volumeRegions !== undefined
       ? { volumeRegions: normalizeVolumeRegions(p.volumeRegions) }
       : {}),
-    ...(p.insertions !== undefined ? { insertions: normalizeInsertions(p.insertions) } : {}),
+    ...(edit.insertions ? { insertions: edit.insertions } : {}),
     ...(p.speedRegions !== undefined ? { speedRegions: normalizeSpeedRegions(p.speedRegions) } : {}),
-    ...(p.markers !== undefined ? { markers: normalizeMarkers(p.markers) } : {}),
+    ...(edit.markers ? { markers: edit.markers } : {}),
     ...(thumbnail ? { thumbnail } : {}),
   };
 }
@@ -510,6 +532,7 @@ export function buildManifest(
     project.thumbnail && THUMBNAIL_RE.test(project.thumbnail) && project.thumbnail.length <= L.thumbnail
       ? project.thumbnail
       : undefined;
+  const edit = editAnchors(project.insertions ?? [], project.markers ?? [], project.duration);
   return {
     format: BUNDLE_FORMAT,
     schemaVersion: BUNDLE_SCHEMA_VERSION,
@@ -540,13 +563,11 @@ export function buildManifest(
       ...(project.volumeRegions && project.volumeRegions.length > 0
         ? { volumeRegions: normalizeVolumeRegions(project.volumeRegions) }
         : {}),
-      ...(project.insertions && project.insertions.length > 0
-        ? { insertions: normalizeInsertions(project.insertions) }
-        : {}),
+      ...(edit.insertions && edit.insertions.length > 0 ? { insertions: edit.insertions } : {}),
       ...(project.speedRegions && project.speedRegions.length > 0
         ? { speedRegions: normalizeSpeedRegions(project.speedRegions) }
         : {}),
-      ...(project.markers && project.markers.length > 0 ? { markers: normalizeMarkers(project.markers) } : {}),
+      ...(edit.markers && edit.markers.length > 0 ? { markers: edit.markers } : {}),
       ...(thumbnail ? { thumbnail } : {}),
     },
     media: {

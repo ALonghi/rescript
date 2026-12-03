@@ -331,6 +331,8 @@ export const fr: Record<MessageKey, string> = {
     "Projet de montage vidéo Blender (.blend, Blender 5.2+) — enregistrez-le dans le même dossier que le média d’origine.",
   "export.aafOverCap":
     "Ce montage a {count} clips ; AAF en prend en charge jusqu’à {max}. Utilisez Resolve, Premiere, Final Cut, Reaper ou EDL Samplitude.",
+  "export.aafOverPauses":
+    "Ce montage a des pauses à {count} endroits ; AAF en prend en charge jusqu’à {max}. Utilisez Resolve, Premiere, Final Cut, Reaper ou EDL Samplitude.",
   "export.preparing": "Préparation…",
   "import.reading": "Lecture de la transcription…",
   "import.importing": "Importation…",

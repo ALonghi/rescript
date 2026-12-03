@@ -331,6 +331,8 @@ export const es: Record<MessageKey, string> = {
     "Proyecto de edición de vídeo de Blender (.blend, Blender 5.2+) — guárdalo en la misma carpeta que el archivo original.",
   "export.aafOverCap":
     "Esta edición tiene {count} clips; AAF admite hasta {max}. Usa Resolve, Premiere, Final Cut, Reaper o EDL de Samplitude.",
+  "export.aafOverPauses":
+    "Esta edición tiene pausas en {count} puntos; AAF admite hasta {max}. Usa Resolve, Premiere, Final Cut, Reaper o EDL de Samplitude.",
   "export.preparing": "Preparando…",
   "import.reading": "Leyendo transcripción…",
   "import.importing": "Importando…",

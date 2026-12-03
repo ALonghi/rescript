@@ -7,8 +7,11 @@
  * Run: bun tests/markers-speed-test.ts
  */
 import { editClock, trackClock } from "../lib/clocks";
+import { intoPieces, pauseCarved } from "../lib/insertionCarry";
 import { copyInsertion, placeInsertions } from "../lib/insertions";
 import {
+  anchoredMarkers,
+  carryMarkers,
   cleanMarkerName,
   MAX_MARKER_NAME,
   markerAnchorAt,
@@ -109,6 +112,36 @@ function near(a: number, b: number, msg: string) {
   );
   eq(normalizeMarkers("nope"), [], "not a list");
   console.log("names: ok");
+}
+
+// --- markers carried through edits of the pauses and copies they're in ---------------------------
+{
+  const insertions: Insertion[] = [{ id: 1, at: 2, duration: 1, fill: { kind: "pause" } }, copyInsertion(5, 7, { start: 1, end: 3 })];
+  const list: Marker[] = [
+    { id: 1, name: "A", at: 1 },
+    { id: 2, name: "B", at: 2, insertion: 1, offset: 0.5 },
+    { id: 3, name: "C", at: 4, insertion: 9, offset: 0.5 },
+  ];
+  // Inside an insertion the edit doesn't have (a save from before, a stale anchor): on the recording.
+  eq(anchoredMarkers(list, insertions), [list[0], list[1], { id: 3, name: "C", at: 4 }], "back on the recording at its time");
+  const fine = list.slice(0, 2);
+  assert(anchoredMarkers(fine, insertions) === fine, "none of them: the same array");
+  // Carried into another insertion: its time is that one's (the list kept in time order).
+  const moved = carryMarkers(list, (id, offset) => (id === 1 ? { id: 5, offset: offset * 2 } : undefined), insertions);
+  eq(moved, [list[0], list[2], { id: 2, name: "B", at: 7, insertion: 5, offset: 1 }], "into copy 5, in order");
+  assert(carryMarkers(list, () => undefined, insertions) === list, "nothing carried: the same array");
+  assert(carryMarkers(fine, () => ({ id: 1, offset: 0.5 + 1e-12 }), insertions) === fine, "carried to where it is: the same array");
+
+  // A copy's points go by source time: onto the piece playing that second, else to the junction.
+  const copy = copyInsertion(7, 0, { start: 20, end: 30 });
+  const pieces = [copyInsertion(7, 0, { start: 20, end: 22 }), copyInsertion(8, 0, { start: 25, end: 30 }, 2)];
+  const into = intoPieces(copy, pieces);
+  eq([into(1), into(8), into(4), into(99)], [{ id: 7, offset: 1 }, { id: 8, offset: 1.5 }, { id: 8, offset: 0 }, { id: 8, offset: 2.5 }], "kept, sped up, cut away, past the end");
+  eq(intoPieces(copy, [])(1), null, "none left");
+  // A pause's by how far in: [1, 1.5] of a 2 s pause taken out.
+  const carved = pauseCarved({ id: 1, at: 0, duration: 2, fill: { kind: "pause" } }, 1, 1.5, { id: 1, at: 0, duration: 1.5, fill: { kind: "pause" } });
+  eq([carved(0.5), carved(1.2), carved(1.8)], [{ id: 1, offset: 0.5 }, { id: 1, offset: 1 }, { id: 1, offset: 1.3 }], "before, in it, after");
+  console.log("carried markers: ok");
 }
 
 console.log("ALL MARKERS AND SPEED TESTS PASSED");

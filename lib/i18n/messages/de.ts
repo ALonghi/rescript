@@ -331,6 +331,8 @@ export const de: Record<MessageKey, string> = {
     "Blender-Videoschnittprojekt (.blend, Blender 5.2+) — im selben Ordner wie die Originaldatei speichern.",
   "export.aafOverCap":
     "Dieser Schnitt hat {count} Clips; AAF unterstützt bis zu {max}. Nutze Resolve, Premiere, Final Cut, Reaper oder Samplitude-EDL.",
+  "export.aafOverPauses":
+    "Dieser Schnitt hat an {count} Stellen Pausen; AAF unterstützt bis zu {max}. Nutze Resolve, Premiere, Final Cut, Reaper oder Samplitude-EDL.",
   "export.preparing": "Wird vorbereitet…",
   "import.reading": "Transkript wird gelesen…",
   "import.importing": "Import läuft…",

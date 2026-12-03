@@ -3,8 +3,11 @@
  * playhead is in the edit's sequence — on the recording, in a cut, inside a
  * pause or a copy — what follows the end of each piece (play on, hold, jump,
  * end), where the standby element waits for the next jump, when a hidden tab
- * should wake, the stretch Play Around plays, and where the playhead goes
- * when an edit or an undo changes the pause or copy it's in.
+ * should wake, the stretch Play Around plays and when a played stretch is
+ * over (a jump right after it, the edit's end), a pause's clock when the
+ * speed changes under it, whose room tone plays (a pause's, not a copy's;
+ * one element's), and where the playhead goes when an edit or an undo
+ * changes the pause or copy it's in.
  * Run: bun tests/sequence-playback-test.ts
  */
 import { editClock } from "../lib/clocks";
@@ -14,15 +17,20 @@ import { editSequence } from "../lib/sequence";
 import {
   aroundWindow,
   continues,
+  heldPause,
+  holdAtRate,
   holdFrame,
+  holdOffset,
   locate,
   nextJump,
   playheadAfterEdit,
   playheadAt,
+  rangeWindow,
   spotAtEdited,
   spotEdited,
   stepAfter,
   wakeIn,
+  windowEnd,
 } from "../lib/sequencePlayback";
 import { rateMap } from "../lib/speed";
 import type { Insertion, TimeRange } from "../lib/types";
@@ -113,6 +121,57 @@ eq(
   eq(aroundWindow(1, 12), { from: 0, to: 3, loop: false, back: 1 }, "not before the start");
   eq(aroundWindow(11, 12), { from: 9, to: 12, loop: false, back: 11 }, "nor past the end");
   console.log("wake and play around: ok");
+}
+
+// --- a played stretch's end (Play Range, Play Around) ---------------------------------------------
+{
+  // Copy to Start: [6, 7] of a 10 s recording plays first, then the recording from 0.
+  const startCopy = editSequence(getKeepRanges([], 10), placeInsertions([copyInsertion(3, 0, { start: 6, end: 7 })], [], 10), rateMap([]));
+  eq(stepAfter(startCopy, 0), { kind: "jump", index: 1 }, "out of the copy: a jump");
+  // Play Range on the copy ends right where that jump starts: round again from
+  // the copy's start, decided at the copy's end, before anything moves on (and
+  // hands playback to the other element only to undo it).
+  const range = rangeWindow(0, 1);
+  eq(windowEnd(startCopy, range, 1), { kind: "loop", from: { index: 0, offset: 0 } }, "Play Range on a copy before a jump: round again");
+  eq(windowEnd(startCopy, range, 0.9995), { kind: "loop", from: { index: 0, offset: 0 } }, "within a millisecond of its end");
+  eq(windowEnd(startCopy, range, 0.99), null, "short of its end: plays on");
+  eq(windowEnd(startCopy, null, 1), null, "no stretch: plays on");
+  eq(windowEnd(startCopy, { from: 0, to: 1, loop: false, back: 0.5 }, 1), { kind: "stop", back: { index: 0, offset: 0.5 } }, "once: stop, back");
+
+  // Stretches reaching the edit's end: the playhead gets no further than its
+  // last piece's end, which is where they end.
+  near(startCopy.length, 11, "the edit with the copy");
+  eq(windowEnd(startCopy, aroundWindow(10.5, startCopy.length), 11), { kind: "stop", back: { index: 1, offset: 9.5 } }, "Play Around at the end: back to its point");
+  eq(windowEnd(startCopy, rangeWindow(9, 11), 11), { kind: "loop", from: { index: 1, offset: 8 } }, "a range up to the end: round again");
+  eq(windowEnd(startCopy, { from: 9, to: 20, loop: true }, 11), { kind: "loop", from: { index: 1, offset: 8 } }, "one an edit cut short: ends at the end");
+  eq(windowEnd(startCopy, { from: 12, to: 20, loop: true }, 11), { kind: "stop", back: { index: 1, offset: 10 } }, "no room left to go round: stop");
+  eq(windowEnd(SEQ, aroundWindow(1, SEQ.length), 2.9), null, "in the middle: plays on");
+  console.log("played stretches: ok");
+}
+
+// --- a pause's clock, and the speed changing under it ----------------------------------------------
+{
+  const clock = { from: 0.2, startedAt: 1000, rate: 1 };
+  near(holdOffset(clock, 1500), 0.7, "half a second on");
+  near(holdOffset(clock, 900), 0.2, "never before it started");
+  assert(holdAtRate(clock, 1500, 1) === clock, "same speed: the same clock");
+  const faster = holdAtRate(clock, 1500, 2);
+  near(holdOffset(faster, 1500), 0.7, "the speed changing doesn't move the playhead");
+  near(holdOffset(faster, 1600), 0.9, "from then on, twice as fast (not 1.4: the time held before at 1×)");
+  near(holdOffset(holdAtRate(faster, 1800, 0.5), 2000), 1.4, "and slower again");
+  console.log("hold clock: ok");
+}
+
+// --- whose room tone plays: the pause the playhead is in, from the element showing it ---------------
+{
+  const playingIn = (id: number, videoEl: string | null = "shown") => ({ playing: true, insertPlayhead: { id, offset: 0.3 }, videoEl });
+  eq(heldPause(PLACED, playingIn(1), "shown")?.id, 1, "in a pause, playing: its room tone");
+  eq(heldPause(PLACED, playingIn(2), "shown"), null, "in a copy: the recording plays, no room tone");
+  eq(heldPause(PLACED, playingIn(1), "standby"), null, "not from the standby element too (twice as loud as the export)");
+  eq(heldPause(PLACED, { ...playingIn(1), playing: false }, "shown"), null, "stopped: none");
+  eq(heldPause(PLACED, { playing: true, insertPlayhead: null, videoEl: "shown" }, "shown"), null, "on the recording: none");
+  eq(heldPause(PLACED, playingIn(99), "shown"), null, "one that's gone: none");
+  console.log("pause room tone: ok");
 }
 
 // --- the playhead after an edit changes the pause or copy it's in ---------------------------------

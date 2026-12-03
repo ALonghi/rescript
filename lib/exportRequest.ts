@@ -10,7 +10,7 @@
 import { parseCaptionBurnIn, type CaptionBurnIn } from "./captionAss";
 import { parseChapters, type Chapter } from "./chapters";
 import { MAX_RATE, MIN_RATE } from "./speed";
-import { MAX_CURVE_GAIN, parseAudioRequest, type AudioRequest } from "./audio/exportGraph";
+import { holdLongEnough, MAX_CURVE_GAIN, parseAudioRequest, type AudioRequest } from "./audio/exportGraph";
 import {
   AUDIO_FORMATS,
   MAX_HOLD_S,
@@ -63,12 +63,16 @@ function isPositiveInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
-/** A hold from across a process boundary: undefined for none, null when malformed. */
+/**
+ * A hold from across a process boundary: undefined for none, null when
+ * malformed. At least a pause at its shortest (`MIN_HOLD_S`), as every hold
+ * the edit makes is.
+ */
 function parseHold(value: unknown): Hold | null | undefined {
   if (value === undefined) return undefined;
   if (!value || typeof value !== "object") return null;
   const { seconds, tone } = value as Record<string, unknown>;
-  if (!isFiniteNonNegative(seconds) || seconds <= 0 || seconds > MAX_HOLD_S) return null;
+  if (!isFiniteNonNegative(seconds) || !holdLongEnough(seconds) || seconds > MAX_HOLD_S) return null;
   if (tone === undefined) return { seconds };
   if (!isFiniteNonNegative(tone) || tone > MAX_CURVE_GAIN) return null;
   return { seconds, tone };

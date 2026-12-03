@@ -1,18 +1,18 @@
 "use client";
 
 import { Fragment, memo, useMemo, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { cutRangeAt, isWordCutOut } from "@/lib/edits";
+import { isWordCutOut } from "@/lib/edits";
 import { isDisfluencyPlaceholder } from "@/lib/disfluencies";
 import { useEditorStore } from "@/lib/store";
-import type { ClipSegment, TimeRange, Word } from "@/lib/types";
+import type { TimeRange, Word } from "@/lib/types";
 import { useI18n } from "../I18nProvider";
 import { MIN_CHIP_PX, RULER_H, spanPieces, WORDBAR_H, type TrackScale } from "./geometry";
 
 /**
  * The word lane: a chip per word in view, struck through when it's cut. A
- * press seeks to the word; a click selects it (the transcript mirrors that),
- * kept words their clip too and cut ones their cut, so Delete / Restore act
- * on them; a drag across chips selects those words. Zoomed in far enough
+ * press seeks to the word; a click selects it as clicking it in the
+ * transcript does (its range, so the keys and the menu act on the word, cut
+ * or kept); a drag across chips selects those words. Zoomed in far enough
  * (`showHandles`), a chip's edges retime it.
  */
 function TimelineWordChips({
@@ -20,7 +20,6 @@ function TimelineWordChips({
   scrollLeft,
   width,
   cuts,
-  clips,
   showHandles,
   onEdgeDown,
   onChipDown,
@@ -30,11 +29,10 @@ function TimelineWordChips({
   /** Visible width, for culling. */
   width: number;
   cuts: TimeRange[];
-  clips: ClipSegment[];
   showHandles: boolean;
   onEdgeDown: (e: ReactPointerEvent, word: Word, edge: "start" | "end") => void;
-  /** A press on a chip's body: `click` is what a click on it selects. */
-  onChipDown: (e: ReactPointerEvent, word: Word, click: () => void) => void;
+  /** A press on a chip's body. */
+  onChipDown: (e: ReactPointerEvent, word: Word) => void;
 }) {
   const { t } = useI18n();
   const words = useEditorStore((s) => s.words);
@@ -104,25 +102,7 @@ function TimelineWordChips({
                 // The chip body seeks to the word's start and, as a click, selects it
                 // (a drag selects the words it crosses); an edge retimes it.
                 if (e.button !== 0 || (e.target as HTMLElement).dataset.edge) return;
-                onChipDown(e, w, () => {
-                  const store = useEditorStore.getState();
-                  store.setSelectedWords([w.id]);
-                  if (cutOut) {
-                    const cut = cutRangeAt(w.start + (w.end - w.start) / 2, cuts);
-                    const cutIdx = cut
-                      ? cuts.findIndex((c) => Math.abs(c.start - cut.start) < 1e-4 && Math.abs(c.end - cut.end) < 1e-4)
-                      : -1;
-                    if (cutIdx >= 0) store.setSelectedCutIndex(cutIdx);
-                    else {
-                      store.setSelectedCutIndex(null);
-                      store.setSelectedClipIndex(null);
-                    }
-                  } else {
-                    const clip = clips.find((c) => w.start >= c.start && w.start < c.end);
-                    store.setSelectedClipIndex(clip?.index ?? null);
-                    store.setSelectedCutIndex(null);
-                  }
-                });
+                onChipDown(e, w);
               }}
             >
               <span className="pointer-events-none min-w-0 flex-1 truncate px-1.5">{w.text}</span>

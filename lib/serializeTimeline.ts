@@ -5,10 +5,11 @@
  *
  * XML / FCPXML go through @chatoctopus/timeline writers (imported from dist
  * subpaths to avoid pulling the Node-only ffprobe helper into the browser
- * bundle), then get the speed and markers those don't write
- * (lib/interchange/nleExtras.ts). AAF and Blender `.blend` are produced by
- * patching vendored scaffolds. Reaper `.rpp` and Samplitude `.edl` are
- * written as plain text.
+ * bundle), given each clip's source range in source time; then every clip
+ * and gap is put where it plays, with the speed and markers those writers
+ * don't write (lib/interchange/nleExtras.ts). AAF and Blender `.blend` are
+ * produced by patching vendored scaffolds. Reaper `.rpp` and Samplitude
+ * `.edl` are written as plain text.
  *
  * What each format carries:
  * - FCPXML: speed as a `timeMap`, pauses as gaps, markers as chapter markers.
@@ -19,7 +20,8 @@
  * - AAF (Pro Tools): pauses as Filler. No speed: a clip keeps its place and
  *   length, its source playing at 1× (time-stretch it there).
  * - Samplitude EDL, Blender: no speed either, as AAF. Blender holds the frame
- *   through a pause; Samplitude leaves a gap.
+ *   through a pause, and where a slowed clip's source runs out before its
+ *   place does (lib/blend/writeBlend.ts); Samplitude leaves a gap.
  */
 
 import { writeFCPXML } from "../node_modules/@chatoctopus/timeline/dist/fcpxml/writer.js";
@@ -37,7 +39,15 @@ import {
 } from "@/lib/aaf/patchAaf";
 import { writeBlendProject } from "@/lib/blend/writeBlend";
 import type { FrameRate, HeldRange } from "@/lib/exportArgs";
-import { addFcpxmlExtras, addXmemlExtras, spineOf, type NleMarker } from "@/lib/interchange/nleExtras";
+import {
+  addFcpxmlExtras,
+  addXmemlExtras,
+  frameSpine,
+  mediaFrames,
+  spineOf,
+  type FrameItem,
+  type NleMarker,
+} from "@/lib/interchange/nleExtras";
 import { gridLengths } from "@/lib/interchange/recordGrid";
 
 export type TimelineExportFormat =
@@ -114,10 +124,9 @@ function frameRateRational(frameRate: TimelineFrameRate) {
   return FRAME_RATES[frameRate] ?? FRAME_RATES["30"];
 }
 
-function secondsToRational(seconds: number, frameRate: TimelineFrameRate) {
-  const fr = frameRateRational(frameRate);
-  const frames = Math.max(0, Math.round(seconds * (fr.num / fr.den)));
-  return rational(frames * fr.den, fr.num);
+/** The edit's clips and gaps on the frame grid of `options.frameRate` (lib/interchange/nleExtras.ts). */
+function spineFor(options: TimelineExportOptions): FrameItem[] {
+  return frameSpine(options.keepRanges, frameRateRational(options.frameRate), options.duration);
 }
 
 /** file:// URL that NLEs can attempt to resolve; users usually relink by name. */
@@ -131,7 +140,18 @@ export function mediaFileUrl(fileName: string, forResolve = false): string {
     : `file:///${encoded}`;
 }
 
+/**
+ * The edit as @chatoctopus/timeline's model has it: each clip with its source
+ * range in source time, each gap its length. That model has no speed — a
+ * clip's source length is also its length on the timeline — so where a
+ * retimed clip plays, and everything after it, is put right in the written
+ * file (lib/interchange/nleExtras.ts).
+ */
 export function buildNleTimeline(options: TimelineExportOptions): Timeline {
+  return timelineOf(options, spineFor(options));
+}
+
+function timelineOf(options: TimelineExportOptions, spine: readonly FrameItem[]): Timeline {
   const {
     keepRanges,
     duration,
@@ -150,51 +170,37 @@ export function buildNleTimeline(options: TimelineExportOptions): Timeline {
   }
 
   const fr = frameRateRational(frameRate);
-  const available = {
-    startTime: ZERO,
-    duration: secondsToRational(Math.max(duration, 0.001), frameRate),
-  };
-
   const onFrames = (frames: number) => rational(frames * fr.den, fr.num);
-  const makeClip = (range: HeldRange, index: number, frames: number, kind: "video" | "audio") => {
-    const startTime = secondsToRational(range.start, frameRate);
-    // Its length on the timeline; a retimed clip's speed is added after (nleExtras).
-    const clipDur = onFrames(frames);
-    return {
-      kind: "clip" as const,
-      name: `${mediaFileName} ${index + 1}`,
-      mediaReference: {
-        type: "external" as const,
-        name: mediaFileName,
-        targetUrl: mediaFileUrl(mediaFileName, false),
-        mediaKind: kind === "video" ? ("video" as const) : ("audio" as const),
-        availableRange: available,
-        streamInfo: {
-          hasVideo: withVideo,
-          hasAudio: withAudio,
-          width,
-          height,
-          frameRate: fr,
-          audioRate,
-          audioChannels: withAudio ? 2 : 0,
-        },
-      },
-      sourceRange: { startTime, duration: clipDur },
-    };
-  };
+  const available = { startTime: ZERO, duration: onFrames(mediaFrames(duration, fr)) };
 
-  // Clips and gaps where they play, on the frame grid (lib/interchange/recordGrid.ts).
-  const spine = spineOf(keepRanges);
-  const frames = gridLengths(
-    spine.map((item) => ({ seconds: item.length, min: item.kind === "clip" ? 1 : 0 })),
-    fr.num / fr.den
-  );
+  const makeClip = (clip: Extract<FrameItem, { kind: "clip" }>, index: number, kind: "video" | "audio") => ({
+    kind: "clip" as const,
+    name: `${mediaFileName} ${index + 1}`,
+    mediaReference: {
+      type: "external" as const,
+      name: mediaFileName,
+      targetUrl: mediaFileUrl(mediaFileName, false),
+      mediaKind: kind === "video" ? ("video" as const) : ("audio" as const),
+      availableRange: available,
+      streamInfo: {
+        hasVideo: withVideo,
+        hasAudio: withAudio,
+        width,
+        height,
+        frameRate: fr,
+        audioRate,
+        audioChannels: withAudio ? 2 : 0,
+      },
+    },
+    sourceRange: { startTime: onFrames(clip.sourceIn), duration: onFrames(clip.sourceFrames) },
+  });
+
   const items = (kind: "video" | "audio") => {
     let clip = 0;
-    return spine.map((item, i) =>
+    return spine.map((item) =>
       item.kind === "clip"
-        ? makeClip(item.range, clip++, frames[i], kind)
-        : { kind: "gap" as const, sourceRange: { startTime: ZERO, duration: onFrames(frames[i]) } }
+        ? makeClip(item, clip++, kind)
+        : { kind: "gap" as const, sourceRange: { startTime: ZERO, duration: onFrames(item.frames) } }
     );
   };
   const tracks: Timeline["tracks"] = [];
@@ -259,7 +265,8 @@ export function serializeTimelineXml(
   options: TimelineExportOptions,
   format: TimelineXmlFormat
 ): string {
-  const timeline = buildNleTimeline(options);
+  const spine = spineFor(options);
+  const timeline = timelineOf(options, spine);
   const fps = frameRateRational(options.frameRate);
   const markers = options.markers ?? [];
   if (format === "resolve") {
@@ -272,9 +279,9 @@ export function serializeTimelineXml(
         }
       }
     }
-    return addXmemlExtras(writeXMEML(timeline), options.keepRanges, markers, fps);
+    return addXmemlExtras(writeXMEML(timeline), spine, markers, fps);
   }
-  if (format === "premiere") return addXmemlExtras(writeXMEML(timeline), options.keepRanges, markers, fps);
+  if (format === "premiere") return addXmemlExtras(writeXMEML(timeline), spine, markers, fps);
 
   // A single FCP asset-clip carries both the video and the audio of its asset.
   // Our parallel V1/A1 tracks are the same media over the same ranges, so
@@ -283,7 +290,7 @@ export function serializeTimelineXml(
   if (timeline.tracks.length > 1) {
     timeline.tracks = timeline.tracks.filter((t) => t.kind === "video");
   }
-  return addFcpxmlExtras(stripFcpxmlModDate(writeFCPXML(timeline)), options.keepRanges, markers, fps, options.duration);
+  return addFcpxmlExtras(stripFcpxmlModDate(writeFCPXML(timeline)), spine, markers, fps, options.duration);
 }
 
 function escapeRppString(value: string): string {
@@ -505,7 +512,8 @@ export async function serializeTimelineBlend(
   options: TimelineExportOptions
 ): Promise<Blob> {
   return writeBlendProject({
-    keepRanges: atNormalSpeed(options.keepRanges),
+    // At their speed: Blender has none, so its plan gives each its place in the render, its source at 1×.
+    keepRanges: options.keepRanges,
     duration: options.duration,
     mediaFileName: options.mediaFileName,
     frameRate: options.sourceFrameRate ?? frameRateRational(options.frameRate),

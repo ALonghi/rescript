@@ -8,11 +8,17 @@
  * one place or not in its own: its own place while that's kept (a duplicate
  * elsewhere doesn't take it); else the first copy that plays it (a moved
  * section takes its markers along); else the junction its cut leaves.
+ *
+ * One inside a pause or a copy goes with what it marks when an edit splits,
+ * trims, re-speeds or moves that insertion ({@link carryMarkers}), and back
+ * on the recording at its own time when the insertion goes: no marker ever
+ * names an insertion the edit doesn't have.
  */
 import { tidyChapters, type Chapter } from "./chapters";
 import type { EditClock, TrackClock } from "./clocks";
+import { goneCarry, type Carry } from "./insertionCarry";
 import { isCopy, type PlacedInsertion } from "./insertions";
-import type { Marker } from "./types";
+import type { Insertion, Marker } from "./types";
 
 /** More markers than any edit has; caps what a saved project or bundle may carry. */
 export const MAX_MARKERS = 2000;
@@ -48,6 +54,46 @@ export function normalizeMarkers(raw: unknown): Marker[] {
     });
   }
   return out.sort((a, b) => a.at - b.at);
+}
+
+/** The order markers are kept in: by time, then by id. */
+export function markerOrder(a: Marker, b: Marker): number {
+  return a.at - b.at || a.id - b.id;
+}
+
+/**
+ * The markers after an edit that changed insertions, `carry` saying where
+ * the points inside them went: a marker inside one goes with its point, into
+ * an insertion of `insertions` (the list after the edit), or back on the
+ * recording at its own time when there's none. The same array when no marker
+ * moves.
+ */
+export function carryMarkers(markers: Marker[], carry: Carry, insertions: readonly Insertion[]): Marker[] {
+  let changed = false;
+  const out = markers.map((m) => {
+    if (m.insertion === undefined) return m;
+    const to = carry(m.insertion, m.offset ?? 0);
+    if (to === undefined) return m;
+    const into = to && insertions.find((i) => i.id === to.id);
+    if (!to || !into) {
+      changed = true;
+      return { id: m.id, name: m.name, at: m.at };
+    }
+    if (into.id === m.insertion && Math.abs(to.offset - (m.offset ?? 0)) < 1e-9) return m;
+    changed = true;
+    // Moved into another insertion, its own time (should that one go too) is where that one is.
+    return { id: m.id, name: m.name, at: into.id === m.insertion ? m.at : into.at, insertion: into.id, offset: to.offset };
+  });
+  return changed ? out.sort(markerOrder) : markers;
+}
+
+/**
+ * `markers` with each one inside a pause or copy that isn't among
+ * `insertions` back on the recording, at its own time. The same array when
+ * there's none.
+ */
+export function anchoredMarkers(markers: Marker[], insertions: readonly Insertion[]): Marker[] {
+  return carryMarkers(markers, goneCarry(insertions), insertions);
 }
 
 /** Whether two marker lists say the same thing. */

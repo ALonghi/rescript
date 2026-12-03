@@ -36,7 +36,11 @@ const AUDIO_ONLY_FRAME_RATE: FrameRate = { num: 1000, den: 1 };
 const LINK_POINTERS = new Set(["next", "prev", "seq1", "seq2", "seq3"]);
 
 export interface BlendExportInput {
-  /** Kept ranges; a pause held around one holds its frame here too (lib/insertions.ts). */
+  /**
+   * The ranges in play order, at their speed (lib/sequence.ts `exportRanges`);
+   * a pause held around one holds its frame here too (lib/insertions.ts).
+   * Blender gets no speed: see {@link planBlendStrips}.
+   */
   keepRanges: HeldRange[];
   /** Original media duration in seconds. */
   duration: number;
@@ -73,11 +77,18 @@ export interface BlendTimelinePlan {
 }
 
 /**
- * Frame-accurate placement of each keep range, mirroring buildVideoExport.
- * The cut times are rounded to milliseconds as ffmpeg receives them; `trim`
- * keeps the frames whose timestamp t satisfies start ≤ t < end, never past the
- * source's last frame; `concat` starts each segment when the longer of its
- * streams ends, and the encoder rounds that onto the output frame grid.
+ * Frame-accurate placement of each range, mirroring buildVideoExport. The
+ * cut times are rounded to milliseconds as ffmpeg receives them; `trim` keeps
+ * the frames whose timestamp t satisfies start ≤ t < end, never past the
+ * source's last frame; a range at another speed plays them over 1/rate as
+ * many frames, and its audio over (end − start)/rate seconds; `concat` starts
+ * each segment when the longer of its streams ends, and the encoder rounds
+ * that onto the output frame grid.
+ *
+ * Blender has no speed: a range at another speed keeps that place, its
+ * source playing at 1× from its cut for as long as the place lasts and the
+ * media goes. Where the media ends first, the last frame is held to the next
+ * clip (as through a pause) and the sound stops.
  */
 export function planBlendStrips(
   keepRanges: HeldRange[],
@@ -92,24 +103,30 @@ export function planBlendStrips(
   for (const r of keepRanges) {
     // A pause opening the edit: the first clip's first frame is held through it (`leadFrames`, below).
     elapsed += (r.holdBefore?.seconds ?? 0) * fps;
+    const speed = r.rate ?? 1;
     const start = Number(r.start.toFixed(3));
     const end = Number(r.end.toFixed(3));
     const sourceIn = Math.max(0, firstFrameAtOrAfter(start));
-    const sourceOut = Math.max(sourceIn, Math.min(sourceFrames, firstFrameAtOrAfter(end)));
-    const frames = sourceOut - sourceIn;
-    const audioFrames = withAudio ? (end - start) * fps : 0;
+    // What the render plays: the frames its trim keeps and its audio, at the range's speed.
+    const trimmed = Math.max(sourceIn, Math.min(sourceFrames, firstFrameAtOrAfter(end))) - sourceIn;
+    const audioFrames = withAudio ? ((end - start) / speed) * fps : 0;
+    const place = Math.max(trimmed / speed, audioFrames);
+    // At 1×, those frames; at another speed, the source at 1× for as much of the place as the media has.
+    const frames = speed === 1 ? trimmed : Math.min(Math.floor(place + 1e-6), Math.max(0, sourceFrames - sourceIn));
     if (frames === 0 && audioFrames <= 0) continue;
+    // The media's end, which a range's own end never passes.
+    const mediaEnd = Math.max(end, sourceFrames / fps);
     clips.push({
       sourceIn,
-      sourceOut,
+      sourceOut: sourceIn + frames,
       timelineStart: 1 + Math.round(elapsed + 1e-6),
       holdFrames: 0,
       leadFrames: 0,
       soundIn: start * fps,
-      soundFrames: Math.floor(audioFrames + 1e-6),
+      soundFrames: Math.floor(Math.min(audioFrames, (mediaEnd - start) * fps) + 1e-6),
     });
     // A pause after it: the clip's last frame stays up through it (`holdFrames`, below).
-    elapsed += Math.max(frames, audioFrames) + (r.holdAfter?.seconds ?? 0) * fps;
+    elapsed += place + (r.holdAfter?.seconds ?? 0) * fps;
   }
   const length = Math.ceil(elapsed - 1e-6);
   // Each clip's last frame stays up until the next clip with video starts.

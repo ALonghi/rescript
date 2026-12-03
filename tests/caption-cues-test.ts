@@ -26,7 +26,7 @@ import {
   parseCaptionStyle,
   type CaptionStyle,
 } from "../lib/captionStyle";
-import { captionTracksByReader } from "../lib/captionReaders";
+import { captionTracksByLayer } from "../lib/captionReaders";
 import { getCutRanges, getKeepRanges, originalToEdited } from "../lib/edits";
 import { selectFrameEdited } from "../lib/editPlan";
 import { serializeTranscript } from "../lib/serializeTranscript";
@@ -192,7 +192,7 @@ function trackTests() {
   // An export burns it onto source frames: mapped back, the times are the words' own again.
   const keeps = getKeepRanges([pause], 5);
   const ranges = exportRanges(editSequence(keeps, [], NORMAL_SPEED));
-  const [onSource] = captionTracksByReader(cutTrack, ranges, assignReaders(ranges));
+  const [onSource] = captionTracksByLayer(cutTrack, ranges, assignReaders(ranges));
   eq(onSource.cues.length, 2, "one piece of the cue per range it spans");
   eq(onSource.cues[0].lines.flat().map((w) => w.start).slice(0, 3), words.slice(0, 3).map((w) => w.start), "word starts back in source time");
   near(onSource.cues[1].start, 3.95, "the second piece starts where its range does");
@@ -386,7 +386,7 @@ function copyAndSpeedTests() {
   eq(ranges.map((r) => [r.start, r.end]), [[0, 2.1], [1, 2.1], [2.1, 4]], "media, its copy, the rest");
   const plan = assignReaders(ranges);
   eq(plan.of, [0, 1, 0], "the copy reads the source again; the rest goes on from where the first reader is");
-  const tracks = captionTracksByReader(track, ranges, plan);
+  const tracks = captionTracksByLayer(track, ranges, plan);
   // Continuous speech: one cue of all six words, shown over both readers' frames.
   eq(track.cues.length, 1, "one cue across the source and its copy");
   const seek = plan.readers[1].seek;

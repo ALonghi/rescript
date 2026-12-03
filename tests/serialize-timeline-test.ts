@@ -13,8 +13,15 @@ import {
   aafItems,
   stripFcpxmlModDate,
 } from "../lib/serializeTimeline";
+import type { HeldRange } from "../lib/exportArgs";
+import { placeInsertions } from "../lib/insertions";
+import { frameSpine } from "../lib/interchange/nleExtras";
+import { editSequence, exportRanges } from "../lib/sequence";
+import { NORMAL_SPEED } from "../lib/speed";
 import {
   AAF_MAX_CLIPS,
+  AAF_MAX_FILLERS,
+  aafComponents,
   aafMediaFileUrl,
   aafPlacement,
   fitAafMediaName,
@@ -102,6 +109,22 @@ async function main() {
   paused[0] = { ...paused[0], holdBefore: { seconds: 0.5 } } as (typeof paused)[number];
   const sped = { ...paused[4], end: paused[4].start + 0.96, rate: 2 };
   const ranges = [...paused.slice(0, 4), sped, ...paused.slice(5)];
+  const spine = frameSpine(ranges, { num: fps, den: 1 }, 25);
+  let frames = 0;
+  let exact = 0.5;
+  let clip = 0;
+  for (const item of spine) {
+    assert(item.at === frames, "each item starts where the one before ends");
+    if (item.kind === "clip") {
+      assert(frames === Math.round(exact * fps), `clip ${clip + 1} starts on frame ${Math.round(exact * fps)}, not ${frames}`);
+      const r = ranges[clip++];
+      exact += (r.end - r.start) / (("rate" in r ? r.rate : 1) as number) + (r.holdAfter?.seconds ?? 0);
+    }
+    frames += item.frames;
+  }
+  assert(clip === 10, "ten clips");
+  assert(frames === Math.round(exact * fps), `timeline ends on frame ${Math.round(exact * fps)}, not ${frames}`);
+  // The writers' model: every item a whole number of frames, a clip its source range in source time.
   const timeline = buildNleTimeline({
     keepRanges: ranges,
     duration: 25,
@@ -110,21 +133,15 @@ async function main() {
     withVideo: true,
     withAudio: false,
   });
-  let frames = 0;
-  let exact = 0.5;
-  let clip = 0;
-  for (const item of timeline.tracks[0].items) {
+  timeline.tracks[0].items.forEach((item, i) => {
     const d = item.kind === "transition" ? null : item.sourceRange?.duration;
     assert(!!d && (d.num * fps) % d.den === 0, "every item a whole number of frames");
-    if (item.kind === "clip") {
-      assert(frames === Math.round(exact * fps), `clip ${clip + 1} starts on frame ${Math.round(exact * fps)}, not ${frames}`);
-      const r = ranges[clip++];
-      exact += (r.end - r.start) / (("rate" in r ? r.rate : 1) as number) + (r.holdAfter?.seconds ?? 0);
-    }
-    frames += (d!.num * fps) / d!.den;
-  }
-  assert(clip === 10, "ten clips");
-  assert(frames === Math.round(exact * fps), `timeline ends on frame ${Math.round(exact * fps)}, not ${frames}`);
+    const placed = spine[i];
+    const want = placed.kind === "clip" ? placed.sourceFrames : placed.frames;
+    assert((d!.num * fps) / d!.den === want, `item ${i + 1}: ${want} frames`);
+  });
+  const fast = spine.filter((item) => item.kind === "clip")[4];
+  assert(fast.kind === "clip" && fast.frames === 12 && fast.sourceFrames === 24, "the 2× clip: 12 frames on the timeline, 24 of source");
 
   // AAF: the same, its Fillers and clips on the grid, at least a frame each.
   const placed = aafPlacement(aafItems(ranges), "25");
@@ -398,6 +415,38 @@ async function main() {
   }
   assert(threw, "aaf rejects >64 clips");
   console.log("aaf clip cap: ok");
+}
+
+{
+  // The export dialog's check counts what the writer writes, from the same items: a clip per
+  // range — a pause inside one splits it in two — and a Filler per run of pauses.
+  const pausesIn = (n: number) => {
+    const pauses = Array.from({ length: n }, (_, i) => ({ id: i + 1, at: 1 + i, duration: 0.5, fill: { kind: "pause" as const } }));
+    return exportRanges(editSequence([{ start: 0, end: 100 }], placeInsertions(pauses, [], 100), NORMAL_SPEED));
+  };
+  const counts = (ranges: HeldRange[]) => JSON.stringify(aafComponents(aafItems(ranges)));
+  assert(
+    counts(pausesIn(40)) === JSON.stringify({ clips: 41, fillers: 40, overClips: false, overFillers: false }),
+    `forty pauses in one kept range: 41 clips and 40 Fillers (${counts(pausesIn(40))})`
+  );
+  assert(aafComponents(aafItems(pausesIn(AAF_MAX_CLIPS))).overClips, "sixty-four pauses in one range: a clip too many");
+  // A pause after each of 64 clips, and one opening the edit: one Filler too many.
+  const fillers = Array.from({ length: AAF_MAX_CLIPS }, (_, i) => ({
+    start: i,
+    end: i + 0.5,
+    holdAfter: { seconds: 0.5 },
+    ...(i === 0 ? { holdBefore: { seconds: 0.5 } } : {}),
+  }));
+  const over = aafComponents(aafItems(fillers));
+  assert(!over.overClips && over.overFillers && over.fillers === AAF_MAX_FILLERS + 1, `Fillers over the cap (${JSON.stringify(over)})`);
+  let message = "";
+  try {
+    await writeAafComposition({ items: aafItems(fillers), duration: 70, mediaFileName: "a.mp4", frameRate: "30", withVideo: true, withAudio: true });
+  } catch (err) {
+    message = err instanceof Error ? err.message : "";
+  }
+  assert(message.includes(String(AAF_MAX_FILLERS)), `the writer refuses the same (${message})`);
+  console.log("aaf limits counted as written: ok");
 }
 
 // Validate with pyaaf2 when available: RESCRIPT_AAF_PYTHON, the venv the

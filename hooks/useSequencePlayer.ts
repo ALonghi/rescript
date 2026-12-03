@@ -5,16 +5,19 @@ import { cutRangeAt, PLAYHEAD_EPSILON_S } from "@/lib/edits";
 import { selectCuts, selectEditClock, selectSequence } from "@/lib/editPlan";
 import type { EditSequence, HoldPiece, MediaPiece } from "@/lib/sequence";
 import {
+  holdAtRate,
   holdFrame,
+  holdOffset,
   locate,
   nextJump,
   playheadAt,
-  spotAtEdited,
-  spotEdited,
   stepAfter,
   wakeIn,
+  windowEnd,
+  type HoldClock,
   type Playhead,
   type SequenceSpot,
+  type WindowEnd,
 } from "@/lib/sequencePlayback";
 import { useEditorStore, type RetakePreview } from "@/lib/store";
 import { resumePreviewAudio } from "@/lib/audio/previewGain";
@@ -25,7 +28,7 @@ type Slot = 0 | 1;
 type Mode =
   | { kind: "idle" }
   | { kind: "media"; index: number; piece: MediaPiece }
-  | { kind: "hold"; index: number; piece: HoldPiece; from: number; startedAt: number };
+  | { kind: "hold"; index: number; piece: HoldPiece; clock: HoldClock };
 
 /** How far past a piece's end the element may be before it counts as ended there. */
 const END_EPS = 0.004;
@@ -58,7 +61,22 @@ interface PlayerState {
   retake: RetakePreview | null;
 }
 
+/** One tick's view of the edit: its sequence, the preview's speed, and the time (performance.now()). */
+interface Tick {
+  seq: EditSequence;
+  rate: number;
+  now: number;
+}
+
 const other = (slot: Slot): Slot => (slot === 0 ? 1 : 0);
+
+/**
+ * The element showing the edit. Read where it's used, never kept: a jump
+ * hands playback to the other element partway through a tick.
+ */
+function shown(p: PlayerState): HTMLMediaElement | null {
+  return p.els[p.active];
+}
 
 function write(p: PlayerState, head: Playhead): void {
   p.written = head;
@@ -70,6 +88,19 @@ function pauseOwn(p: PlayerState, el: HTMLMediaElement): void {
   if (el.paused) return;
   p.ownPause.add(el);
   el.pause();
+}
+
+/**
+ * Play `el` if it's paused. A play the browser refuses (no user gesture, no
+ * media) stops playback; one cut short by a pause doesn't: whoever paused
+ * it decides that (the player itself, or the viewer through `onPause`).
+ */
+function play(el: HTMLMediaElement): void {
+  if (!el.paused) return;
+  void el.play().catch((err: unknown) => {
+    if ((err as { name?: unknown } | null)?.name === "AbortError") return;
+    useEditorStore.getState().setPlaying(false);
+  });
 }
 
 /** Show `slot`'s element and make it the store's. */
@@ -93,6 +124,90 @@ function prefetch(p: PlayerState, seq: EditSequence, spot: SequenceSpot | null):
   pauseOwn(p, standby);
   standby.currentTime = jump.start;
   p.parked = { slot, start: jump.start };
+}
+
+/** Start playing (or holding) from `spot`. */
+function enter(p: PlayerState, c: Tick, spot: SequenceSpot): void {
+  const el = shown(p);
+  if (!el) return;
+  const piece = c.seq.pieces[spot.index];
+  if (piece.kind === "hold") {
+    pauseOwn(p, el);
+    const frame = holdFrame(c.seq, spot.index);
+    const at = spot.index > 0 ? Math.max(0, frame - HOLD_INSIDE_S) : frame;
+    if (Math.abs(el.currentTime - at) > 0.002) el.currentTime = at;
+    p.mode = { kind: "hold", index: spot.index, piece, clock: { from: spot.offset, startedAt: c.now, rate: c.rate } };
+    write(p, { currentTime: frame, insertPlayhead: { id: piece.insertion.id, offset: spot.offset } });
+    resumePreviewAudio();
+    return;
+  }
+  const t = piece.start + spot.offset * piece.rate;
+  if (Math.abs(el.currentTime - t) > 0.02) el.currentTime = t;
+  el.playbackRate = c.rate * piece.rate;
+  p.mode = { kind: "media", index: spot.index, piece };
+  play(el);
+  write(p, playheadAt(c.seq, spot));
+}
+
+/** Stop: both elements paused where they are, playback off. */
+function stop(p: PlayerState): void {
+  for (const el of p.els) if (el) pauseOwn(p, el);
+  p.mode = { kind: "idle" };
+  useEditorStore.setState({ playing: false, playWindow: null });
+}
+
+/** The piece at `index` is over: on to what follows it. */
+function advance(p: PlayerState, c: Tick, index: number): void {
+  const { seq, rate } = c;
+  const step = stepAfter(seq, index);
+  if (step.kind === "end") {
+    stop(p);
+    return;
+  }
+  const next = seq.pieces[step.index];
+  const el = shown(p);
+  if (!el || step.kind === "hold" || next.kind !== "media") {
+    enter(p, c, { index: step.index, offset: 0 });
+    return;
+  }
+  if (step.kind === "continue") {
+    el.playbackRate = rate * next.rate;
+    p.mode = { kind: "media", index: step.index, piece: next };
+    play(el);
+    write(p, playheadAt(seq, { index: step.index, offset: 0 }));
+    return;
+  }
+  // A jump: the standby element takes over if it's waiting there.
+  const slot = other(p.active);
+  const standby = p.els[slot];
+  const parked = p.parked;
+  if (standby && parked?.slot === slot && Math.abs(parked.start - next.start) < 1e-3 && standby.readyState >= 2) {
+    standby.playbackRate = rate * next.rate;
+    play(standby);
+    pauseOwn(p, el);
+    p.parked = null;
+    activate(p, slot);
+    // Again: becoming the store's element set it to the preview's speed alone.
+    standby.playbackRate = rate * next.rate;
+    p.mode = { kind: "media", index: step.index, piece: next };
+    write(p, playheadAt(seq, { index: step.index, offset: 0 }));
+    return;
+  }
+  enter(p, c, { index: step.index, offset: 0 });
+}
+
+/** A played stretch is over: round again, or stop with the playhead back where it goes. */
+function endWindow(p: PlayerState, c: Tick, end: WindowEnd): void {
+  if (end.kind === "loop") {
+    enter(p, c, end.from);
+    return;
+  }
+  stop(p);
+  if (!end.back) return;
+  const home = playheadAt(c.seq, end.back);
+  const el = shown(p);
+  if (el) el.currentTime = home.currentTime;
+  write(p, home);
 }
 
 /** A retake audition: its own skips and end, then the cut skip, as the preview always did. */
@@ -129,7 +244,7 @@ function retakeTick(p: PlayerState, el: HTMLMediaElement, preview: RetakePreview
 
 /** One step of the player at `now` (performance.now()). */
 function tick(p: PlayerState, now: number): void {
-  const el = p.els[p.active];
+  const el = shown(p);
   const s = useEditorStore.getState();
   if (!el) return;
   if (s.videoEl && s.videoEl !== el && p.els.includes(s.videoEl)) {
@@ -138,79 +253,16 @@ function tick(p: PlayerState, now: number): void {
     return;
   }
   if (s.retakePreview || p.retake) {
+    // An audition plays the recording as it is: whatever the edit was doing is over.
+    p.mode = { kind: "idle" };
     retakeTick(p, el, s.retakePreview);
     return;
   }
   const seq = selectSequence(s);
   const edit = selectEditClock(s);
-  const rate = s.playbackRate || 1;
+  const c: Tick = { seq, rate: s.playbackRate || 1, now };
   const head: Playhead = { currentTime: s.currentTime, insertPlayhead: s.insertPlayhead };
   const moved = p.written !== null && !samePlayhead(head, p.written);
-
-  /** Start playing (or holding) from `spot`. */
-  const enter = (spot: SequenceSpot) => {
-    const piece = seq.pieces[spot.index];
-    if (piece.kind === "hold") {
-      pauseOwn(p, el);
-      const frame = holdFrame(seq, spot.index);
-      const shown = spot.index > 0 ? Math.max(0, frame - HOLD_INSIDE_S) : frame;
-      if (Math.abs(el.currentTime - shown) > 0.002) el.currentTime = shown;
-      p.mode = { kind: "hold", index: spot.index, piece, from: spot.offset, startedAt: now };
-      write(p, { currentTime: frame, insertPlayhead: { id: piece.insertion.id, offset: spot.offset } });
-      resumePreviewAudio();
-      return;
-    }
-    const t = piece.start + spot.offset * piece.rate;
-    if (Math.abs(el.currentTime - t) > 0.02) el.currentTime = t;
-    el.playbackRate = rate * piece.rate;
-    p.mode = { kind: "media", index: spot.index, piece };
-    if (el.paused) void el.play().catch(() => useEditorStore.getState().setPlaying(false));
-    write(p, playheadAt(seq, spot));
-  };
-
-  /** Stop: the element paused where it is, playback off. */
-  const stop = () => {
-    pauseOwn(p, el);
-    p.mode = { kind: "idle" };
-    useEditorStore.setState({ playing: false, playWindow: null });
-  };
-
-  /** The piece at `index` is over: on to what follows it. */
-  const advance = (index: number) => {
-    const step = stepAfter(seq, index);
-    if (step.kind === "end") {
-      stop();
-      return;
-    }
-    const next = seq.pieces[step.index];
-    if (step.kind === "hold" || next.kind !== "media") {
-      enter({ index: step.index, offset: 0 });
-      return;
-    }
-    if (step.kind === "continue") {
-      el.playbackRate = rate * next.rate;
-      p.mode = { kind: "media", index: step.index, piece: next };
-      if (el.paused) void el.play().catch(() => useEditorStore.getState().setPlaying(false));
-      write(p, playheadAt(seq, { index: step.index, offset: 0 }));
-      return;
-    }
-    // A jump: the standby element takes over if it's waiting there.
-    const slot = other(p.active);
-    const standby = p.els[slot];
-    const parked = p.parked;
-    if (standby && parked?.slot === slot && Math.abs(parked.start - next.start) < 1e-3 && standby.readyState >= 2) {
-      standby.playbackRate = rate * next.rate;
-      void standby.play().catch(() => useEditorStore.getState().setPlaying(false));
-      pauseOwn(p, el);
-      p.parked = null;
-      activate(p, slot);
-      standby.playbackRate = rate * next.rate;
-      p.mode = { kind: "media", index: step.index, piece: next };
-      write(p, playheadAt(seq, { index: step.index, offset: 0 }));
-      return;
-    }
-    enter({ index: step.index, offset: 0 });
-  };
 
   if (!s.playing) {
     if (p.mode.kind !== "idle") pauseOwn(p, el);
@@ -236,46 +288,46 @@ function tick(p: PlayerState, now: number): void {
     p.seq = seq;
     const spot = locate(seq, head, edit);
     if (!spot) {
-      stop();
+      stop(p);
       return;
     }
-    enter(spot);
+    enter(p, c, spot);
   }
 
+  // How far the piece playing has got, and whether it's over.
   const mode = p.mode;
+  const playing = shown(p);
+  if (mode.kind === "idle" || !playing) return;
+  let offset: number;
+  let over: boolean;
   if (mode.kind === "media") {
     const piece = mode.piece;
-    const want = rate * piece.rate;
-    if (Math.abs(el.playbackRate - want) > 1e-3) el.playbackRate = want;
-    const t = el.currentTime;
-    if (t >= piece.end - END_EPS || el.ended) advance(mode.index);
-    else write(p, playheadAt(seq, { index: mode.index, offset: Math.max(0, (t - piece.start) / piece.rate) }));
-  } else if (mode.kind === "hold") {
-    const offset = mode.from + ((now - mode.startedAt) / 1000) * rate;
-    if (offset >= mode.piece.length) advance(mode.index);
-    else write(p, { currentTime: holdFrame(seq, mode.index), insertPlayhead: { id: mode.piece.insertion.id, offset } });
+    const want = c.rate * piece.rate;
+    if (Math.abs(playing.playbackRate - want) > 1e-3) playing.playbackRate = want;
+    const t = playing.currentTime;
+    over = t >= piece.end - END_EPS || playing.ended;
+    offset = over ? piece.length : Math.max(0, (t - piece.start) / piece.rate);
+  } else {
+    // The speed may have changed: the time held so far keeps the speed it ran at.
+    mode.clock = holdAtRate(mode.clock, now, c.rate);
+    offset = Math.min(holdOffset(mode.clock, now), mode.piece.length);
+    over = offset >= mode.piece.length;
   }
 
-  // A played stretch: stop at its end (and go back), or go round again.
+  // A played stretch ends here: round again, or stop (and go back), before
+  // playback moves on past it, so nothing is handed over only to be undone.
+  const end = windowEnd(seq, useEditorStore.getState().playWindow, mode.piece.at + offset);
+  if (end) endWindow(p, c, end);
+  else if (over) advance(p, c, mode.index);
+  else if (mode.kind === "media") write(p, playheadAt(seq, { index: mode.index, offset }));
+  else write(p, { currentTime: holdFrame(seq, mode.index), insertPlayhead: { id: mode.piece.insertion.id, offset } });
+
   const after = useEditorStore.getState();
-  const at = locate(seq, after, edit);
-  const win = after.playWindow;
-  if (win && after.playing && at && spotEdited(seq, at) >= win.to - 1e-3) {
-    const start = spotAtEdited(seq, win.from);
-    if (win.loop && start) {
-      enter(start);
-    } else {
-      stop();
-      const back = spotAtEdited(seq, win.back ?? win.from);
-      if (back) {
-        const home = playheadAt(seq, back);
-        el.currentTime = home.currentTime;
-        write(p, home);
-      }
-    }
-  }
-  if (at && useEditorStore.getState().playing) prefetch(p, seq, at);
+  if (after.playing) prefetch(p, seq, locate(seq, after, edit));
 }
+
+/** Something that runs right after each of the player's ticks, at its time (performance.now()). */
+export type TickFollower = (now: number) => void;
 
 /**
  * Plays the edit in the preview: its sequence (lib/sequence.ts) — media at
@@ -288,15 +340,18 @@ function tick(p: PlayerState, now: number): void {
  * - following the store: a seek, a pause, the speed control or an edit
  *   moves playback to wherever the store says the playhead is;
  * - the pauses it makes itself (holding a pause, the element it hands over
- *   from), so only a pause the viewer makes stops playback;
+ *   from) and the one the media makes when its last piece runs to the end
+ *   of the file, so only a pause the viewer makes stops playback;
  * - Play Around and Play Range (the store's `playWindow`): stopping, or
- *   going round again, at its end;
+ *   going round again, at its end — the edit's end included;
  * - a hidden tab: no animation frames there, so a worker's timer wakes it at
  *   the next thing to do (lib/wakeTimer.ts), and holds run on the clock, not
  *   on frames;
  * - a retake audition, which plays the recording as it is and is left to its
  *   own skips.
- * `attach(slot)` gives each element's ref; `events` its play / pause handlers.
+ * `attach(slot)` gives each element's ref; `events` its play / pause
+ * handlers; `onTick` runs something after every tick, on the same clock —
+ * the preview's audio, which has to follow pauses in a hidden tab too.
  */
 export function useSequencePlayer() {
   const ref = useRef<PlayerState>({
@@ -309,10 +364,12 @@ export function useSequencePlayer() {
     ownPause: new WeakSet(),
     retake: null,
   });
+  const followers = useRef(new Set<TickFollower>());
 
   // The loop: animation frames while the tab shows, a worker's timer while it's hidden.
   useEffect(() => {
     const p = ref.current;
+    const after = followers.current;
     let raf = 0;
     let cancelWake: (() => void) | null = null;
     let stopped = false;
@@ -332,6 +389,7 @@ export function useSequencePlayer() {
       cancelWake = null;
       try {
         tick(p, now);
+        for (const follow of after) follow(now);
       } finally {
         schedule();
       }
@@ -381,9 +439,24 @@ export function useSequencePlayer() {
         if (el !== p.els[p.active]) return;
         // Holding a pause pauses the element; only a pause from elsewhere stops playback.
         if (p.mode.kind === "hold") return;
+        // Played again before this came in (the player went on from the
+        // media's end): that pause is over.
+        if (!el.paused) return;
+        // The media ran out under the edit (its last piece runs to the end of
+        // the file): the next tick plays on into what follows — a pause, a
+        // copy — or stops at the edit's end.
+        if (p.mode.kind === "media" && el.ended) return;
         useEditorStore.getState().setPlaying(false);
       },
     };
-    return { attach, events };
+    /** Run `follow` after every tick from now on, on the player's clock; returns the unsubscribe. */
+    const onTick = (follow: TickFollower) => {
+      const all = followers.current;
+      all.add(follow);
+      return () => {
+        all.delete(follow);
+      };
+    };
+    return { attach, events, onTick };
   }, []);
 }

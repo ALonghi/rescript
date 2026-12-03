@@ -3,8 +3,11 @@
  * right-clicked (timelineTarget in ./targets.ts), what each one does (a
  * command, ./timelineCommands.ts), the shortcut it shows, and what it would
  * change for the timeline to preview while it's hovered. Only entries that
- * apply are listed; there are no disabled ones. Plain data and functions,
- * tested without React.
+ * apply are listed; there are no disabled ones. An entry shows a key only
+ * when pressing it would do the same: the target is selected when its menu
+ * opens, so the selection's keys always match; the playhead's keys (S, P,
+ * M, and ⇧/ with nothing selected) only when the entry acts at the
+ * playhead. Plain data and functions, tested without React.
  */
 import {
   clampVolumeDb,
@@ -33,7 +36,7 @@ import {
 } from "@/lib/trackRange";
 import type { ClipSegment, Marker, SceneBoundary, TimeRange, Word } from "@/lib/types";
 import type { TimelineTarget } from "./targets";
-import type { TimelineCommand } from "./timelineCommands";
+import { playheadCommand, type TimelineCommand } from "./timelineCommands";
 
 export type MenuItemId =
   | "split"
@@ -149,6 +152,8 @@ const VOLUME_STEP_DB = 1;
 export const MENU_SPEEDS: readonly number[] = [...SPEED_PRESETS.slice(0, 2), 1, ...SPEED_PRESETS.slice(2)];
 
 const EPS = 1e-6;
+/** Seconds within which a point counts as the playhead's. */
+const PLAYHEAD_EPS = 1e-4;
 const MUTE: VolumeChange = { gainDb: 0, muted: true };
 const BLEEP: VolumeChange = { gainDb: 0, muted: true, bleep: true };
 const UNMUTE: VolumeChange = { gainDb: 0, muted: false };
@@ -198,22 +203,46 @@ function tidy(entries: MenuEntry[]): MenuEntry[] {
   return out;
 }
 
-const playAround = (state: MenuState, start: number, end = start): MenuEntry => ({
+/** `key` when pressing it does what the entry does, else nothing to show. */
+const keyIf = (same: boolean, key: string): { shortcut?: string } => (same ? { shortcut: key } : {});
+
+/** Whether original time `t` is where the playhead is (on the recording's track; never while it's in a pause or copy). */
+function atPlayhead(state: MenuState, t: number): boolean {
+  return state.playhead !== null && Math.abs(t - state.playhead) < PLAYHEAD_EPS;
+}
+
+/** Where P would add its pause (`playheadCommand`), or null while the playhead is in a pause or copy. */
+function pausePointOfP(state: MenuState): number | null {
+  if (state.playhead === null) return null;
+  const p = playheadCommand("p", { ...state, currentTime: state.playhead, insertPlayhead: null });
+  return p?.type === "add-pause" ? p.at : null;
+}
+
+/**
+ * Play Around `start`–`end` (or around `start`). ⇧/ plays around what's
+ * selected, which the menu's target is, else the playhead: `atPlayhead`
+ * says whether a point the menu plays around is that.
+ */
+const playAround = (state: MenuState, start: number, end = start, keyed = true): MenuEntry => ({
   kind: "item",
   id: "play-around",
-  shortcut: SHORTCUTS.playAround,
+  ...keyIf(keyed, SHORTCUTS.playAround),
   command: {
     type: "play",
     window: end > start ? aroundSpanWindow(start, end, state.editedLength) : aroundWindow(start, state.editedLength),
   },
 });
 
-const addMarker = (state: MenuState, u: number): MenuEntry => ({
-  kind: "item",
-  id: "add-marker",
-  shortcut: SHORTCUTS.marker,
-  command: { type: "add-marker", anchor: markerAnchorAt(state.clock, u) },
-});
+/** A marker at track second `u`; M puts one at the playhead, so it shows M when that's where `u` is. */
+const addMarker = (state: MenuState, u: number): MenuEntry => {
+  const anchor = markerAnchorAt(state.clock, u);
+  return {
+    kind: "item",
+    id: "add-marker",
+    ...keyIf(anchor.insertion === undefined && atPlayhead(state, anchor.at), SHORTCUTS.marker),
+    command: { type: "add-marker", anchor },
+  };
+};
 
 /** The speed a range plays at — its media's and its copies' — or null when they differ (or it has none). */
 export function rangeRate(clock: TrackClock, parts: RangeParts): number | null {
@@ -293,10 +322,14 @@ function rangeEntries(state: MenuState, range: TrackRange): MenuEntry[] {
 /** The entries for `state.target`, in order; empty when nothing applies. */
 export function timelineMenu(state: MenuState): MenuEntry[] {
   const { target, words, clips, cuts, sceneBoundaries, pauses, regions, duration, playhead, edit } = state;
+  // S splits at the playhead, P adds a pause between words there.
   const splitAt = (t: number): MenuEntry[] =>
     canSplitAt(t, duration, cuts as TimeRange[], sceneBoundaries as SceneBoundary[])
-      ? [{ kind: "item", id: "split", shortcut: SHORTCUTS.split, command: { type: "split", at: t } }]
+      ? [{ kind: "item", id: "split", ...keyIf(atPlayhead(state, t), SHORTCUTS.split), command: { type: "split", at: t } }]
       : [];
+  const pAt = pausePointOfP(state);
+  const pauseAt = (at: number): MenuEntry =>
+    lengths((seconds) => ({ type: "add-pause", at, seconds }), pAt !== null && Math.abs(pAt - at) < PLAYHEAD_EPS ? SHORTCUTS.pause : undefined);
 
   switch (target.kind) {
     case "range":
@@ -349,11 +382,11 @@ export function timelineMenu(state: MenuState): MenuEntry[] {
     }
     case "split":
       return tidy([
-        lengths((seconds) => ({ type: "add-pause", at: target.time, seconds }), SHORTCUTS.pause),
+        pauseAt(target.time),
         SEP,
         { kind: "item", id: "join", command: { type: "join", id: target.id }, preview: { kind: "join", id: target.id } },
         SEP,
-        playAround(state, edit.toEdited(target.time, "after")),
+        playAround(state, edit.toEdited(target.time, "after"), undefined, atPlayhead(state, target.time)),
       ]);
     case "cut": {
       const cut = cuts[target.index];
@@ -390,7 +423,7 @@ export function timelineMenu(state: MenuState): MenuEntry[] {
       const level = volumeOfSpans(regions, selectionSpans(words, [word.id], duration));
       return tidy([
         ...splitAt(edge),
-        lengths((seconds) => ({ type: "add-pause", at: edge, seconds }), SHORTCUTS.pause),
+        pauseAt(edge),
         SEP,
         ...soundEntries(level, (change) => ({ type: "word-volume", id: word.id, change })),
         SEP,
@@ -435,10 +468,10 @@ export function timelineMenu(state: MenuState): MenuEntry[] {
       const u = state.clock.toTrack(target.time, "after");
       const parts = rangeParts(state.clock, state.clock.toTrack(clip.start, "after"), state.clock.toTrack(clip.end, "before"));
       return tidy([
-        playAround(state, edit.toEdited(target.time, "after")),
+        playAround(state, edit.toEdited(target.time, "after"), undefined, atPlayhead(state, target.time)),
         SEP,
         ...splitAt(at),
-        lengths((seconds) => ({ type: "add-pause", at, seconds }), SHORTCUTS.pause),
+        pauseAt(at),
         addMarker(state, u),
         SEP,
         ...trims,

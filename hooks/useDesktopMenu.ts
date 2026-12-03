@@ -9,7 +9,7 @@ import { pickProjectBundle } from "@/lib/projectBundle";
 import { useBundleRequests } from "@/lib/bundleRequests";
 import { useEditorStore } from "@/lib/store";
 import { runClipAction } from "@/components/timeline/clipActions";
-import { runMenuEdit, watchEditKeys } from "@/lib/editMenu";
+import { behindModal, runMenuEdit, watchEditKeys } from "@/lib/editMenu";
 import type { MenuCommand } from "@/types/rescript-desktop";
 import { useI18n } from "@/components/I18nProvider";
 import { localizeRuntimeMessage } from "@/lib/i18n";
@@ -188,10 +188,13 @@ export function useDesktopMenu(openFilePicker: () => void, ready: boolean): void
             useBundleRequests.getState().requestExport(null);
           }
           return;
-        // Clip › …: the same edits as their shortcuts.
-        case "clip":
-          runClipAction(command.action, useEditorStore.getState());
+        // Clip › …: the same edits as their shortcuts, and like them, none
+        // behind the Export dialog or another modal.
+        case "clip": {
+          const s = useEditorStore.getState();
+          if (!behindModal(s.exportOpen)) runClipAction(command.action, s);
           return;
+        }
         // Edit › Undo / Redo: a focused text field's, else the editor's.
         case "edit":
           runMenuEdit(command.action);

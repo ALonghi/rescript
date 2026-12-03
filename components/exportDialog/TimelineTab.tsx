@@ -1,12 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Download } from "lucide-react";
-import { AAF_MAX_CLIPS } from "@/lib/aaf/patchAaf";
+import { AAF_MAX_CLIPS, AAF_MAX_FILLERS, aafComponents } from "@/lib/aaf/patchAaf";
 import type { Chapter } from "@/lib/chapters";
 import type { FrameRate, HeldRange } from "@/lib/exportArgs";
 import { en } from "@/lib/i18n/messages/en";
 import {
+  aafItems,
   downloadTimelineExport,
   TIMELINE_FORMATS,
   TIMELINE_FRAME_RATES,
@@ -23,8 +24,6 @@ export interface TimelineTabProject {
   baseName: string;
   /** Kept ranges in play order, with their holds and speed. */
   keeps: HeldRange[];
-  /** Clips an interchange file counts. */
-  clipCount: number;
   duration: number;
   isAudioProject: boolean;
   hasAudioTrack: boolean;
@@ -55,13 +54,15 @@ export default function TimelineTab({
   onBusy: (busy: boolean) => void;
 }) {
   const { t } = useI18n();
-  const { videoFile, baseName, keeps, clipCount, duration, isAudioProject, hasAudioTrack, sourceFrameRate, chapters } = project;
+  const { videoFile, baseName, keeps, duration, isAudioProject, hasAudioTrack, sourceFrameRate, chapters } = project;
   const [format, setFormat] = useState<TimelineExportFormat>("resolve");
   const [frameRate, setFrameRate] = useState<TimelineFrameRate>("30");
   const [busy, setBusy] = useState(false);
   useEffect(() => onBusy(busy), [busy, onBusy]);
   const meta = TIMELINE_FORMATS.find((f) => f.value === format);
-  const aafOverCap = format === "aaf" && clipCount > AAF_MAX_CLIPS;
+  // What the AAF writer would make of the edit (the same `aafItems`): a clip per range, a Filler per run of pauses.
+  const aaf = useMemo(() => (format === "aaf" ? aafComponents(aafItems(keeps)) : null), [format, keeps]);
+  const aafOverCap = !!aaf && (aaf.overClips || aaf.overFillers);
   const showFrameRate = (meta?.needsFrameRate ?? true) || (format === "blender" && !isAudioProject && !sourceFrameRate);
 
   const exportTimeline = useCallback(async () => {
@@ -141,9 +142,11 @@ export default function TimelineTab({
         <p className="text-xs text-zinc-500 dark:text-zinc-400">
           {t("export.timelineHelp")} {t(TIMELINE_HELP_KEY[format])} {t(TIMELINE_CARRIES_KEY[format])}
         </p>
-        {aafOverCap && (
+        {aaf && aafOverCap && (
           <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
-            {t("export.aafOverCap", { count: clipCount, max: AAF_MAX_CLIPS })}
+            {aaf.overClips
+              ? t("export.aafOverCap", { count: aaf.clips, max: AAF_MAX_CLIPS })
+              : t("export.aafOverPauses", { count: aaf.fillers, max: AAF_MAX_FILLERS })}
           </p>
         )}
       </div>

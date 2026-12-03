@@ -90,7 +90,7 @@ export default function ExportDialog() {
 
   const cuts = useCutRanges();
   // Kept ranges with the pauses held around them, and the edit's length.
-  const { ranges: keeps, editedDuration, clipCount: keepRangeCount } = useEditorStore(selectEditPlan);
+  const { ranges: keeps, editedDuration } = useEditorStore(selectEditPlan);
   const sourceFrameRate = videoFile ? videoFrameRateFor(videoFile) : null;
   const exporting = status === "exporting";
   const dialogBusy = exporting || timelineBusy || saving;
@@ -396,7 +396,6 @@ export default function ExportDialog() {
               videoFile,
               baseName,
               keeps,
-              clipCount: keepRangeCount,
               duration,
               isAudioProject,
               hasAudioTrack,

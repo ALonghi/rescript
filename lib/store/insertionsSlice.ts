@@ -3,10 +3,13 @@
  * edit (lib/insertions.ts), the one selected, and the actions that add,
  * resize, re-trim and remove them. They're edits: undoable (part of every snapshot), saved, and a
  * drag that resizes one is one undo step. The history keeps the playhead out
- * of one that's gone, and within one that's shorter (lib/store/history.ts).
+ * of one that's gone, and within one that's shorter, and the markers out of
+ * one that's gone (lib/store/history.ts); a copy re-trimmed keeps the markers
+ * inside it on what they mark.
  */
 import type { StateCreator } from "zustand";
 import type { EditorState } from "@/lib/store";
+import { intoPieces, type Carry } from "../insertionCarry";
 import {
   clampPauseDuration,
   DEFAULT_PAUSE_S,
@@ -14,11 +17,11 @@ import {
   isCopy,
   MIN_COPY_S,
   normalizeInsertions,
-  sameInsertions,
   withRange,
 } from "../insertions";
-import type { Insertion } from "../types";
-import { commitEdit, type EditLabel } from "./history";
+import { carryMarkers } from "../markers";
+import type { Insertion, Marker } from "../types";
+import { commitEdit, gestureOrigin, type EditLabel } from "./history";
 import type { PlaybackSlice } from "./playbackSlice";
 
 /** Two pauses this close (original seconds) are at the same point: adding grows the one there. */
@@ -60,9 +63,12 @@ export const INSERTIONS_INITIAL: Pick<InsertionsSlice, "insertions" | "nextInser
   insertPlayhead: null,
 };
 
-/** The slice's state for a project opened from the library (older saves have none). */
-export function insertionsStateFromProject(record: { insertions?: unknown }): typeof INSERTIONS_INITIAL {
-  const insertions = normalizeInsertions(record.insertions);
+/**
+ * The slice's state for a project opened from the library (older saves have
+ * none). Its copies are kept inside the media (`normalizeInsertions`).
+ */
+export function insertionsStateFromProject(record: { insertions?: unknown; duration?: number }): typeof INSERTIONS_INITIAL {
+  const insertions = normalizeInsertions(record.insertions, record.duration);
   return {
     insertions,
     nextInsertionId: insertions.reduce((m, i) => Math.max(m, i.id), 0) + 1,
@@ -75,6 +81,8 @@ export function insertionsStateFromProject(record: { insertions?: unknown }): ty
 export function createInsertionsSlice(
   onChange: () => void
 ): StateCreator<EditorState, [], [], InsertionsSlice> {
+  // A drag that comes back to where it started is dropped as a no-op by the
+  // history, which gives it back the arrays it started from.
   const commit = (
     get: () => EditorState,
     set: (partial: Partial<EditorState>) => void,
@@ -82,12 +90,7 @@ export function createInsertionsSlice(
     label: EditLabel,
     extra: Partial<EditorState> = {}
   ) => {
-    const s = get();
-    // A drag that comes back to where it started ends on the very array it
-    // started from, so the history drops its gesture as a no-op.
-    const start = s.gestureActive ? s.past[s.past.length - 1]?.insertions : undefined;
-    const next = start && sameInsertions(start, insertions) ? start : insertions;
-    set(commitEdit(s, { insertions: next, ...extra }, label));
+    set(commitEdit(get(), { insertions, ...extra }, label));
     onChange();
   };
 
@@ -100,7 +103,9 @@ export function createInsertionsSlice(
       const there = s.insertions.find((i) => i.fill.kind === "pause" && Math.abs(i.at - at) < SAME_POINT_S);
       if (there) {
         const grown = clampPauseDuration(there.duration + duration);
-        commit(get, set, s.insertions.map((i) => (i === there ? { ...i, duration: grown } : i)), "history.addPause", select(there.id));
+        // Already as long as a pause gets: selected, and nothing to undo.
+        if (grown === there.duration) set(select(there.id));
+        else commit(get, set, s.insertions.map((i) => (i === there ? { ...i, duration: grown } : i)), "history.addPause", select(there.id));
         return there.id;
       }
       const id = s.nextInsertionId;
@@ -124,7 +129,9 @@ export function createInsertionsSlice(
       const lo = Math.max(0, Math.min(start, end - MIN_COPY_S));
       const hi = Math.min(s.duration > 0 ? s.duration : Infinity, Math.max(end, lo + MIN_COPY_S));
       if (Math.abs(lo - target.fill.start) < 1e-6 && Math.abs(hi - target.fill.end) < 1e-6) return;
-      commit(get, set, s.insertions.map((i) => (i.id === id ? withRange(i, { start: lo, end: hi }) : i)), "history.trimClip");
+      const now = withRange(target, { start: lo, end: hi });
+      const insertions = s.insertions.map((i) => (i.id === id ? now : i));
+      commit(get, set, insertions, "history.trimClip", { markers: retrimmedMarkers(s, target, now, insertions) });
     },
     removeInsertion: (id) => {
       const s = get();
@@ -140,6 +147,25 @@ export function createInsertionsSlice(
     },
     selectInsertion: (id) => set(id === null ? { selectedInsertionId: null } : select(id)),
   });
+}
+
+/**
+ * The markers once copy `was` is re-trimmed to `now`: each inside it stays on
+ * the second of the recording it marks, at the edge when that's trimmed past
+ * it. In a drag they're reckoned from where it began, so a drag that goes
+ * back puts them back (and is dropped as a no-op).
+ */
+function retrimmedMarkers(s: EditorState, was: Insertion, now: Insertion, insertions: Insertion[]): Marker[] {
+  const retrim = (from: Insertion): Carry => (id, offset) => (id === now.id ? intoPieces(from, [now])(offset) : undefined);
+  const origin = gestureOrigin(s);
+  const first = origin?.insertions.find((i) => i.id === now.id);
+  const begun = new Map(origin?.markers.filter((m) => m.insertion === now.id).map((m) => [m.id, m] as const));
+  // Every marker inside it now was inside it when the drag began (a drag on its edge can't add one).
+  if (first && isCopy(first) && begun.size > 0 && s.markers.every((m) => m.insertion !== now.id || begun.has(m.id))) {
+    const asBegun = s.markers.map((m) => (m.insertion === now.id ? (begun.get(m.id) ?? m) : m));
+    return carryMarkers(asBegun, retrim(first), insertions);
+  }
+  return carryMarkers(s.markers, retrim(was), insertions);
 }
 
 /** Selecting a pause: it alone. */

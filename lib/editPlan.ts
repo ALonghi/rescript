@@ -83,8 +83,6 @@ export interface EditPlan {
   ranges: HeldRange[];
   /** Seconds: everything played. */
   editedDuration: number;
-  /** Media pieces in the edit (what an interchange file counts as clips, before pauses split any). */
-  clipCount: number;
   sequence: EditSequence;
 }
 
@@ -92,29 +90,21 @@ const planOf = memoLast(
   (sequence: EditSequence, tone: (point: number) => number | null): EditPlan => ({
     ranges: exportRanges(sequence, tone),
     editedDuration: sequence.length,
-    clipCount: countClips(sequence),
     sequence,
   })
 );
-
-/** Media pieces, joined back where only a pause split one (an interchange file's clips). */
-function countClips(sequence: EditSequence): number {
-  let count = 0;
-  let last: { end: number; rate: number; copy: boolean } | null = null;
-  for (const piece of sequence.pieces) {
-    if (piece.kind !== "media") continue;
-    const copy = piece.insertion !== null;
-    if (!(last && !copy && !last.copy && Math.abs(last.end - piece.start) < 1e-6 && last.rate === piece.rate)) count++;
-    last = { end: piece.end, rate: piece.rate, copy };
-  }
-  return count;
-}
 
 export function selectEditPlan(s: EditPlanView): EditPlan {
   return planOf(selectSequence(s), selectPauseTone(s));
 }
 
-/** The playhead as the store has it (lib/store/playbackSlice.ts). */
+/**
+ * The playhead as the store has it (lib/store/playbackSlice.ts). A media time
+ * with no `insertPlayhead` is on the recording's own track: at a pause's or
+ * copy's point, after it, where the media starting there plays (as the
+ * player locates it, lib/sequencePlayback.ts, and markers sit). Before one
+ * is inside it, at offset 0.
+ */
 export interface PlayheadView {
   currentTime: number;
   insertPlayhead: { id: number; offset: number } | null;
@@ -144,12 +134,12 @@ export function selectFrameEdited(s: ClockView & PlayheadView): number {
   return before > 1e-3 ? before - 1e-3 : (clock.atInsertion(placed[last].id, placed[last].duration) ?? 0);
 }
 
-/** Track seconds of the playhead: inside a pause or copy, or at the media's time. */
+/** Track seconds of the playhead (where the timeline draws it): inside a pause or copy, or at the media's time. */
 export function selectPlayheadTrack(s: ClockView & PlayheadView): number {
   const clock = selectTrackClock(s);
   const at = s.insertPlayhead;
   const span = at ? clock.span(at.id) : null;
-  return span && at ? span.start + Math.min(at.offset, span.end - span.start) : clock.toTrack(s.currentTime);
+  return span && at ? span.start + Math.min(at.offset, span.end - span.start) : clock.toTrack(s.currentTime, "after");
 }
 
 /** Edited seconds of the playhead (where Play Around plays around). */

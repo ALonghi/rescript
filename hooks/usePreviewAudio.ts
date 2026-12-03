@@ -5,7 +5,7 @@ import { useEditorStore } from "@/lib/store";
 import { selectGainCurve } from "@/lib/audio/derived";
 import { pausesPlayRoomTone, selectFillCurves, selectPauseTone } from "@/lib/audio/cleanupDerived";
 import { selectEditClock, selectPlacedInsertions, selectSequence } from "@/lib/editPlan";
-import { continues, locate } from "@/lib/sequencePlayback";
+import { continues, heldPause, locate } from "@/lib/sequencePlayback";
 import { cleanupPreviewActive, tickCleanupPreview } from "@/lib/audio/previewCleanup";
 import {
   attachPreviewGraph,
@@ -13,6 +13,7 @@ import {
   resumePreviewAudio,
   schedulePreviewGain,
 } from "@/lib/audio/previewGain";
+import type { TickFollower } from "./useSequencePlayer";
 
 /**
  * Play the media element through the project's gain curve (leveling,
@@ -21,9 +22,19 @@ import {
  * once the curve does something, from a `play` (see lib/audio/previewGain.ts
  * for why); until then playback is untouched. The preview has two elements
  * (hooks/useSequencePlayer.ts); each gets its own, and only the one showing
- * the edit fades out where its piece ends in a jump or a pause.
+ * the edit fades out where its piece ends in a jump or a pause, and plays a
+ * pause's room tone.
+ *
+ * It runs on the player's clock (`onTick`: right after each of its ticks),
+ * not on animation frames of its own: a hidden tab has none, and the player
+ * still holds and ends pauses there, so room tone has to come and go with
+ * them, and a clean-up render parked through a pause has to start again.
  */
-export function usePreviewAudio(mediaRef: RefObject<HTMLMediaElement | null>, mediaUrl: string | null) {
+export function usePreviewAudio(
+  mediaRef: RefObject<HTMLMediaElement | null>,
+  mediaUrl: string | null,
+  onTick: (follow: TickFollower) => () => void
+) {
   useEffect(() => {
     const el = mediaRef.current;
     if (!el) return;
@@ -41,18 +52,15 @@ export function usePreviewAudio(mediaRef: RefObject<HTMLMediaElement | null>, me
       if (needsGraph(state) && !needsGraph(prev)) onPlay();
     });
 
-    let raf = 0;
     let lastT: number | null = null;
     let lastAt = 0;
-    const tick = () => {
-      raf = requestAnimationFrame(tick);
+    const tick = (nowMs: number) => {
       const graph = previewGraphFor(el);
       if (!graph) return;
       const s = useEditorStore.getState();
       const t = el.currentTime;
       const rate = el.playbackRate || 1;
       const playing = !el.paused;
-      const nowMs = performance.now();
       // A jump: the time moved further (or backwards) than playback explains.
       const expected = lastT === null ? t : lastT + ((nowMs - lastAt) / 1000) * rate;
       const jumped = playing && lastT !== null && Math.abs(t - expected) > 0.08 * Math.max(1, rate);
@@ -70,19 +78,18 @@ export function usePreviewAudio(mediaRef: RefObject<HTMLMediaElement | null>, me
       }
       const inCut = false;
       // Through a pause (the element held on its point): its room tone.
-      const hold = s.playing && s.insertPlayhead ? s.insertPlayhead.id : null;
-      const pause = hold === null ? undefined : selectPlacedInsertions(s).find((p) => p.id === hold);
+      const pause = heldPause(selectPlacedInsertions(s), s, el);
       const holdTone = pause ? (selectPauseTone(s)(pause.point) ?? 0) : undefined;
       const frame = { t, rate, playing, cutAt, inCut, jumped, ...(holdTone !== undefined ? { holdTone } : {}) };
       schedulePreviewGain(graph, selectGainCurve(s), frame);
       tickCleanupPreview(el, graph, frame, selectFillCurves(s));
     };
-    raf = requestAnimationFrame(tick);
+    const stopTicking = onTick(tick);
     return () => {
-      cancelAnimationFrame(raf);
+      stopTicking();
       el.removeEventListener("play", onPlay);
       unsubscribe();
     };
     // The element changes with the media (video ↔ audio, another project).
-  }, [mediaRef, mediaUrl]);
+  }, [mediaRef, mediaUrl, onTick]);
 }

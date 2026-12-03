@@ -4,7 +4,9 @@
  * an outer `labelled` wins over the edits inside it, and the store's actions
  * name their steps as the undo button, its tooltip and the desktop Edit menu
  * show them. Every edit, undo and redo also keeps the playhead out of a pause
- * or copy that's gone, and within one that got shorter.
+ * or copy that's gone, and within one that got shorter; every edit keeps the
+ * markers out of one that's gone too. An edit that changes nothing is no
+ * step, and a drag back where it began ends on the arrays it began with.
  * Run: bun tests/history-test.ts
  */
 import {
@@ -69,11 +71,12 @@ const empty: HistoryState = {
   s = { ...s, ...endGestureEdit(s)!.update };
 
   // An outer label wins over the edits inside it, nested or not.
+  const cut = [{ id: 9, start: 4, end: 5 }];
   const inner = labelled("history.removeSilences", () =>
-    labelled("history.shortenPauses", () => commitEdit(s, { manualCuts: [] }, "history.deleteRange"))
+    labelled("history.shortenPauses", () => commitEdit(s, { manualCuts: cut }, "history.deleteRange"))
   );
   assert(inner.past?.[inner.past.length - 1].label === "history.removeSilences", "the outermost name wins");
-  const after = commitEdit(s, { manualCuts: [] }, "history.deleteRange");
+  const after = commitEdit(s, { manualCuts: cut }, "history.deleteRange");
   assert(after.past?.[after.past.length - 1].label === "history.deleteRange", "and only inside it");
 
   // The cap keeps names with their steps.
@@ -108,6 +111,33 @@ const empty: HistoryState = {
   console.log("history playhead: ok");
 }
 
+// --- nothing changed, no step; no marker left inside what's gone ----------------
+{
+  const cuts = [{ id: 1, start: 1, end: 2 }];
+  const redo = { ...empty, label: "history.splitClip" as const };
+  const s: HistoryState = { ...empty, manualCuts: cuts, future: [redo] };
+  const same = commitEdit(s, { manualCuts: [{ id: 1, start: 1, end: 2 }], selectedClipIndex: null }, "history.deleteRange");
+  assert(!("past" in same) && !("future" in same), "the same content: no step, and redo still redoes");
+  assert(!("manualCuts" in same) && same.selectedClipIndex === null, "the state keeps its own array; the rest still applies");
+  assert(commitEdit(s, { manualCuts: [{ id: 1, start: 1, end: 3 }] }, "history.trimClip").past?.length === 1, "a change is a step");
+
+  // A drag back where it began ends on the arrays it began with, so it's dropped.
+  let g: HistoryState = { ...s, future: [] };
+  g = { ...g, ...beginGestureEdit(g)! };
+  g = { ...g, ...commitEdit(g, { manualCuts: [{ id: 1, start: 1, end: 3 }] }, "history.trimClip") };
+  g = { ...g, ...commitEdit(g, { manualCuts: [{ id: 1, start: 1, end: 2 }] }, "history.trimClip") };
+  assert(g.manualCuts === cuts && endGestureEdit(g)?.changed === false, "the very array it began with: no step");
+
+  // A pause or copy taken away takes no marker inside it along: back on the recording, at its time.
+  const p = { id: 3, at: 1, duration: 1, fill: { kind: "pause" as const } };
+  const h: HistoryState = { ...empty, insertions: [p], markers: [{ id: 1, name: "", at: 1, insertion: 3, offset: 0.5 }] };
+  const removed = commitEdit(h, { insertions: [] }, "history.deletePause");
+  assert(JSON.stringify(removed.markers) === JSON.stringify([{ id: 1, name: "", at: 1 }]), "out of the pause that's gone");
+  assert(removed.past?.[0].markers === h.markers, "and undo puts it back in");
+  assert(!("markers" in commitEdit(h, { insertions: [p, { ...p, id: 4 }] }, "history.addPause")), "one that stays keeps its markers");
+  console.log("history no-ops and markers: ok");
+}
+
 // --- one press, one step: the page and the desktop menu both see ⌘Z -----------
 {
   const { samePress, SAME_PRESS_MS } = await import("../lib/editMenu");
@@ -120,6 +150,18 @@ const empty: HistoryState = {
   assert(samePress(menu, "key", "redo", 60), "the page's copy after the menu acted is dropped too");
   assert(!samePress(null, "menu", "undo", 0), "nothing before: run it");
   console.log("edit menu presses: ok");
+}
+
+// --- the desktop menus' edits stand down behind a modal, as the keys do -------
+{
+  const { behindModal } = await import("../lib/editMenu");
+  const page = (selectors: string[]) => ({ querySelector: (q: string) => (selectors.includes(q) ? ({} as Element) : null) });
+  assert(behindModal(true, page([])), "the Export dialog open: nothing reaches the project behind it");
+  assert(behindModal(false, page(['[aria-modal="true"]'])), "nor behind any other modal dialog");
+  assert(!behindModal(false, page(['[role="dialog"]'])), "a popup panel isn't modal: the menus still edit");
+  assert(!behindModal(false, page([])), "nothing open: they edit");
+  assert(!behindModal(false, undefined), "no page to look in: only the Export dialog counts");
+  console.log("edit menu behind a modal: ok");
 }
 
 // --- the store names what it does ---------------------------------------------
