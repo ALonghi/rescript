@@ -1,34 +1,23 @@
 /**
- * Inserted time: pauses added to the edit, and the clocks they change.
+ * Inserted time: what the edit adds to the original media — pauses, and
+ * copies of a section played somewhere else (a duplicate, or a section moved:
+ * the copy plays at its new place and its old one is cut).
  *
- * The edit is the original media minus its cuts. An insertion is the one
- * thing that adds to it: a pause at a point of the original media. It's
- * anchored there like a split (it never moves or renames a word) and placed
- * once the cuts are known:
+ * The edit is the original media minus its cuts, plus these. Each is
+ * anchored at a point of the original media like a split (it never moves or
+ * renames a word) and placed once the cuts are known:
  *
- * - A pause whose point a cut takes in, its edges included, plays at the
+ * - One whose point a cut takes in, its edges included, plays at the
  *   junction that cut leaves, right after the media before it: its point
- *   becomes the cut's start. Cutting around a pause never loses it, and
- *   restoring the cut puts it back where it was.
- * - Several at one point play one after another, oldest first.
+ *   becomes the cut's start. Cutting around one never loses it, and restoring
+ *   the cut puts it back where it was.
+ * - Several at one point play one after another, in the order the list has
+ *   them (a section duplicated in front of a pause plays before it).
  *
- * Three clocks follow:
- * - original time, which words, cuts and the preview's media element run on;
- * - track time, the timeline's axis: original time with room made for every
- *   pause (cuts keep theirs, drawn as cuts);
- * - edited time, which the export runs on: track time without the cuts.
- * At a pause's point the clocks have two values: `before` is where media
- * ending there sits (ahead of the pause), `after` where media starting there
- * does.
- *
- * A duplicated source range would be a second fill with the same clocks
- * (nothing here reads more than `duration`). What it needs beyond them is
- * playing source out of order: the preview seeking away and back, the export
- * reading the range through a second input (one input feeding an
- * out-of-order trim holds every decoded frame in between in memory), and the
- * transcript showing its words twice.
+ * The clocks that follow (track time, edited time) are in lib/clocks.ts; the
+ * order everything plays in is lib/sequence.ts.
  */
-import type { Hold, HeldRange } from "./exportArgs";
+import { clampRate, MIN_RATE } from "./speed";
 import type { Insertion, TimeRange, Word } from "./types";
 
 /** Shortest pause: a drag-open that ends shorter than this opens nothing. */
@@ -40,26 +29,22 @@ export const DEFAULT_PAUSE_S = 1;
 export const PAUSE_PRESETS = [0.5, 1, 2] as const;
 /** A dragged pause snaps to this. */
 export const PAUSE_STEP_S = 0.05;
-/** More pauses than any edit has; caps what a saved project or bundle may carry. */
+/** Shortest section a copy can be of, seconds. */
+export const MIN_COPY_S = 0.05;
+/** More pauses and copies than any edit has; caps what a saved project or bundle may carry. */
 export const MAX_INSERTIONS = 10_000;
+/** Longest media anything refers to (matches lib/audio/exportGraph.ts). */
+const MAX_TIME_S = 24 * 3600;
 
 const EPS = 1e-6;
 
-/** Which side of a pause at the same point a time sits on. */
+/** Which side of an insertion at the same point a time sits on. */
 export type Side = "before" | "after";
 
-/** A pause with where it plays. */
+/** An insertion with where it plays. */
 export interface PlacedInsertion extends Insertion {
   /** Original seconds it plays at: `at`, or the start of the cut that took it in. */
   point: number;
-}
-
-/** A pause's room on the track. */
-export interface PauseSpan {
-  insertion: PlacedInsertion;
-  /** Track seconds. */
-  start: number;
-  end: number;
 }
 
 /** A pause length on the drag grid, within limits. */
@@ -74,6 +59,23 @@ export function formatPauseDuration(seconds: number): string {
   return `${Number(seconds.toFixed(2))}s`;
 }
 
+/** Whether an insertion is a copy of a section (as opposed to a pause). */
+export function isCopy(i: Insertion): i is Insertion & { fill: Extract<Insertion["fill"], { kind: "range" }> } {
+  return i.fill.kind === "range";
+}
+
+/** A copy of original [start, end) at `rate`, inserted at `at`. */
+export function copyInsertion(id: number, at: number, range: TimeRange, rate = 1): Insertion {
+  const r = clampRate(rate);
+  return { id, at, duration: (range.end - range.start) / r, fill: { kind: "range", start: range.start, end: range.end, rate: r } };
+}
+
+/** The same insertion with its copied range or rate changed (its length follows). */
+export function withRange(i: Insertion, range: TimeRange, rate?: number): Insertion {
+  if (!isCopy(i)) return i;
+  return copyInsertion(i.id, i.at, range, rate ?? i.fill.rate);
+}
+
 /** Saved insertions read leniently: anything malformed or of an unknown kind is dropped. */
 export function normalizeInsertions(raw: unknown): Insertion[] {
   if (!Array.isArray(raw)) return [];
@@ -83,30 +85,58 @@ export function normalizeInsertions(raw: unknown): Insertion[] {
     if (!item || typeof item !== "object") continue;
     const { id, at, duration, fill } = item as Record<string, unknown>;
     if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1 || seen.has(id)) continue;
-    if (typeof at !== "number" || !Number.isFinite(at) || at < 0) continue;
-    if (typeof duration !== "number" || !Number.isFinite(duration) || duration <= 0) continue;
-    if (!fill || typeof fill !== "object" || (fill as { kind?: unknown }).kind !== "pause") continue;
-    seen.add(id);
-    out.push({
-      id,
-      at,
-      duration: Math.min(MAX_PAUSE_S, Math.max(MIN_PAUSE_S, duration)),
-      fill: { kind: "pause" },
-    });
+    if (typeof at !== "number" || !Number.isFinite(at) || at < 0 || at > MAX_TIME_S) continue;
+    if (!fill || typeof fill !== "object") continue;
+    const f = fill as Record<string, unknown>;
+    if (f.kind === "pause") {
+      if (typeof duration !== "number" || !Number.isFinite(duration) || duration <= 0) continue;
+      seen.add(id);
+      out.push({ id, at, duration: Math.min(MAX_PAUSE_S, Math.max(MIN_PAUSE_S, duration)), fill: { kind: "pause" } });
+    } else if (f.kind === "range") {
+      const { start, end, rate } = f;
+      if (typeof start !== "number" || typeof end !== "number" || !Number.isFinite(start) || !Number.isFinite(end)) continue;
+      if (start < 0 || end > MAX_TIME_S || end - start < MIN_COPY_S) continue;
+      const r = typeof rate === "number" && rate >= MIN_RATE / 2 ? rate : 1;
+      seen.add(id);
+      out.push(copyInsertion(id, at, { start, end }, r));
+    }
   }
-  return out.sort((a, b) => a.at - b.at || a.id - b.id);
+  // Stable: several at one point keep the order they play in.
+  return out.sort((a, b) => a.at - b.at);
 }
 
 /** Whether two insertion lists say the same thing. */
 export function sameInsertions(a: readonly Insertion[], b: readonly Insertion[]): boolean {
   return (
     a.length === b.length &&
-    a.every((x, i) => x.id === b[i].id && x.at === b[i].at && x.duration === b[i].duration && x.fill.kind === b[i].fill.kind)
+    a.every((x, i) => {
+      const y = b[i];
+      if (x.id !== y.id || x.at !== y.at || x.duration !== y.duration || x.fill.kind !== y.fill.kind) return false;
+      if (x.fill.kind !== "range" || y.fill.kind !== "range") return true;
+      return x.fill.start === y.fill.start && x.fill.end === y.fill.end && x.fill.rate === y.fill.rate;
+    })
   );
 }
 
+/**
+ * `list` with `item` added among those at its point: at `index` within them
+ * (0 = before every other one there), or after them all.
+ */
+export function insertAt(list: readonly Insertion[], item: Insertion, index = Infinity): Insertion[] {
+  const out = list.filter((i) => i.id !== item.id);
+  let pos = 0;
+  while (pos < out.length && out[pos].at < item.at - EPS) pos++;
+  let within = 0;
+  while (pos < out.length && Math.abs(out[pos].at - item.at) <= EPS && within < index) {
+    pos++;
+    within++;
+  }
+  out.splice(pos, 0, item);
+  return out;
+}
+
 /** Index of the last range starting at or before `t` (ranges sorted by start), or -1. */
-function lastStartingBy(ranges: readonly TimeRange[], t: number): number {
+export function lastStartingBy(ranges: readonly TimeRange[], t: number): number {
   let lo = 0;
   let hi = ranges.length - 1;
   let found = -1;
@@ -122,9 +152,17 @@ function lastStartingBy(ranges: readonly TimeRange[], t: number): number {
   return found;
 }
 
+/** Where `at` plays given the cuts: `at`, or the start of the cut taking it in (edges included). */
+export function placePoint(at: number, cuts: readonly TimeRange[], duration: number): number {
+  const end = duration > 0 ? duration : Infinity;
+  const t = Math.min(Math.max(0, at), end);
+  const i = lastStartingBy(cuts, t + EPS);
+  return i >= 0 && t <= cuts[i].end + EPS ? cuts[i].start : t;
+}
+
 /**
  * Where each insertion plays, given the cuts (sorted, merged: `getCutRanges`),
- * sorted by point and then by id.
+ * in the order they play: by point, then by anchor, then as listed.
  */
 export function placeInsertions(
   insertions: readonly Insertion[],
@@ -132,193 +170,19 @@ export function placeInsertions(
   duration: number
 ): PlacedInsertion[] {
   if (insertions.length === 0) return [];
-  const end = duration > 0 ? duration : Infinity;
   return insertions
-    .map((ins) => {
-      const at = Math.min(Math.max(0, ins.at), end);
-      const i = lastStartingBy(cuts, at + EPS);
-      const cut = i >= 0 && at <= cuts[i].end + EPS ? cuts[i] : null;
-      return { ...ins, point: cut ? cut.start : at };
-    })
-    .sort((a, b) => a.point - b.point || a.id - b.id);
+    .map((ins, index) => ({ placed: { ...ins, point: placePoint(ins.at, cuts, duration) }, index }))
+    .sort((a, b) => a.placed.point - b.placed.point || a.placed.at - b.placed.at || a.index - b.index)
+    .map((x) => x.placed);
 }
 
-/** Total pause time. */
-export function pausedDuration(placed: readonly PlacedInsertion[]): number {
+/** Total inserted time: pauses and copies. */
+export function insertedDuration(placed: readonly Insertion[]): number {
   return placed.reduce((sum, p) => sum + p.duration, 0);
 }
 
-/** Count of pauses that come before original time `t` on `side`. */
-function countBefore(placed: readonly PlacedInsertion[], t: number, side: Side): number {
-  const limit = side === "after" ? t + EPS : t - EPS;
-  let lo = 0;
-  let hi = placed.length;
-  // `after` counts pauses at `t` too; `before` only those strictly earlier.
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    const inside = side === "after" ? placed[mid].point <= limit : placed[mid].point < limit;
-    if (inside) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
-}
-
-function prefixSums(placed: readonly PlacedInsertion[]): number[] {
-  const sums = [0];
-  for (const p of placed) sums.push(sums[sums.length - 1] + p.duration);
-  return sums;
-}
-
-/** Where things sit on the timeline's axis (see the module comment). */
-export interface TrackClock {
-  /** The media plus every pause, seconds. */
-  length: number;
-  /** Every pause's room, in order. */
-  spans: readonly PauseSpan[];
-  /** Track seconds of original time `t`. */
-  toTrack(t: number, side?: Side): number;
-  /** What's at track second `u`: an original time, and the pause it falls in (with how far in). */
-  fromTrack(u: number): { t: number; pause: PauseSpan | null; offset: number };
-  span(id: number): PauseSpan | null;
-}
-
-export function trackClock(placed: readonly PlacedInsertion[], duration: number): TrackClock {
-  const sums = prefixSums(placed);
-  const spans: PauseSpan[] = placed.map((insertion, i) => {
-    const start = insertion.point + sums[i];
-    return { insertion, start, end: start + insertion.duration };
-  });
-  const total = sums[sums.length - 1];
-  return {
-    length: Math.max(0, duration) + total,
-    spans,
-    toTrack: (t, side = "before") => t + sums[countBefore(placed, t, side)],
-    fromTrack: (u) => {
-      // The last pause starting by `u`: inside it, or past it.
-      let lo = 0;
-      let hi = spans.length - 1;
-      let k = -1;
-      while (lo <= hi) {
-        const mid = (lo + hi) >> 1;
-        if (spans[mid].start <= u + EPS) {
-          k = mid;
-          lo = mid + 1;
-        } else {
-          hi = mid - 1;
-        }
-      }
-      if (k >= 0 && u < spans[k].end - EPS) {
-        const pause = spans[k];
-        return { t: pause.insertion.point, pause, offset: Math.max(0, u - pause.start) };
-      }
-      const t = u - sums[k + 1];
-      return { t: Math.min(Math.max(0, t), Math.max(0, duration)), pause: null, offset: 0 };
-    },
-    span: (id) => spans.find((s) => s.insertion.id === id) ?? null,
-  };
-}
-
-/** Original time to edited time, cuts removed and pauses added. */
-export interface EditClock {
-  /** Edited seconds of original time `t`; inside a cut, the junction it leaves. */
-  toEdited(t: number, side?: Side): number;
-  /** Whether `t` is inside a cut. */
-  inCut(t: number): boolean;
-  /** Edited seconds `offset` into the pause `id` (null when there's no such pause). */
-  atPause(id: number, offset: number): number | null;
-}
-
-/**
- * The edited clock for `cuts` (sorted, merged) and `placed` pauses: binary
- * searches over prefix sums, so mapping every word of an hour-long
- * transcript after "Remove silences" left thousands of cuts stays cheap.
- */
-export function editClock(cuts: readonly TimeRange[], placed: readonly PlacedInsertion[] = []): EditClock {
-  const sorted = [...cuts].sort((a, b) => a.start - b.start);
-  const removedBefore: number[] = [];
-  let removed = 0;
-  for (const c of sorted) {
-    removedBefore.push(removed);
-    removed += c.end - c.start;
-  }
-  const sums = prefixSums(placed);
-  const withoutCuts = (t: number) => {
-    const i = lastStartingBy(sorted, t);
-    if (i < 0) return Math.max(0, t);
-    const c = sorted[i];
-    return Math.max(0, t - (removedBefore[i] + Math.min(c.end, t) - c.start));
-  };
-  return {
-    toEdited: (t, side = "before") => withoutCuts(t) + sums[countBefore(placed, t, side)],
-    inCut: (t) => {
-      const i = lastStartingBy(sorted, t);
-      return i >= 0 && t < sorted[i].end;
-    },
-    atPause: (id, offset) => {
-      const i = placed.findIndex((p) => p.id === id);
-      if (i < 0) return null;
-      return withoutCuts(placed[i].point) + sums[i] + Math.min(Math.max(0, offset), placed[i].duration);
-    },
-  };
-}
-
-/**
- * The kept ranges as the export renders them: split where a pause falls
- * inside one, each pause held on the frame before it (`holdAfter`), or on
- * the first frame when it opens the edit (`holdBefore`). `toneAt` gives the
- * room-tone level a pause at a point plays at (none: silence). No ranges, no
- * export: pauses alone hold no frame.
- */
-export function heldRanges(
-  keeps: readonly TimeRange[],
-  placed: readonly PlacedInsertion[],
-  toneAt: (point: number) => number | null = () => null
-): HeldRange[] {
-  const out: HeldRange[] = [];
-  if (keeps.length === 0) return out;
-  const hold = (seconds: number, point: number): Hold => {
-    const tone = toneAt(point);
-    return tone !== null && tone > 0 ? { seconds, tone } : { seconds };
-  };
-  /** Pauses from `p` on whose point is within `limit`, summed: [seconds, next index]. */
-  const take = (p: number, within: (point: number) => boolean): [number, number] => {
-    let seconds = 0;
-    while (p < placed.length && within(placed[p].point)) seconds += placed[p++].duration;
-    return [seconds, p];
-  };
-  let p = 0;
-  keeps.forEach((keep, k) => {
-    const first = out.length;
-    let lead = 0;
-    if (k === 0) [lead, p] = take(p, (point) => point <= keep.start + EPS);
-    let cursor = keep.start;
-    // Pauses inside the range split it, each held after the piece before it.
-    while (p < placed.length && placed[p].point < keep.end - EPS) {
-      const point = placed[p].point;
-      let seconds: number;
-      [seconds, p] = take(p, (x) => Math.abs(x - point) <= EPS);
-      out.push({ start: cursor, end: point, holdAfter: hold(seconds, point) });
-      cursor = point;
-    }
-    out.push({ start: cursor, end: keep.end });
-    // Its end, and anything up to the next range (a cut's edge, or past the last).
-    const next = keeps[k + 1];
-    let trail: number;
-    [trail, p] = take(p, (point) => (next ? point <= next.start + EPS : true));
-    if (trail > 0) out[out.length - 1].holdAfter = hold(trail, keep.end);
-    if (lead > 0) out[first].holdBefore = hold(lead, keep.start);
-  });
-  return out;
-}
-
-/** The edit's length in seconds: kept media plus pauses (none without media to hold). */
-export function editedLength(keeps: readonly TimeRange[], placed: readonly PlacedInsertion[]): number {
-  if (keeps.length === 0) return 0;
-  return keeps.reduce((sum, r) => sum + (r.end - r.start), 0) + pausedDuration(placed);
-}
-
 /** Index of the word whose span holds `t`, else of the first one after it (words in order). */
-function wordIndexAt(words: readonly Word[], t: number): number {
+export function wordIndexAt(words: readonly Word[], t: number): number {
   let lo = 0;
   let hi = words.length;
   while (lo < hi) {
@@ -330,8 +194,8 @@ function wordIndexAt(words: readonly Word[], t: number): number {
 }
 
 /**
- * Where a pause asked for at `t` goes: between words. Inside a word it moves
- * to the nearer edge, so it never stops anyone mid-word.
+ * Where a pause (or a copy) asked for at `t` goes: between words. Inside a
+ * word it moves to the nearer edge, so it never stops anyone mid-word.
  */
 export function pausePointNear(t: number, words: readonly Word[]): number {
   const w = words[wordIndexAt(words, t)];
@@ -372,8 +236,8 @@ export function pauseGapNear(
 }
 
 /**
- * `insertions` without those strictly inside any of `ranges` (on an edge
- * they stay, at the junction the cut leaves); the same array when none is.
+ * `insertions` without those anchored strictly inside any of `ranges` (on an
+ * edge they stay, at the junction the cut leaves); the same array when none is.
  */
 export function pausesOutside(insertions: Insertion[], ranges: readonly TimeRange[]): Insertion[] {
   const inside = (at: number) => ranges.some((r) => at > r.start + EPS && at < r.end - EPS);
@@ -381,9 +245,9 @@ export function pausesOutside(insertions: Insertion[], ranges: readonly TimeRang
 }
 
 /**
- * Place each pause in the transcript: the word it reads as sitting in front
- * of (wordId → its pauses, in order). One after the last word has none to
- * sit before and is left out (the timeline still shows it).
+ * Place each insertion in the transcript: the word it reads as sitting in
+ * front of (wordId → its insertions, in play order). One after the last word
+ * has none to sit before and goes under `END` (-1).
  */
 export function mapPausesToWords(
   words: readonly Word[],
@@ -392,14 +256,31 @@ export function mapPausesToWords(
   const map = new Map<number, PlacedInsertion[]>();
   for (const p of placed) {
     let i = wordIndexAt(words, p.point);
-    // Inside a word (a pause at a split there), it reads after the word's nearer half.
+    // Inside a word (one at a split there), it reads after the word's nearer half.
     const w = words[i];
     if (w && p.point > w.start && p.point >= (w.start + w.end) / 2) i += 1;
-    const next = words[i];
-    if (!next) continue;
-    const list = map.get(next.id);
+    const key = words[i]?.id ?? END_OF_TRANSCRIPT;
+    const list = map.get(key);
     if (list) list.push(p);
-    else map.set(next.id, [p]);
+    else map.set(key, [p]);
   }
   return map;
+}
+
+/** `mapPausesToWords`' key for what plays after the last word. */
+export const END_OF_TRANSCRIPT = -1;
+
+/**
+ * The words a copy of `range` plays (midpoint inside it, as a cut keeps
+ * words by their midpoint), in order.
+ */
+export function wordsInRange(words: readonly Word[], range: TimeRange): Word[] {
+  const out: Word[] = [];
+  for (let i = Math.max(0, wordIndexAt(words, range.start) - 1); i < words.length; i++) {
+    const w = words[i];
+    if (w.start >= range.end) break;
+    const mid = (w.start + w.end) / 2;
+    if (mid >= range.start && mid < range.end) out.push(w);
+  }
+  return out;
 }

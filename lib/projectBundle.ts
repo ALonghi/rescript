@@ -276,6 +276,8 @@ export interface OpenProjectState {
   audioSettings?: ProjectRecord["audio"];
   volumeRegions?: ProjectRecord["volumeRegions"];
   insertions?: ProjectRecord["insertions"];
+  speedRegions?: ProjectRecord["speedRegions"];
+  markers?: ProjectRecord["markers"];
 }
 
 /**
@@ -312,6 +314,8 @@ export async function exportOpenProjectBundle(
       ...(state.audioSettings ? { audio: state.audioSettings } : {}),
       ...(state.volumeRegions ? { volumeRegions: state.volumeRegions } : {}),
       ...(state.insertions ? { insertions: state.insertions } : {}),
+      ...(state.speedRegions ? { speedRegions: state.speedRegions } : {}),
+      ...(state.markers ? { markers: state.markers } : {}),
       thumbnail: meta?.thumbnail,
       media: videoFile,
       mediaType: videoFile.type,
@@ -544,6 +548,8 @@ export async function importProjectBundle(
         ...(project.audio ? { audio: project.audio } : {}),
         ...(project.volumeRegions ? { volumeRegions: project.volumeRegions } : {}),
         ...(project.insertions ? { insertions: project.insertions } : {}),
+        ...(project.speedRegions ? { speedRegions: project.speedRegions } : {}),
+        ...(project.markers ? { markers: project.markers } : {}),
         media,
         mediaType: media.type || manifest.media.type,
         createdAt: project.createdAt,

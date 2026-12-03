@@ -20,6 +20,7 @@
  * Dependency-free (compiled into the Electron main process).
  */
 import type { HeldRange, Hold } from "../exportArgs";
+import { atempoChain } from "../speed";
 import { parseCleanupRequest, type CleanupRequest } from "./cleanupGraph";
 import { cleanupStageInputs, cleanupStageParts, fillStageParts, type CleanupStage } from "./cleanupStage";
 import type { GainCurve } from "./envelope";
@@ -106,12 +107,33 @@ export const UNPROCESSED_AUDIO: AudioGraph = {
   oversample: false,
 };
 
-/** `-i` arguments for the graph's extra inputs, after the source. */
-export function audioInputArgs(graph: AudioGraph): string[] {
+/**
+ * `-i` arguments for the graph's extra inputs, after a reader's source.
+ * `align` goes ahead of each one that runs on media time (the envelopes):
+ * a reader opened at a seek reads them from the same point.
+ */
+export function audioInputArgs(graph: AudioGraph, align: readonly string[] = []): string[] {
   return [
-    ...(graph.envelope ? ["-i", graph.envelope.path] : []),
-    ...(graph.cleanup ? cleanupStageInputs(graph.cleanup) : []),
+    ...(graph.envelope ? [...align, "-i", graph.envelope.path] : []),
+    ...(graph.cleanup ? cleanupStageInputs(graph.cleanup, align) : []),
   ];
+}
+
+/**
+ * Where one reader's audio comes from (lib/exportReaders.ts): its source and
+ * first extra input, the original time its clock starts at, and the suffix
+ * that keeps its filters' labels and names apart ("" for the first).
+ */
+export interface ReaderAudio {
+  source: number;
+  extras: number;
+  seek: number;
+  tag: string;
+}
+
+/** Every range read by the source as input 0, its extras from input 1. */
+function singleReader(n: number): { of: number[]; inputs: ReaderAudio[] } {
+  return { of: Array.from({ length: n }, () => 0), inputs: [{ source: 0, extras: 1, seek: 0, tag: "" }] };
 }
 
 /** Fade in and out inside a segment of `duration` seconds (never longer than a quarter of it). */
@@ -123,49 +145,63 @@ export function segmentFades(duration: number): string {
 }
 
 /**
- * Filtergraph parts producing one audio segment per kept range, labelled
- * `[a0]`, `[a1]`, …: the source cleaned up, multiplied by the gain envelope,
- * with room tone and bleeps mixed in, each when there is one. A range's
- * holds (pauses) add room tone around it when the clean-up stage has some
- * to loop, silence otherwise.
+ * Filtergraph parts producing one audio segment per range, labelled `[a0]`,
+ * `[a1]`, …: each reader's source cleaned up, multiplied by the gain
+ * envelope, with room tone and bleeps mixed in, each when there is one, then
+ * trimmed on the reader's clock and played at the range's speed (pitch kept:
+ * `atempo`). A range's holds (pauses) add room tone around it when the
+ * clean-up stage has some to loop, silence otherwise.
  */
-export function audioSegmentParts(keepRanges: ReadonlyArray<HeldRange>, graph: AudioGraph): string[] {
+export function audioSegmentParts(
+  keepRanges: ReadonlyArray<HeldRange>,
+  graph: AudioGraph,
+  readers: { of: readonly number[]; inputs: readonly ReaderAudio[] } = singleReader(keepRanges.length)
+): string[] {
   const parts: string[] = [];
-  const n = keepRanges.length;
   const toned = graph.cleanup?.holdTone ? tonedHolds(keepRanges) : [];
   const stream = graph.envelope?.stream ?? graph.cleanup?.stream;
-  let from = "[0:a]";
-  if (stream?.convert) {
-    parts.push(`[0:a]aresample=${stream.sampleRate},aformat=channel_layouts=stereo[src]`);
-    from = "[src]";
-  }
-  // The stage's inputs come after the gain envelope's.
-  const stageInput = graph.envelope ? 2 : 1;
-  if (graph.cleanup) {
-    const cleaned = cleanupStageParts(graph.cleanup, stageInput, from);
-    parts.push(...cleaned.parts);
-    from = cleaned.out;
-  }
-  if (graph.envelope) {
-    // Centring makes a one-sided source stereo before the multiply.
-    const channels = graph.cleanup?.request.centreFrom !== undefined ? 2 : graph.envelope.stream.channels;
-    const { sampleRate } = graph.envelope.stream;
-    const copies = Array.from({ length: channels }, (_, c) => `c${c}=c0`).join("|");
-    parts.push(`[1:a]aresample=${sampleRate},pan=${channels}c|${copies}[env]`);
-    parts.push(`${from}[env]amultiply[lev]`);
-    from = "[lev]";
-  }
-  let tones: string[] = [];
-  if (graph.cleanup) {
-    const filled = fillStageParts(graph.cleanup, stageInput, from, toned.length);
-    parts.push(...filled.parts);
-    from = filled.out;
-    tones = filled.holdTones;
-  }
-  // An input stream can feed every trim; a filter's output has to be split.
-  const split = from !== "[0:a]" && n > 1;
-  if (split) parts.push(`${from}asplit=${n}${keepRanges.map((_, i) => `[seg${i}]`).join("")}`);
-  const source = (i: number) => (split ? `[seg${i}]` : from);
+  /** The room-tone loop of each toned hold, by its index in `toned`. */
+  const tones: Array<string | undefined> = [];
+  /** Where each range's audio is read from. */
+  const sourceOf: string[] = [];
+  readers.inputs.forEach((reader, r) => {
+    const mine = keepRanges.map((_, i) => i).filter((i) => readers.of[i] === r);
+    if (mine.length === 0) return;
+    const { tag } = reader;
+    const input = `[${reader.source}:a]`;
+    let from = input;
+    if (stream?.convert) {
+      parts.push(`${input}aresample=${stream.sampleRate},aformat=channel_layouts=stereo[src${tag}]`);
+      from = `[src${tag}]`;
+    }
+    // The stage's inputs come after the gain envelope's.
+    const stageInput = reader.extras + (graph.envelope ? 1 : 0);
+    if (graph.cleanup) {
+      const cleaned = cleanupStageParts(graph.cleanup, stageInput, from, tag);
+      parts.push(...cleaned.parts);
+      from = cleaned.out;
+    }
+    if (graph.envelope) {
+      // Centring makes a one-sided source stereo before the multiply.
+      const channels = graph.cleanup?.request.centreFrom !== undefined ? 2 : graph.envelope.stream.channels;
+      const { sampleRate } = graph.envelope.stream;
+      const copies = Array.from({ length: channels }, (_, c) => `c${c}=c0`).join("|");
+      parts.push(`[${reader.extras}:a]aresample=${sampleRate},pan=${channels}c|${copies}[env${tag}]`);
+      parts.push(`${from}[env${tag}]amultiply[lev${tag}]`);
+      from = `[lev${tag}]`;
+    }
+    if (graph.cleanup) {
+      const mineToned = toned.map((h, k) => ({ h, k })).filter(({ h }) => readers.of[h.range] === r);
+      const filled = fillStageParts(graph.cleanup, stageInput, from, mineToned.length, tag);
+      parts.push(...filled.parts);
+      from = filled.out;
+      mineToned.forEach(({ k }, j) => (tones[k] = filled.holdTones[j]));
+    }
+    // An input stream can feed every trim; a filter's output has to be split.
+    const split = from !== input && mine.length > 1;
+    if (split) parts.push(`${from}asplit=${mine.length}${mine.map((i) => `[seg${i}]`).join("")}`);
+    for (const i of mine) sourceOf[i] = split ? `[seg${i}]` : from;
+  });
   /** The room-tone stretch for a hold, as `[label]`, or null to hold in silence. */
   const toneFor = (i: number, side: "before" | "after"): string | null => {
     const k = toned.findIndex((h) => h.range === i && h.side === side);
@@ -181,16 +217,21 @@ export function audioSegmentParts(keepRanges: ReadonlyArray<HeldRange>, graph: A
     return out;
   };
   keepRanges.forEach((r, i) => {
-    const s = r.start.toFixed(3);
-    const e = r.end.toFixed(3);
-    const fades = segmentFades(Number(e) - Number(s));
+    const seek = readers.inputs[readers.of[i]].seek;
+    const s = (r.start - seek).toFixed(3);
+    const e = (r.end - seek).toFixed(3);
+    const tempo = atempoChain(r.rate ?? 1);
+    // Played length: the trim's, at the range's speed; atempo is held to it exactly.
+    const played = (Number(e) - Number(s)) / (r.rate ?? 1);
+    const exact = tempo.length > 0 ? `,${tempo.join(",")},apad=whole_dur=${played.toFixed(4)},atrim=duration=${played.toFixed(4)}` : "";
+    const fades = segmentFades(played);
     const before = r.holdBefore ? toneFor(i, "before") : null;
     const after = r.holdAfter ? toneFor(i, "after") : null;
     // Holds without room tone are silence, added to the segment itself.
     const silence =
       (r.holdBefore && !before ? `,adelay=delays=${Math.round(r.holdBefore.seconds * 1000)}:all=1` : "") +
       (r.holdAfter && !after ? `,apad=pad_dur=${r.holdAfter.seconds.toFixed(3)}` : "");
-    const body = `${source(i)}atrim=start=${s}:end=${e},asetpts=PTS-STARTPTS${fades}${silence}`;
+    const body = `${sourceOf[i]}atrim=start=${s}:end=${e},asetpts=PTS-STARTPTS${exact}${fades}${silence}`;
     if (!before && !after) {
       parts.push(`${body}[a${i}]`);
       return;

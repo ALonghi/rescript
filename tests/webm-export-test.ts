@@ -39,14 +39,16 @@ const KEEPS = [
 ];
 const EDITED = 3.5;
 
-/** A 640×360 / 30 fps test pattern with a tone, 6 s long. */
+/** A 640×360 / 30 fps test pattern with a stereo tone, 6 s long. */
 function makeSource(bin: string, dir: string): string {
   const src = join(dir, "src.mp4");
   const out = spawnSync(bin, [
     "-hide_banner", "-loglevel", "error", "-y",
     "-f", "lavfi", "-i", `testsrc2=size=640x360:rate=${FPS}:duration=6`,
     "-f", "lavfi", "-i", "sine=frequency=330:sample_rate=48000:duration=6",
-    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", src,
+    // Stereo, as most video is: the wasm core's libopus crashed on it at its
+    // default complexity (WASM_ENCODER_TUNING keeps it below that).
+    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2", src,
   ], { encoding: "utf8" });
   assert(out.status === 0, `source: ${out.stderr}`);
   return src;

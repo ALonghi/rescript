@@ -358,7 +358,7 @@ async function renderTests() {
     // Native, as electron/media.ts runs it.
     const job = await prepareCaptionJob(join(dir, "job"), burnIn, resolveCaptionFontsDir({
       packaged: false, resourcesPath: "", repoRoot: root,
-    }));
+    }), keeps);
     const plan = buildVideoExport(keeps, { withAudio: false }, { x264Preset: "veryfast" }, job.files);
     const graph = join(dir, "graph.txt");
     writeFileSync(graph, plan.filter);
@@ -401,7 +401,7 @@ async function renderTests() {
     const latinOnly = join(dir, "latin-fonts");
     mkdirSync(latinOnly);
     copyFileSync(join(fontsDir, CAPTION_FONTS.inter.file), join(latinOnly, CAPTION_FONTS.inter.file));
-    const bare = await prepareCaptionJob(join(dir, "job-bare"), burnIn, latinOnly);
+    const bare = await prepareCaptionJob(join(dir, "job-bare"), burnIn, latinOnly, keeps);
     const barePlan = buildVideoExport(keeps, { withAudio: false }, {}, bare.files);
     const bareGraph = join(dir, "graph-bare.txt");
     writeFileSync(bareGraph, barePlan.filter);

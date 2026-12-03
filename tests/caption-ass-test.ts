@@ -32,14 +32,15 @@ import {
 } from "../lib/captionAss";
 import { CAPTION_FONTS, CAPTION_PRESETS, type CaptionStyle } from "../lib/captionStyle";
 import { captionBurnIn } from "../lib/captionTrack";
+import { captionScripts } from "../lib/captionReaders";
 import { getCutRanges, getKeepRanges, originalToEdited } from "../lib/edits";
 import {
   buildVideoExport,
   captionFilter,
   escapeFilterValue,
-  parseExportRequest,
   parseVideoFrameRate,
 } from "../lib/exportArgs";
+import { parseExportRequest } from "../lib/exportRequest";
 import {
   nativeExportArgs,
   prepareCaptionJob,
@@ -251,7 +252,7 @@ function filterGraphTests() {
       "[outv]scale=w='trunc(iw*min(1,720/min(iw,ih))/2)*2':h='trunc(ih*min(1,720/min(iw,ih))/2)*2'[vout]",
     "several ranges: split the captioned source; scale after concat as before"
   );
-  eq(two.streamArgs, ["-map", "[vout]", "-map", "[outa]"], "maps unchanged");
+  eq(two.streamArgs, ["-map", "[vout]", "-map", "[outa]", "-map_chapters", "-1"], "maps unchanged");
   eq(
     buildVideoExport([{ start: 0, end: 1 }]).filter,
     "[0:v]trim=start=0.000:end=1.000,setpts=PTS-STARTPTS[v0];[0:a]atrim=start=0.000:end=1.000,asetpts=PTS-STARTPTS,afade=t=in:d=0.0050,afade=t=out:st=0.9950:d=0.0050[a0];[v0][a0]concat=n=1:v=1:a=1[outv][outa]",
@@ -421,7 +422,7 @@ async function nativeRender(bin: string, dir: string) {
   const jobDir = join(dir, "job dir 'quoted' [x], y; z:w");
   const job = await prepareCaptionJob(jobDir, burnIn, resolveCaptionFontsDir({
     packaged: false, resourcesPath: "", repoRoot: root,
-  }));
+  }), keeps);
   const plan = buildVideoExport(keeps, { withAudio: true, frameRate: RATE }, { x264Preset: "veryfast" }, job.files);
   const graph = join(dir, "graph.txt");
   writeFileSync(graph, plan.filter);
@@ -466,7 +467,7 @@ async function wasmRender(dir: string, grabber: string) {
   core.FS.writeFile("/input_video", readFileSync(join(dir, "src.mp4")));
   core.FS.mkdir("/caption-fonts");
   core.FS.writeFile(`/caption-fonts/${font.file}`, readFileSync(join(root, "assets", "caption-fonts", font.file)));
-  core.FS.writeFile("/captions.ass", new TextEncoder().encode(buildCaptionAss(burnIn)));
+  core.FS.writeFile("/captions.ass", new TextEncoder().encode(captionScripts(burnIn, keeps)[0]));
   const plan = buildVideoExport(keeps, { withAudio: true, frameRate: RATE }, {}, {
     assPath: "/captions.ass",
     fontsDir: "/caption-fonts",

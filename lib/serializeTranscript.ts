@@ -7,7 +7,9 @@ import {
   type Cue,
 } from "./captionCues";
 import { getCutRanges } from "./edits";
-import { editClock, type PlacedInsertion } from "./insertions";
+import type { PlacedInsertion } from "./insertions";
+import { playedWords } from "./playedWords";
+import type { RateMap } from "./speed";
 import { speakerLabel, speakersFromWords } from "./speakers";
 import { groupWordsBySpeaker } from "./transcript";
 import type { SpeakerInfo, TimeRange, Word } from "./types";
@@ -36,11 +38,13 @@ export interface SerializeOptions {
    */
   cuts?: TimeRange[];
   /**
-   * Pauses added to the edit, placed against those cuts
+   * Pauses and copies added to the edit, placed against those cuts
    * (`placeInsertions`): they push everything after them later, as in the
-   * exported media.
+   * exported media, and a copy's words are written again where it plays.
    */
   pauses?: readonly PlacedInsertion[];
+  /** The edit's speed (lib/speed.ts), which the words' times follow. */
+  rates?: RateMap;
   /** Named speakers for labels in captions / documents / JSON. */
   speakers?: SpeakerInfo[];
   /** Prefix each speaker turn with its start time (document formats only). */
@@ -331,15 +335,9 @@ function prepareCaptionWords(
 
   const kept = words.filter((w) => isWordKept(w, cuts));
   const pauses = options.pauses ?? [];
-  if (!editedTimeline || kept.length === 0 || (cuts.length === 0 && pauses.length === 0)) return kept;
-
-  // A word starting on a pause's point is said after it; one ending there, before.
-  const clock = editClock(cuts, pauses);
-  return kept.map((w) => ({
-    ...w,
-    start: clock.toEdited(w.start, "after"),
-    end: clock.toEdited(w.end, "before"),
-  }));
+  if (!editedTimeline || (cuts.length === 0 && pauses.length === 0 && !options.rates?.any)) return kept;
+  // Heard order, edited times; a copy's words again where it plays.
+  return playedWords(words, cuts, { pauses, rates: options.rates }).map((p) => ({ ...p.word, start: p.start, end: p.end }));
 }
 
 /** Keep words that are not deleted and whose midpoint survives the cut list. */

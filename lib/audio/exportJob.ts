@@ -127,8 +127,10 @@ export async function prepareAudioGraph(
   // With a target a second pass may follow, so this one takes less of the bar.
   const target = request.loudnessTarget;
   const firstShare = target === undefined ? measureShare : measureShare * FIRST_PASS_SHARE;
+  // An edit that plays the source out of order reads it again (lib/exportReaders.ts).
+  const sources = { sourcePath: ports.sourcePath };
   const first = readEbur128(
-    await ports.measure(buildLoudnessMeasure(ranges, base), (r) => onProgress(r * firstShare)),
+    await ports.measure(buildLoudnessMeasure(ranges, base, [], sources), (r) => onProgress(r * firstShare)),
     MEASURE_INSTANCE
   );
   let gainDb = target === undefined ? 0 : loudnessGainDb(first.lufs, target);
@@ -144,7 +146,7 @@ export async function prepareAudioGraph(
   const graph: AudioGraph = { ...base, oversample: true };
   if (target !== undefined && first.lufs !== null) {
     const trials = [gainDb, gainDb + TRIAL_STEP_DB];
-    const log = await ports.measure(buildLoudnessMeasure(ranges, graph, trials), (r) =>
+    const log = await ports.measure(buildLoudnessMeasure(ranges, graph, trials, sources), (r) =>
       onProgress(firstShare + r * (measureShare - firstShare))
     );
     gainDb = limitedGainDb(

@@ -3,8 +3,7 @@
 import { useCallback, useMemo } from "react";
 import { ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
 import { formatTime, getEditedDuration } from "@/lib/edits";
-import { selectEditClock, selectPlacedInsertions } from "@/lib/editPlan";
-import { pausedDuration } from "@/lib/insertions";
+import { selectEditClock, selectSequence } from "@/lib/editPlan";
 import { useEditorStore } from "@/lib/store";
 import type { TimeRange } from "@/lib/types";
 import { useI18n } from "../I18nProvider";
@@ -87,16 +86,16 @@ export function TimelineTime({
 }) {
   const { t } = useI18n();
   const clock = useEditorStore(selectEditClock);
-  const paused = pausedDuration(useEditorStore(selectPlacedInsertions));
+  const total = useEditorStore((s) => selectSequence(s).length);
   const pausePlayhead = useEditorStore((s) => s.pausePlayhead);
   const kept = useMemo(() => getEditedDuration(cuts, duration), [cuts, duration]);
   const trimmed = duration - kept;
-  const now = (pausePlayhead && clock.atPause(pausePlayhead.id, pausePlayhead.offset)) ?? clock.toEdited(currentTime);
+  const now = (pausePlayhead && clock.atInsertion(pausePlayhead.id, pausePlayhead.offset)) ?? clock.toEdited(currentTime);
   return (
     <>
       <span className="shrink-0 text-[11px] font-mono tabular-nums leading-none text-zinc-900 dark:text-zinc-100">
         {formatTime(now)}
-        <span className="text-zinc-400 dark:text-zinc-500"> / {formatTime(kept > 0 ? kept + paused : 0)}</span>
+        <span className="text-zinc-400 dark:text-zinc-500"> / {formatTime(total)}</span>
       </span>
       {trimmed > 0.01 && (
         <span

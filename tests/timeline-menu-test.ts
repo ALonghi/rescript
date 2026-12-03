@@ -16,7 +16,8 @@ import {
   type TimelineActions,
 } from "../components/timeline/timelineMenu";
 import { getClipSegments, getCutRanges, getKeepRanges } from "../lib/edits";
-import { placeInsertions, trackClock } from "../lib/insertions";
+import { trackClock } from "../lib/clocks";
+import { placeInsertions } from "../lib/insertions";
 import type { Insertion, SceneBoundary, Word } from "../lib/types";
 
 function assert(cond: unknown, msg: string): asserts cond {

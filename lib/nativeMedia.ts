@@ -11,7 +11,7 @@ import { en } from "@/lib/i18n/messages/en";
 import { setChannelStats, setVideoFrameRate } from "./media";
 import { parseChannelStats } from "./audio/channelScan";
 import { reportError } from "./sentry";
-import type { ExportRequest } from "./exportArgs";
+import type { ExportRequest } from "./exportRequest";
 import type {
   NativeMediaFailure,
   NativeMediaResult,

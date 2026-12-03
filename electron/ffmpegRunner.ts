@@ -7,9 +7,11 @@
 import { spawn } from "node:child_process";
 import { access, copyFile, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { buildCaptionAss, captionFontFiles, type CaptionBurnIn } from "../lib/captionAss";
+import { captionFontFiles, type CaptionBurnIn } from "../lib/captionAss";
+import { captionScripts } from "../lib/captionReaders";
 import { FALLBACK_FONTS, type FallbackKey } from "../lib/captionFonts";
-import { createProgressParser, type CaptionFiles, type ExportPlan } from "../lib/exportArgs";
+import { type CaptionFiles, type ExportPlan, type HeldRange } from "../lib/exportArgs";
+import { createProgressParser } from "../lib/ffmpegProgress";
 
 /**
  * Why a run didn't produce output.
@@ -138,8 +140,9 @@ function xmlEscape(text: string): string {
 }
 
 /**
- * Lay out a caption export in `dir` (created; `dispose()` removes it): the ASS
- * script, the fonts it uses, and a fontconfig file that knows only those.
+ * Lay out a caption export of `ranges` in `dir` (created; `dispose()` removes
+ * it): an ASS script per reader of the source (lib/captionReaders.ts), the
+ * fonts they use, and a fontconfig file that knows only those.
  * ffmpeg then runs with `dir` as its working directory, so the
  * filtergraph names the files by plain relative names whatever the temp path
  * looks like (`C:\Users\…` needs no escaping).
@@ -153,11 +156,12 @@ function xmlEscape(text: string): string {
 export async function prepareCaptionJob(
   dir: string,
   burnIn: CaptionBurnIn,
-  fontsDir: string
+  fontsDir: string,
+  ranges: readonly HeldRange[]
 ): Promise<CaptionJob> {
   const dispose = () => rm(dir, { recursive: true, force: true }).catch(() => {});
   try {
-    return await layOutCaptionJob(dir, burnIn, fontsDir, dispose);
+    return await layOutCaptionJob(dir, burnIn, fontsDir, ranges, dispose);
   } catch (err) {
     await dispose();
     throw err;
@@ -168,6 +172,7 @@ async function layOutCaptionJob(
   dir: string,
   burnIn: CaptionBurnIn,
   fontsDir: string,
+  ranges: readonly HeldRange[],
   dispose: () => Promise<void>
 ): Promise<CaptionJob> {
   const fonts = join(dir, "fonts");
@@ -188,8 +193,12 @@ async function layOutCaptionJob(
   for (const file of captionFontFiles(burnIn, { unavailable })) {
     await copyFile(join(fontsDir, file), join(fonts, file));
   }
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- inside the job dir the main process just made (tempPath), never a renderer path
-  await writeFile(join(dir, "captions.ass"), buildCaptionAss(burnIn, { unavailable }), "utf8");
+  const scripts = captionScripts(burnIn, ranges, { unavailable });
+  const names = scripts.map((_, r) => (r === 0 ? "captions.ass" : `captions-${r}.ass`));
+  for (let r = 0; r < scripts.length; r++) {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- inside the job dir the main process just made (tempPath), never a renderer path
+    await writeFile(join(dir, names[r]), scripts[r], "utf8");
+  }
   const config = join(dir, "fonts.conf");
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- inside the job dir the main process just made (tempPath), never a renderer path
   await writeFile(
@@ -206,7 +215,7 @@ async function layOutCaptionJob(
     "utf8"
   );
   return {
-    files: { assPath: "captions.ass", fontsDir: "fonts", displaySize: burnIn.track.frame },
+    files: { assPath: names[0], readerAssPaths: names.slice(1), fontsDir: "fonts", displaySize: burnIn.track.frame },
     cwd: dir,
     env: { FONTCONFIG_FILE: config },
     dispose,

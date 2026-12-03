@@ -12,15 +12,12 @@
 import { previewRenderSettled } from "./audio/previewRender";
 import { reportError } from "./sentry";
 import * as wasm from "./ffmpeg";
-import type {
-  AudioExportFormat,
-  ExportRequest,
-  VideoExportFormat,
-  VideoExportResolution,
-} from "./exportArgs";
+import type { AudioExportFormat, VideoExportFormat, VideoExportResolution } from "./exportArgs";
+import type { ExportRequest } from "./exportRequest";
 import type { HeldRange } from "./exportArgs";
 import type { CaptionBurnIn } from "./captionAss";
 import type { AudioRequest } from "./audio/exportGraph";
+import type { Chapter } from "./chapters";
 import { videoFrameRateFor } from "./media";
 import {
   disableNativeMedia,
@@ -39,6 +36,7 @@ export type MediaExportResult =
   | { engine: "wasm"; blob: Blob }
   | ({ engine: "native" } & NativeExport);
 
+/** What an export renders, beyond its format. */
 export type MediaExportOptions = (
   | {
       kind: "video";
@@ -52,6 +50,8 @@ export type MediaExportOptions = (
 ) & {
   /** Leveling, selection volume, loudness target (`exportAudioRequest` in lib/audio/derived.ts). */
   audio?: AudioRequest;
+  /** Chapters to write into the file (lib/chapters.ts), in order; none when absent or empty. */
+  chapters?: Chapter[];
 };
 
 let reportedProbe = false;
@@ -120,6 +120,7 @@ export async function exportMedia(
             },
             ...(options.captions ? { captions: options.captions } : {}),
             ...(options.audio ? { audio: options.audio } : {}),
+            ...(options.chapters?.length ? { chapters: options.chapters } : {}),
           }
         : {
             kind: "audio",
@@ -127,6 +128,7 @@ export async function exportMedia(
             editedDuration,
             options: { format: options.format },
             ...(options.audio ? { audio: options.audio } : {}),
+            ...(options.chapters?.length ? { chapters: options.chapters } : {}),
           };
     try {
       return { engine: "native", ...(await nativeRenderExport(file, request, onProgress)) };
@@ -146,7 +148,8 @@ export async function exportMedia(
           editedDuration,
           onProgress,
           { format: options.format },
-          options.audio
+          options.audio,
+          options.chapters
         )
       : await wasm.exportVideo(
           file,
@@ -160,7 +163,8 @@ export async function exportMedia(
             frameRate,
           },
           options.captions ?? null,
-          options.audio
+          options.audio,
+          options.chapters
         );
   return { engine: "wasm", blob };
 }

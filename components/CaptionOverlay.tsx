@@ -6,7 +6,7 @@ import { useCaptionPanel } from "@/hooks/useCaptionPanel";
 import { captionEventAt, captionEventNear, captionEvents } from "@/lib/captionAss";
 import type { FrameSize } from "@/lib/captionStyle";
 import { buildCaptionTrack } from "@/lib/captionTrack";
-import { selectPlacedInsertions } from "@/lib/editPlan";
+import { selectFrameEdited, selectPlacedInsertions, selectRates } from "@/lib/editPlan";
 import { useEditorStore } from "@/lib/store";
 import CaptionPicture from "./captions/CaptionPicture";
 
@@ -24,22 +24,23 @@ export default function CaptionOverlay({ frame }: { frame: FrameSize }) {
   const words = useEditorStore((s) => s.words);
   const cuts = useCutRanges();
   const pauses = useEditorStore(selectPlacedInsertions);
+  const rates = useEditorStore(selectRates);
   // While a style is being tuned, a paused playhead between captions still
   // shows the nearest one, so there's always something to judge it by.
   const tuning = useCaptionPanel((s) => s.open);
   const { style } = settings;
 
+  // Cues run on the edited timeline (a copy of a section is captioned again where it plays).
   const track = useMemo(
-    () => (settings.enabled ? buildCaptionTrack(words, cuts, style, frame, pauses) : null),
-    [settings.enabled, words, cuts, style, frame, pauses]
+    () => (settings.enabled ? buildCaptionTrack(words, cuts, style, frame, pauses, rates) : null),
+    [settings.enabled, words, cuts, style, frame, pauses, rates]
   );
   const events = useMemo(() => (track ? captionEvents(track, style) : []), [track, style]);
   // Only re-render when the picture changes, not on every playback tick.
-  const event = useEditorStore((s) =>
-    tuning && !s.playing
-      ? captionEventNear(events, s.currentTime)
-      : captionEventAt(events, s.currentTime)
-  );
+  const event = useEditorStore((s) => {
+    const at = selectFrameEdited(s);
+    return tuning && !s.playing ? captionEventNear(events, at) : captionEventAt(events, at);
+  });
 
   if (!track) return null;
   // Turning captions on fades the layer in (a UI change, not part of the

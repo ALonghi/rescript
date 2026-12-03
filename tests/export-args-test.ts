@@ -8,15 +8,14 @@
 import {
   buildAudioExport,
   buildVideoExport,
-  createProgressParser,
   defaultExportResolution,
   frameRateArgs,
-  parseExportRequest,
   parseVideoFrameRate,
-  progressRatio,
-  progressSeconds,
   scaleFilter,
 } from "../lib/exportArgs";
+import { parseExportRequest } from "../lib/exportRequest";
+import { WASM_ENCODER_TUNING } from "../lib/ffmpeg";
+import { createProgressParser, progressRatio, progressSeconds } from "../lib/ffmpegProgress";
 
 function assert(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
@@ -50,7 +49,8 @@ function main() {
         "[v0][a0][v1][a1]concat=n=2:v=1:a=1[outv][outa]",
       "video filtergraph"
     );
-    eq(plan.streamArgs, ["-map", "[outv]", "-map", "[outa]"], "video maps");
+    // The source's own chapters would sit at the wrong times once it's cut.
+    eq(plan.streamArgs, ["-map", "[outv]", "-map", "[outa]", "-map_chapters", "-1"], "video maps");
     eq(
       plan.codecArgs,
       [
@@ -105,7 +105,7 @@ function main() {
         "[outv]scale=w='trunc(iw*min(1,1080/min(iw,ih))/2)*2':h='trunc(ih*min(1,1080/min(iw,ih))/2)*2'[vout]",
       "silent scaled filtergraph"
     );
-    eq(plan.streamArgs, ["-map", "[vout]", "-an"], "silent maps");
+    eq(plan.streamArgs, ["-map", "[vout]", "-an", "-map_chapters", "-1"], "silent maps");
     eq(
       plan.codecArgs,
       [
@@ -155,7 +155,7 @@ function main() {
   // video encoder and its rate control change.
   {
     const vp9 = buildVideoExport(ranges, { format: "webm", resolution: "1080" });
-    const vp8 = buildVideoExport(ranges, { format: "webm", resolution: "1080" }, { webmEncoder: "libvpx" });
+    const vp8 = buildVideoExport(ranges, { format: "webm", resolution: "1080" }, WASM_ENCODER_TUNING);
     eq(vp8.filter, vp9.filter, "VP8 keeps the filtergraph");
     eq(vp8.streamArgs, vp9.streamArgs, "VP8 keeps the maps");
     eq([vp8.ext, vp8.mime], [vp9.ext, vp9.mime], "VP8 keeps the container");
@@ -174,7 +174,8 @@ function main() {
         "-c:v", "libvpx", "-crf", "30", "-qmin", "20", "-b:v", "12M",
         "-deadline", "good", "-cpu-used", "5",
         "-pix_fmt", "yuv420p",
-        "-c:a", "libopus", "-b:a", "128k",
+        // Above 4, the wasm core's libopus crashes on stereo.
+        "-c:a", "libopus", "-b:a", "128k", "-compression_level", "4",
       ],
       "wasm webm codec args (VP8)"
     );
@@ -207,7 +208,7 @@ function main() {
         "[a0][a1]concat=n=2:v=0:a=1[outa]",
       "audio filtergraph"
     );
-    eq(m4a.streamArgs, ["-map", "[outa]"], "audio maps");
+    eq(m4a.streamArgs, ["-map", "[outa]", "-map_chapters", "-1"], "audio maps");
     eq(
       m4a.codecArgs,
       ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"],
@@ -258,7 +259,10 @@ function main() {
       { ...video, kind: "gif" },
       { ...video, keepRanges: [] },
       { ...video, keepRanges: [{ start: 2, end: 1 }] },
-      { ...video, keepRanges: [{ start: 0, end: 2 }, { start: 1, end: 3 }] },
+      { ...video, keepRanges: [{ start: 0, end: 2, rate: 9 }] },
+      { ...video, keepRanges: [{ start: 0, end: 2, rate: 0 }] },
+      { ...video, keepRanges: [{ start: 0, end: 2 }], chapters: [{ start: 1, title: "" }] },
+      { ...video, keepRanges: [{ start: 0, end: 2 }], chapters: [{ start: 1, title: "B" }, { start: 0.5, title: "A" }] },
       { ...video, keepRanges: [{ start: Number.NaN, end: 1 }] },
       { ...video, keepRanges: [{ start: "0;[0:v]", end: 1 }] },
       { ...video, editedDuration: -1 },

@@ -49,6 +49,8 @@ const CLEARED_SELECTION = {
   selectedCutIndex: null,
   selectedWordIds: [] as number[],
   selectedInsertionId: null,
+  timeRange: null,
+  selectedMarkerId: null,
 };
 
 let outerLabel: EditLabel | null = null;
@@ -81,6 +83,8 @@ export function snapshotOf(s: EditSnapshot): EditSnapshot {
     sceneBoundaries: s.sceneBoundaries,
     volumeRegions: s.volumeRegions,
     insertions: s.insertions,
+    speedRegions: s.speedRegions,
+    markers: s.markers,
   };
 }
 
@@ -95,7 +99,9 @@ export function snapshotsEqual(a: EditSnapshot, b: EditSnapshot): boolean {
     a.manualCuts === b.manualCuts &&
     a.sceneBoundaries === b.sceneBoundaries &&
     a.volumeRegions === b.volumeRegions &&
-    a.insertions === b.insertions
+    a.insertions === b.insertions &&
+    a.speedRegions === b.speedRegions &&
+    a.markers === b.markers
   );
 }
 

@@ -1,3 +1,5 @@
+import type { SpeedRegion } from "./speed";
+
 /** A single transcribed word, timed against the original media. */
 export interface Word {
   id: number;
@@ -45,26 +47,53 @@ export interface SpeakerInfo {
 }
 
 /**
- * What fills inserted time. A pause holds the frame before it over the
- * recording's own room tone. The union is where a duplicated source range
- * (`{ kind: "range"; start; end }`) would go: see lib/insertions.ts for what
- * it still needs.
+ * What fills inserted time:
+ * - a pause holds the frame before it over the recording's own room tone;
+ * - a range plays a copy of the original media's [start, end) at `rate`
+ *   (a duplicated section, or one moved here: its original place is cut).
  */
-export type InsertionFill = { kind: "pause" };
+export type InsertionFill =
+  | { kind: "pause" }
+  | {
+      kind: "range";
+      /** Original-media seconds the copy plays from and to. */
+      start: number;
+      end: number;
+      /** Its speed (1 = as recorded). */
+      rate: number;
+    };
 
 /**
  * Time added to the edit at a point of the original media — the one thing an
  * edit can add rather than take away. Anchored in original time like a split,
- * so it never moves or renames a word (lib/insertions.ts places it).
+ * so it never moves or renames a word (lib/insertions.ts places it). Several
+ * at one point play in the order they're listed.
  */
 export interface Insertion {
   id: number;
   /** Original-media seconds it's inserted at. */
   at: number;
-  /** Seconds it adds to the edit. */
+  /** Seconds it adds to the edit (a range's: its length over its rate). */
   duration: number;
   fill: InsertionFill;
 }
+
+/**
+ * A named point on the edit (lib/markers.ts), written as a chapter start by
+ * exports. Anchored at a time of the recording, or — when `insertion` is set
+ * and still there — `offset` seconds into that pause or copy.
+ */
+export interface Marker {
+  id: number;
+  name: string;
+  /** Original-media seconds. */
+  at: number;
+  insertion?: number;
+  offset?: number;
+}
+
+/** A stretch of the original media that plays faster or slower (lib/speed.ts). */
+export type { SpeedRegion };
 
 /** Snapshot of all edit state for undo/redo. */
 export interface EditSnapshot {
@@ -74,8 +103,12 @@ export interface EditSnapshot {
   speakers: SpeakerInfo[];
   /** Volume set on selections, mutes included (lib/audio/regions.ts). */
   volumeRegions: import("./audio/regions").VolumeRegion[];
-  /** Pauses added to the edit (lib/insertions.ts). */
+  /** Pauses and copies added to the edit (lib/insertions.ts). */
   insertions: Insertion[];
+  /** Speed set on stretches of the recording (lib/speed.ts). */
+  speedRegions: SpeedRegion[];
+  /** Markers, the export's chapters (lib/markers.ts). */
+  markers: Marker[];
 }
 
 /** A contiguous kept segment of media, optionally subdivided by scene boundaries. */

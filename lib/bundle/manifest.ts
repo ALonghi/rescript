@@ -19,8 +19,10 @@ import {
   type TranscriptLanguage,
 } from "../languages";
 import type { MediaKind } from "../media";
-import type { Insertion, ManualCut, SceneBoundary, SpeakerInfo, Word } from "../types";
+import type { Insertion, ManualCut, Marker, SceneBoundary, SpeakerInfo, SpeedRegion, Word } from "../types";
 import { normalizeInsertions } from "../insertions";
+import { normalizeMarkers } from "../markers";
+import { normalizeSpeedRegions } from "../speed";
 import { normalizeCaptionSettings, type CaptionSettings } from "../captionStyle";
 import { normalizeAudioSettings, type AudioSettings } from "../audio/settings";
 import { normalizeVolumeRegions, type VolumeRegion } from "../audio/regions";
@@ -83,8 +85,12 @@ export interface BundleProject {
    */
   audio?: AudioSettings;
   volumeRegions?: VolumeRegion[];
-  /** Pauses added to the edit, when it has any. Read leniently (normalizeInsertions). */
+  /** Pauses and copies added to the edit, when it has any. Read leniently (normalizeInsertions). */
   insertions?: Insertion[];
+  /** Speed set on stretches, when it has any (normalizeSpeedRegions). */
+  speedRegions?: SpeedRegion[];
+  /** Markers, when it has any (normalizeMarkers). */
+  markers?: Marker[];
   /** Library poster frame (JPEG/PNG data URL), when the project had one. */
   thumbnail?: string;
 }
@@ -352,6 +358,8 @@ function parseProject(value: unknown, notices: ManifestNotice[]): BundleProject 
       ? { volumeRegions: normalizeVolumeRegions(p.volumeRegions) }
       : {}),
     ...(p.insertions !== undefined ? { insertions: normalizeInsertions(p.insertions) } : {}),
+    ...(p.speedRegions !== undefined ? { speedRegions: normalizeSpeedRegions(p.speedRegions) } : {}),
+    ...(p.markers !== undefined ? { markers: normalizeMarkers(p.markers) } : {}),
     ...(thumbnail ? { thumbnail } : {}),
   };
 }
@@ -478,6 +486,8 @@ export interface ManifestSource {
   audio?: AudioSettings;
   volumeRegions?: VolumeRegion[];
   insertions?: Insertion[];
+  speedRegions?: SpeedRegion[];
+  markers?: Marker[];
   thumbnail?: string;
   media: { type: string; size: number };
 }
@@ -533,6 +543,10 @@ export function buildManifest(
       ...(project.insertions && project.insertions.length > 0
         ? { insertions: normalizeInsertions(project.insertions) }
         : {}),
+      ...(project.speedRegions && project.speedRegions.length > 0
+        ? { speedRegions: normalizeSpeedRegions(project.speedRegions) }
+        : {}),
+      ...(project.markers && project.markers.length > 0 ? { markers: normalizeMarkers(project.markers) } : {}),
       ...(thumbnail ? { thumbnail } : {}),
     },
     media: {

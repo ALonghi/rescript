@@ -11,8 +11,9 @@ import {
   VIDEOTOOLBOX_QUALITY,
   type CaptionFiles,
   type ExportPlan,
-  type ExportRequest,
+  type ExportSources,
 } from "../lib/exportArgs";
+import { type ExportRequest } from "../lib/exportRequest";
 import type { AudioGraph } from "../lib/audio/exportGraph";
 import { probeHardwareEncoder, wantsHardwareDecode, type VideoStreamInfo } from "./ffmpegRunner";
 
@@ -49,14 +50,15 @@ export async function renderConfigs(
   probeVideo: () => Promise<VideoStreamInfo | null>,
   request: ExportRequest,
   captions: CaptionFiles | null,
-  audio: AudioGraph
+  audio: AudioGraph,
+  sources: ExportSources
 ): Promise<RenderConfig[]> {
   if (request.kind === "audio") {
-    const plan = buildAudioExport(request.keepRanges, request.options, audio);
+    const plan = buildAudioExport(request.keepRanges, request.options, audio, sources);
     return [{ plan, hardwareDecode: false, hardwareEncode: false }];
   }
   const software: RenderConfig = {
-    plan: buildVideoExport(request.keepRanges, request.options, { x264Preset: "veryfast" }, captions, audio),
+    plan: buildVideoExport(request.keepRanges, request.options, { x264Preset: "veryfast" }, captions, audio, sources),
     hardwareDecode: false,
     hardwareEncode: false,
   };
@@ -72,7 +74,8 @@ export async function renderConfigs(
           request.options,
           { h264Encoder: "h264_videotoolbox" },
           captions,
-          audio
+          audio,
+          sources
         )
       : software.plan,
     hardwareDecode,

@@ -41,11 +41,12 @@ import { basename, dirname, extname, isAbsolute, join } from "node:path";
 import {
   AUDIO_STREAM_RE,
   extractAudioArgs,
-  parseExportRequest,
   parseVideoFrameRate,
-  progressRatio,
   type FrameRate,
 } from "../lib/exportArgs";
+import { ffmetadata } from "../lib/chapters";
+import { parseExportRequest } from "../lib/exportRequest";
+import { progressRatio } from "../lib/ffmpegProgress";
 import { renderProgress } from "../lib/audio/exportJob";
 import { createChannelScanParser } from "../lib/audio/channelScan";
 import { UNPROCESSED_AUDIO } from "../lib/audio/exportGraph";
@@ -513,15 +514,18 @@ export function registerMediaIpc(): void {
       let captionJob: CaptionJob | null = null;
       let audioJob: NativeAudioJob | null = null;
       const bin = binary;
+      // The edit's chapters, as an FFMETADATA file the output takes them from.
+      let chaptersPath: string | null = null;
       const abandon = async (fail: Fail) => {
         jobs.delete(jobId);
         await captionJob?.dispose();
         await audioJob?.dispose();
+        if (chaptersPath) await removeQuietly(chaptersPath);
         return fail;
       };
       try {
         if (request.kind === "video" && request.captions && captionFontsDir) {
-          captionJob = await prepareCaptionJob(tempPath(""), request.captions, captionFontsDir);
+          captionJob = await prepareCaptionJob(tempPath(""), request.captions, captionFontsDir, request.keepRanges);
         }
         // Gain envelope and loudness measuring pass (lib/audio/exportJob.ts).
         if (request.kind === "audio" || request.options.withAudio) {
@@ -542,12 +546,21 @@ export function registerMediaIpc(): void {
       }
       const progressStart = audioJob?.progressStart ?? 0;
 
+      if (request.chapters && request.chapters.length > 0) {
+        chaptersPath = tempPath(".ffmeta");
+        try {
+          await writeFile(chaptersPath, ffmetadata(request.chapters, request.editedDuration), "utf8");
+        } catch (err) {
+          return abandon(ioFail(err));
+        }
+      }
       const configs = await renderConfigs(
         bin,
         () => (entry.video ??= probeVideoStream(bin, entry.path)),
         request,
         captionJob?.files ?? null,
-        audioJob?.graph ?? UNPROCESSED_AUDIO
+        audioJob?.graph ?? UNPROCESSED_AUDIO,
+        { sourcePath: entry.path, chaptersPath }
       );
       // Every config shares the filtergraph; only decode/encode flags differ.
       const { ext, filter } = configs[0].plan;
@@ -581,6 +594,7 @@ export function registerMediaIpc(): void {
       });
       jobs.delete(jobId);
       await removeQuietly(graphPath);
+      if (chaptersPath) await removeQuietly(chaptersPath);
       await captionJob?.dispose();
       await audioJob?.dispose();
       if (!outcome.ok) {

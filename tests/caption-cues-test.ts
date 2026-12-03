@@ -1,8 +1,10 @@
 /**
  * Burned-in caption layout: the shared cue builder (lib/captionCues.ts), the
  * mapping of words across cuts, and how a transcript becomes a caption track
- * (lib/captionTrack.ts) — grouped on the edited timeline, timed in original
- * media time. Also the style model's validation and metrics.
+ * (lib/captionTrack.ts) — grouped and timed on the edited timeline, a copy of
+ * a section captioned again where it plays, speed followed — and how an
+ * export lays each cue back onto its readers' own clocks
+ * (lib/captionReaders.ts). Also the style model's validation and metrics.
  */
 import { buildCues, splitCueLines, wrapCueLines, type CueLayout } from "../lib/captionCues";
 import {
@@ -24,7 +26,12 @@ import {
   parseCaptionStyle,
   type CaptionStyle,
 } from "../lib/captionStyle";
-import { getCutRanges, originalToEdited } from "../lib/edits";
+import { captionTracksByReader } from "../lib/captionReaders";
+import { getCutRanges, getKeepRanges, originalToEdited } from "../lib/edits";
+import { assignReaders } from "../lib/exportReaders";
+import { copyInsertion, placeInsertions } from "../lib/insertions";
+import { editSequence, exportRanges } from "../lib/sequence";
+import { NORMAL_SPEED, rateMap } from "../lib/speed";
 import type { Word } from "../lib/types";
 
 function assert(value: unknown, message: string): asserts value {
@@ -172,17 +179,22 @@ function trackTests() {
   const keptTrack = buildCaptionTrack(words, [], classic, LANDSCAPE);
   eq(keptTrack.cues.length, 2, "a kept pause splits the caption");
 
-  // …but the times are original media times, for frames before the trim.
+  // …and so are the times: the cut closes up.
   const cue = cutTrack.cues[0];
-  eq(cue.start, 0, "cue starts at its first word's source time");
+  eq(cue.start, 0, "cue starts at its first word");
   const flat = cue.lines.flat();
   eq(flat.map((w) => w.text), ["we", "cut", "the", "pause", "here"], "words in order");
-  eq(
-    flat.map((w) => w.start),
-    words.map((w) => w.start),
-    "word times stay in original media time"
-  );
-  assert(cue.end >= words[words.length - 1].end, "cue lasts through its last word");
+  flat.forEach((w, i) => near(w.start, originalToEdited(words[i].start, [pause]), `${w.text} at its edited time`));
+  assert(cue.end >= originalToEdited(words[words.length - 1].end, [pause]), "cue lasts through its last word");
+
+  // An export burns it onto source frames: mapped back, the times are the words' own again.
+  const keeps = getKeepRanges([pause], 5);
+  const ranges = exportRanges(editSequence(keeps, [], NORMAL_SPEED));
+  const [onSource] = captionTracksByReader(cutTrack, ranges, assignReaders(ranges));
+  eq(onSource.cues.length, 2, "one piece of the cue per range it spans");
+  eq(onSource.cues[0].lines.flat().map((w) => w.start).slice(0, 3), words.slice(0, 3).map((w) => w.start), "word starts back in source time");
+  near(onSource.cues[1].start, 3.95, "the second piece starts where its range does");
+  near(onSource.cues[1].lines.flat()[3].start, words[3].start, "a word in it lights at its own time");
 
   // Kept pause: the first cue lingers a little, then clears before the next.
   const [a, b] = keptTrack.cues;
@@ -346,5 +358,47 @@ function styleTests() {
 cueLayoutTests();
 timeMappingTests();
 trackTests();
+
+function copyAndSpeedTests() {
+  // "one two three" duplicated right after itself: captioned twice, the copy where it plays.
+  const words = sentence("one two three", 1); // 1.0 … 2.1
+  const copy = copyInsertion(1, 2.1, { start: 1, end: 2.1 });
+  const placed = placeInsertions([copy], [], 4);
+  const said = captionWords(words, [], { pauses: placed });
+  eq(said.map((w) => w.text), ["one", "two", "three", "one", "two", "three"], "the copy's words again, in heard order");
+  eq(said.map((w) => w.insertion), [null, null, null, 1, 1, 1], "the copy's words are its own");
+  near(said[3].start, 2.1, "the copy starts where it's inserted");
+  near(said[5].end, 2.1 + 1.1, "and lasts the section's length");
+
+  // At 2× the section takes half the time, its words too.
+  const fast = rateMap([{ id: 1, start: 1, end: 2.1, rate: 2 }]);
+  const quick = captionWords(words, [], { rates: fast });
+  near(quick[1].start, 1 + 0.4 / 2, "a word inside a 2× stretch comes twice as soon");
+  near(quick[2].end, 1 + 1.1 / 2, "and the stretch ends in half the time");
+
+  // The export: three ranges in play order, the copy on a reader of its own,
+  // each reader's captions on its own clock.
+  const track = buildCaptionTrack(words, [], classic, LANDSCAPE, placed);
+  const keeps = getKeepRanges([], 4);
+  const ranges = exportRanges(editSequence(keeps, placed, NORMAL_SPEED));
+  eq(ranges.map((r) => [r.start, r.end]), [[0, 2.1], [1, 2.1], [2.1, 4]], "media, its copy, the rest");
+  const plan = assignReaders(ranges);
+  eq(plan.of, [0, 1, 0], "the copy reads the source again; the rest goes on from where the first reader is");
+  const tracks = captionTracksByReader(track, ranges, plan);
+  // Continuous speech: one cue of all six words, shown over both readers' frames.
+  eq(track.cues.length, 1, "one cue across the source and its copy");
+  const seek = plan.readers[1].seek;
+  near(seek, 0.5, "the second reader opens half a second ahead of the copy (its decoder run in)");
+  const piece = tracks[1].cues[0];
+  near(piece.start, 0.5, "on its own clock, the copy's part of the cue starts where the copy does");
+  near(piece.end, 1.6, "and ends with the copy");
+  const lit = piece.lines.flat().map((w) => w.start);
+  eq(lit.slice(0, 3), [0.5, 0.5, 0.5], "the source's words are already lit when the copy plays");
+  near(lit[4], words[1].start - seek, "the copy's own words light at their times, shifted by the seek");
+  const first = tracks[0].cues.map((c) => [c.start, c.end]);
+  near(first[0][0], 1, "the first reader shows the cue from the source's first word");
+  console.log("copies and speed: ok");
+}
+copyAndSpeedTests();
 styleTests();
 console.log("ALL CAPTION CUE TESTS PASSED");

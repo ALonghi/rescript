@@ -55,6 +55,7 @@ export function selectTarget(target: TimelineTarget): void {
   const store = useEditorStore.getState();
   switch (target.kind) {
     case "pause":
+    case "copy":
       store.selectInsertion(target.id);
       return;
     case "cut":
@@ -78,7 +79,7 @@ export function selectTarget(target: TimelineTarget): void {
 export function seekToX(scale: TrackScale, x: number): void {
   const at = scale.at(x);
   const store = useEditorStore.getState();
-  if (at.pause) store.seekToPause(at.pause.insertion.id, at.pause.insertion.point, at.offset);
+  if (at.span) store.seekToPause(at.span.insertion.id, at.span.insertion.point, at.offset);
   else store.seekTo(at.t);
 }
 
@@ -164,7 +165,7 @@ export function useTimelinePointer({
       const t = scale.at(x).t;
       const next: TimelineHover = {
         ...NO_HOVER,
-        clip: scene.clips.find((c) => t >= c.start && t < c.end && !scale.at(x).pause)?.index ?? null,
+        clip: scene.clips.find((c) => t >= c.start && t < c.end && !scale.at(x).span)?.index ?? null,
         cut: target.kind === "cut" ? target.index : null,
         split: target.kind === "split" ? target.id : null,
         pause: target.kind === "pause" ? target.id : null,

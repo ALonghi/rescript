@@ -15,27 +15,22 @@
  * (`bun run fetch:ffmpeg --host`), which also builds the source.
  * Run: bun tests/pause-export-test.ts
  */
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveBinary, nativeExportArgs, runFFmpeg } from "../electron/ffmpegRunner";
-import { prepareNativeAudio } from "../electron/audioJob";
 import type { AudioGraph, AudioRequest } from "../lib/audio/exportGraph";
 import { audioSegmentParts, UNPROCESSED_AUDIO } from "../lib/audio/exportGraph";
-import { prepareAudioGraph } from "../lib/audio/exportJob";
-import { encodeFloatWav } from "../lib/audio/wav";
 import { planBlendStrips } from "../lib/blend/writeBlend";
 import {
   buildAudioExport,
   buildVideoExport,
-  parseExportRequest,
-  type ExportPlan,
   type HeldRange,
 } from "../lib/exportArgs";
+import { parseExportRequest } from "../lib/exportRequest";
 import { WASM_ENCODER_TUNING } from "../lib/ffmpeg";
-import { editedLength, heldRanges, placeInsertions } from "../lib/insertions";
+import { placeInsertions } from "../lib/insertions";
+import { editSequence, exportRanges } from "../lib/sequence";
+import { NORMAL_SPEED } from "../lib/speed";
 import {
   joinTouching,
   serializeReaperRpp,
@@ -46,12 +41,18 @@ import {
 import { serializeTranscript } from "../lib/serializeTranscript";
 import type { Insertion, Word } from "../lib/types";
 
-function assert(value: unknown, message: string): asserts value {
-  if (!value) throw new Error(message);
-}
-
-const root = join(import.meta.dirname, "..");
-const FIXTURE = join(root, "tests", "fixtures", "testaudio_44100_test01_20s.wav");
+import {
+  assert,
+  audioSeconds,
+  frames,
+  nativeBinary,
+  nativeRender,
+  rmsDb,
+  run,
+  SPEECH_FIXTURE as FIXTURE,
+  wasmRender,
+  type PlanFor,
+} from "./renderHarness";
 const pause = (id: number, at: number, duration: number): Insertion => ({ id, at, duration, fill: { kind: "pause" } });
 
 /** 8 s source, two kept ranges, a 1.5 s pause inside the first and a 1 s one after it. */
@@ -61,9 +62,10 @@ const KEEPS = [
 ];
 const PAUSES = placeInsertions([pause(1, 2, 1.5), pause(2, 3.5, 1)], [{ start: 3.5, end: 4.5 }], 8);
 const TONE = 0.9;
-const RANGES = heldRanges(KEEPS, PAUSES, () => TONE);
-const SILENT_RANGES = heldRanges(KEEPS, PAUSES);
-const EDITED = editedLength(KEEPS, PAUSES);
+const SEQUENCE = editSequence(KEEPS, PAUSES, NORMAL_SPEED);
+const RANGES = exportRanges(SEQUENCE, () => TONE);
+const SILENT_RANGES = exportRanges(SEQUENCE);
+const EDITED = SEQUENCE.length;
 /** Where the 1.5 s pause sits in the edit: after 1.5 s of media. */
 const HOLD = { start: 1.5, end: 3 };
 
@@ -165,129 +167,8 @@ const HOLD = { start: 1.5, end: 3 };
 }
 
 // --- real renders ------------------------------------------------------------------------------
-type Render = (src: string, request: AudioRequest | undefined, plan: (g: AudioGraph) => ExportPlan, keeps: HeldRange[]) => Promise<string>;
-
-function run(bin: string, args: string[]) {
-  return spawnSync(bin, ["-hide_banner", "-nostats", ...args], { encoding: "utf8", maxBuffer: 1 << 30 });
-}
-
-function decoded(bin: string, file: string, stream: "a" | "v", from = 0, to = 1e9): Buffer {
-  const args = ["-v", "error", "-i", file, "-ss", String(from), "-to", String(to), "-map", `0:${stream}`];
-  const tail = stream === "a" ? ["-ac", "1", "-ar", "48000", "-f", "f32le", "-"] : ["-f", "framemd5", "-"];
-  return spawnSync(bin, [...args, ...tail], { maxBuffer: 1 << 30 }).stdout as Buffer;
-}
-
-function audioSeconds(bin: string, file: string): number {
-  return decoded(bin, file, "a").byteLength / 4 / 48000;
-}
-
-function rmsDb(bin: string, file: string, from: number, to: number): number {
-  const raw = decoded(bin, file, "a", from, to);
-  const s = new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4);
-  let sum = 0;
-  for (const v of s) sum += v * v;
-  return 10 * Math.log10(sum / Math.max(1, s.length) + 1e-20);
-}
-
-/** Video frames and how many in a row repeat the frame before (lossless: decoded frames compared by hash). */
-function frames(bin: string, file: string): { count: number; longestHold: number } {
-  const lines = decoded(bin, file, "v").toString("utf8").split("\n").filter((l) => /^\d+,/.test(l));
-  let longest = 0;
-  let run = 0;
-  let prev = "";
-  for (const l of lines) {
-    const hash = l.split(",").pop()!.trim();
-    run = hash === prev ? run + 1 : 0;
-    longest = Math.max(longest, run);
-    prev = hash;
-  }
-  return { count: lines.length, longestHold: longest };
-}
-
-async function wasmRender(dir: string): Promise<Render> {
-  const g = globalThis as Record<string, unknown>;
-  g.self ??= globalThis;
-  g.location ??= { href: "file:///" };
-  const coreDir = join(root, "node_modules", "@ffmpeg", "core", "dist", "umd");
-  type Core = {
-    FS: { writeFile(p: string, d: Uint8Array): void; readFile(p: string): Uint8Array };
-    exec(...args: string[]): number;
-    setLogger(fn: (e: { message: string }) => void): void;
-  };
-  const createCore = createRequire(import.meta.url)(join(coreDir, "ffmpeg-core.js")) as (o: object) => Promise<Core>;
-  let n = 0;
-  return async (src, request, planFor, keeps) => {
-    const core = await createCore({
-      wasmBinary: readFileSync(join(coreDir, "ffmpeg-core.wasm")),
-      locateFile: (p: string) => join(coreDir, p),
-      print: () => {},
-      printErr: () => {},
-    });
-    let lines: string[] = [];
-    core.setLogger((e) => lines.push(e.message));
-    const exec = (args: string[]) => {
-      lines = [];
-      return { code: core.exec(...args), log: lines.join("\n") };
-    };
-    core.FS.writeFile("/input_video", readFileSync(src));
-    const { graph } = await prepareAudioGraph(
-      request,
-      keeps,
-      {
-        sourcePath: "/input_video",
-        probeSource: async () => exec(["-i", "/input_video"]).log,
-        writeEnvelope: async (samples, rate) => {
-          core.FS.writeFile("/gain_envelope.wav", encodeFloatWav(samples, rate));
-          return "/gain_envelope.wav";
-        },
-        measure: async (p) => {
-          const r = exec(["-i", "/input_video", ...p.inputArgs, "-filter_complex", p.filter, ...p.streamArgs, ...p.codecArgs, "-"]);
-          assert(r.code === 0, `wasm measure failed:\n${r.log.slice(-2000)}`);
-          return r.log;
-        },
-      },
-      { measureShare: 0.1, onProgress: () => {} }
-    );
-    const plan = planFor(graph);
-    const out = `/output.${plan.ext}`;
-    const r = exec(["-i", "/input_video", ...plan.inputArgs, "-filter_complex", plan.filter, ...plan.streamArgs, ...plan.codecArgs, "-y", out]);
-    assert(r.code === 0, `wasm render failed:\n${r.log.slice(-3000)}`);
-    const file = join(dir, `wasm-${++n}.${plan.ext}`);
-    writeFileSync(file, core.FS.readFile(out));
-    return file;
-  };
-}
-
-function nativeRender(bin: string, dir: string): Render {
-  let n = 0;
-  return async (src, request, planFor, keeps) => {
-    const job = await prepareNativeAudio({
-      bin,
-      input: src,
-      keepRanges: keeps,
-      editedDuration: EDITED,
-      request,
-      tempPath: (ext) => join(dir, `tmp-${++n}${ext}`),
-      signal: new AbortController().signal,
-      measureShare: 0.1,
-      onProgress: () => {},
-    });
-    try {
-      const plan = planFor(job.graph);
-      const graphPath = join(dir, `graph-${++n}.txt`);
-      writeFileSync(graphPath, plan.filter);
-      const file = join(dir, `native-${n}.${plan.ext}`);
-      const outcome = await runFFmpeg(bin, nativeExportArgs(src, graphPath, plan, file));
-      assert(outcome.ok, `native render failed:\n${outcome.stderrTail.slice(-3000)}`);
-      return file;
-    } finally {
-      await job.dispose();
-    }
-  };
-}
-
 async function renders() {
-  const bin = resolveBinary({ packaged: false, resourcesPath: "", repoRoot: root });
+  const bin = nativeBinary();
   if (!bin || !existsSync(bin)) {
     console.log("SKIP pause renders: native ffmpeg not fetched (bun run fetch:ffmpeg --host)");
     return;
@@ -306,14 +187,21 @@ async function renders() {
     // Room tone needs a noise sample to loop: the clean-up request carries it.
     const withTone: AudioRequest = { duration: 8, cleanup: { sample: { start: 0.05, end: 0.45 } } };
     // Lossless video, so held frames compare equal after decoding.
-    const lossless = (keeps: HeldRange[]) => (g: AudioGraph) => {
-      const plan = buildVideoExport(keeps, { withAudio: true, format: "mp4", frameRate: { num: 25, den: 1 } }, WASM_ENCODER_TUNING, null, g);
+    const lossless = (keeps: HeldRange[]): PlanFor => (g, sources) => {
+      const plan = buildVideoExport(keeps, { withAudio: true, format: "mp4", frameRate: { num: 25, den: 1 } }, WASM_ENCODER_TUNING, null, g, sources);
       return { ...plan, codecArgs: ["-r", "25", "-c:v", "ffv1", "-c:a", "pcm_s16le"], ext: "mkv" };
     };
+    const job = (request: AudioRequest | undefined, plan: PlanFor, ranges: HeldRange[], editedDuration = EDITED) => ({
+      request,
+      plan,
+      ranges,
+      editedDuration,
+    });
 
-    for (const [name, render] of [["native", nativeRender(bin, dir)], ["wasm", await wasmRender(dir)]] as const) {
+    for (const [name, renderer] of [["native", nativeRender(bin, dir)], ["wasm", await wasmRender(dir)]] as const) {
       const label = (what: string) => `${name}: ${what}`;
-      const toned = await render(src, withTone, lossless(RANGES), RANGES);
+      const render = async (...args: Parameters<typeof job>) => (await renderer(src, job(...args))).file;
+      const toned = await render(withTone, lossless(RANGES), RANGES);
       const a = audioSeconds(bin, toned);
       assert(Math.abs(a - EDITED) < 0.05, label(`audio ${a.toFixed(3)} s, expected ${EDITED}`));
       const v = frames(bin, toned);
@@ -322,16 +210,16 @@ async function renders() {
       const tone = rmsDb(bin, toned, HOLD.start + 0.1, HOLD.end - 0.1);
       assert(tone > -75 && tone < -10, label(`room tone in the pause at ${tone.toFixed(1)} dBFS`));
 
-      const silent = await render(src, undefined, lossless(SILENT_RANGES), SILENT_RANGES);
+      const silent = await render(undefined, lossless(SILENT_RANGES), SILENT_RANGES);
       assert(Math.abs(audioSeconds(bin, silent) - EDITED) < 0.05, label("silent pauses keep the length"));
       const quiet = rmsDb(bin, silent, HOLD.start + 0.1, HOLD.end - 0.1);
       assert(quiet < -90, label(`no room tone: silence (${quiet.toFixed(1)} dBFS)`));
 
       // An audio export, and a pause opening the edit.
       const opening: HeldRange[] = [{ start: 1, end: 3, holdBefore: { seconds: 0.5, tone: TONE } }];
-      const audio = await render(src, withTone, (g) => buildAudioExport(opening, { format: "wav" }, g), opening);
+      const audio = await render(withTone, (g, sources) => buildAudioExport(opening, { format: "wav" }, g, sources), opening, 2.5);
       assert(Math.abs(audioSeconds(bin, audio) - 2.5) < 0.05, label("audio export with a pause opening it"));
-      const leadVideo = await render(src, undefined, lossless(opening), opening);
+      const leadVideo = await render(undefined, lossless(opening), opening, 2.5);
       const lv = frames(bin, leadVideo);
       assert(Math.abs(lv.count - 2.5 * 25) <= 2, label(`leading hold: ${lv.count} frames, expected ${2.5 * 25}`));
       assert(lv.longestHold >= 0.5 * 25 - 2, label("the first frame held"));

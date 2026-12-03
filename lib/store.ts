@@ -56,6 +56,9 @@ import { CLEANUP_INITIAL, createCleanupSlice, type CleanupSlice } from "./store/
 import { createPlaybackSlice, PLAYBACK_RESET, type PlaybackSlice } from "./store/playbackSlice";
 import { createInsertionsSlice, INSERTIONS_INITIAL, insertionsStateFromProject, type InsertionsSlice } from "./store/insertionsSlice";
 import { createSpeakersSlice, type SpeakersSlice } from "./store/speakersSlice";
+import { createSelectionSlice, SELECTION_CLEARED, type SelectionSlice } from "./store/selectionSlice";
+import { createRangeSlice, RANGE_INITIAL, rangeStateFromProject, type RangeSlice } from "./store/rangeSlice";
+import { createMarkersSlice, MARKERS_INITIAL, markersStateFromProject, type MarkersSlice } from "./store/markersSlice";
 import {
   beginGestureEdit,
   commitEdit,
@@ -100,8 +103,9 @@ export type HomeNotice = {
   name: string;
 };
 
-// Burned-in captions, the retake review, the audio tools, playback, pauses and
-// speakers live in their own slices (lib/store/*Slice.ts).
+// Burned-in captions, the retake review, the audio tools, playback, pauses,
+// speakers, the selection, range edits and markers live in their own slices
+// (lib/store/*Slice.ts).
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export interface EditorState extends CaptionsSlice {}
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
@@ -116,6 +120,12 @@ export interface EditorState extends PlaybackSlice {}
 export interface EditorState extends InsertionsSlice {}
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export interface EditorState extends SpeakersSlice {}
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface EditorState extends SelectionSlice {}
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface EditorState extends RangeSlice {}
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface EditorState extends MarkersSlice {}
 export interface EditorState {
   // Media
   videoFile: File | null;
@@ -174,18 +184,6 @@ export interface EditorState {
   showDeleted: boolean;
   past: HistoryEntry[];
   future: HistoryEntry[];
-  /** Selected timeline clip index, or null. */
-  selectedClipIndex: number | null;
-  /**
-   * Selected cut-range index (from `getCutRanges`), or null.
-   * Used to restore a deleted clip / silence section from the timeline.
-   */
-  selectedCutIndex: number | null;
-  /**
-   * Words selected in the transcript or the timeline wordbar. Shared so both
-   * views highlight the same selection and the same shortcuts apply.
-   */
-  selectedWordIds: number[];
   nextManualCutId: number;
   nextBoundaryId: number;
   /**
@@ -256,9 +254,6 @@ export interface EditorState {
    * trim can merge or split clips mid-drag and renumber them.
    */
   trimEdge: (edge: "in" | "out", from: number, to: number) => void;
-  setSelectedClipIndex: (index: number | null) => void;
-  setSelectedCutIndex: (index: number | null) => void;
-  setSelectedWords: (ids: number[]) => void;
   /** Start a drag gesture so subsequent edits share one undo entry (named by the first, or `label`). */
   beginGesture: (label?: EditLabel) => void;
   /** End the current drag gesture. */
@@ -339,9 +334,6 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
   showDeleted: true,
   past: [],
   future: [],
-  selectedClipIndex: null,
-  selectedCutIndex: null,
-  selectedWordIds: [],
   nextManualCutId: 1,
   nextBoundaryId: 1,
   gestureActive: false,
@@ -356,6 +348,9 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
   ...createCleanupSlice(bumpAutosave)(set, get, api),
   ...createInsertionsSlice(bumpAutosave)(set, get, api),
   ...createSpeakersSlice(bumpAutosave)(set, get, api),
+  ...createSelectionSlice(set, get, api),
+  ...createRangeSlice(bumpAutosave)(set, get, api),
+  ...createMarkersSlice(bumpAutosave)(set, get, api),
 
   loadVideo: (file, options) => {
     const kind = detectMediaKind(file);
@@ -393,9 +388,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       sceneBoundaries: [],
       past: [],
       future: [],
-      selectedClipIndex: null,
-      selectedCutIndex: null,
-      selectedWordIds: [],
+      ...SELECTION_CLEARED,
       nextManualCutId: 1,
       nextBoundaryId: 1,
       gestureActive: false,
@@ -410,6 +403,8 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       ...AUDIO_INITIAL,
       ...CLEANUP_INITIAL,
       ...INSERTIONS_INITIAL,
+      ...RANGE_INITIAL,
+      ...MARKERS_INITIAL,
       ...CLEARED_RETAKE_REVIEW,
     });
   },
@@ -458,11 +453,11 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       ...audioStateFromProject(record),
       ...CLEANUP_INITIAL,
       ...insertionsStateFromProject(record),
+      ...rangeStateFromProject(record),
+      ...markersStateFromProject(record),
       past: [],
       future: [],
-      selectedClipIndex: null,
-      selectedCutIndex: null,
-      selectedWordIds: [],
+      ...SELECTION_CLEARED,
       nextManualCutId: maxId(manualCuts, 1),
       nextBoundaryId: maxId(sceneBoundaries, 1),
       gestureActive: false,
@@ -523,11 +518,11 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       manualCuts: [],
       sceneBoundaries: [],
       ...INSERTIONS_INITIAL,
+      ...RANGE_INITIAL,
+      ...MARKERS_INITIAL,
       past: [],
       future: [],
-      selectedClipIndex: null,
-      selectedCutIndex: null,
-      selectedWordIds: [],
+      ...SELECTION_CLEARED,
       ...CLEARED_RETAKE_REVIEW,
     });
     if (get().status === "ready") bumpAutosave();
@@ -550,11 +545,11 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       manualCuts: [],
       sceneBoundaries: [],
       ...INSERTIONS_INITIAL,
+      ...RANGE_INITIAL,
+      ...MARKERS_INITIAL,
       past: [],
       future: [],
-      selectedClipIndex: null,
-      selectedCutIndex: null,
-      selectedWordIds: [],
+      ...SELECTION_CLEARED,
       partialText: "",
       error: null,
       status: "ready",
@@ -595,9 +590,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       manualCuts,
       nextManualCutId,
       ...(options?.dropPauses ? { insertions: pausesOutside(s.insertions, usable) } : {}),
-      selectedClipIndex: null,
-      selectedCutIndex: null,
-      selectedWordIds: [],
+      ...SELECTION_CLEARED,
     }, "history.deleteRange");
   },
   restoreRanges: (ranges) => {
@@ -613,9 +606,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       words: result.words,
       manualCuts: result.manualCuts,
       nextManualCutId: result.nextCutId,
-      selectedClipIndex: null,
-      selectedCutIndex: null,
-      selectedWordIds: [],
+      ...SELECTION_CLEARED,
     }, "history.restore");
   },
   deleteSelectedClip: () => {
@@ -793,26 +784,6 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
     }, "history.trimClip");
   },
 
-  setSelectedClipIndex: (selectedClipIndex) =>
-    set({
-      selectedClipIndex,
-      ...(selectedClipIndex != null ? { selectedCutIndex: null, selectedInsertionId: null } : {}),
-    }),
-
-  setSelectedCutIndex: (selectedCutIndex) =>
-    set({
-      selectedCutIndex,
-      ...(selectedCutIndex != null ? { selectedClipIndex: null, selectedInsertionId: null } : {}),
-    }),
-
-  setSelectedWords: (selectedWordIds) =>
-    set({
-      selectedWordIds,
-      // A fresh word selection from the transcript supersedes a prior cut pick.
-      // Timeline cut-word clicks re-select the cut afterward.
-      ...(selectedWordIds.length > 0 ? { selectedCutIndex: null, selectedInsertionId: null } : {}),
-    }),
-
   beginGesture: (label) => {
     const update = beginGestureEdit(get(), label);
     if (update) set(update);
@@ -880,9 +851,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       sceneBoundaries: [],
       past: [],
       future: [],
-      selectedClipIndex: null,
-      selectedCutIndex: null,
-      selectedWordIds: [],
+      ...SELECTION_CLEARED,
       nextManualCutId: 1,
       nextBoundaryId: 1,
       gestureActive: false,
@@ -893,6 +862,8 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       ...AUDIO_INITIAL,
       ...CLEANUP_INITIAL,
       ...INSERTIONS_INITIAL,
+      ...RANGE_INITIAL,
+      ...MARKERS_INITIAL,
       ...CLEARED_RETAKE_REVIEW,
     });
   },

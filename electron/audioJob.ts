@@ -6,7 +6,8 @@
  * curve and target (`parseAudioRequest`), never a path or an argument.
  */
 import { open, unlink, writeFile } from "node:fs/promises";
-import { progressRatio, type HeldRange } from "../lib/exportArgs";
+import { type HeldRange } from "../lib/exportArgs";
+import { progressRatio } from "../lib/ffmpegProgress";
 import type { AudioRequest } from "../lib/audio/exportGraph";
 import { prepareAudioGraph, type PreparedAudio } from "../lib/audio/exportJob";
 import { floatWavHeader } from "../lib/audio/wav";

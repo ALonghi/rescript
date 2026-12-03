@@ -45,6 +45,7 @@ function TimelinePauses({
   return (
     <>
       {scale.clock.spans.map(({ insertion, start, end }) => {
+        if (insertion.fill.kind !== "pause") return null;
         const left = start * pps;
         const w = Math.max(2, (end - start) * pps);
         if (left + w < scrollLeft - 40 || left > scrollLeft + width + 40) return null;

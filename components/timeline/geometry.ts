@@ -3,7 +3,8 @@
  * and pointer hit-testing, so none of them can disagree about where the
  * lanes are or where a time sits.
  */
-import type { Side, TrackClock } from "@/lib/insertions";
+import type { TrackClock } from "@/lib/clocks";
+import type { Side } from "@/lib/insertions";
 
 /** Height of the time ruler at the top. */
 export const RULER_H = 18;
@@ -21,14 +22,15 @@ export const MIN_CHIP_PX = 6;
 
 /**
  * Where times sit on the track: x = track seconds × pps, where track time is
- * original time with room made for every pause (lib/insertions.ts).
+ * original time at its speed, with room made for every pause and copy
+ * (lib/clocks.ts).
  */
 export interface TrackScale {
   pps: number;
   clock: TrackClock;
-  /** Track x of original time `t`; at a pause's point, `before` is ahead of the pause, `after` past it. */
+  /** Track x of original time `t`; at an insertion's point, `before` is ahead of it, `after` past it. */
   x(t: number, side?: Side): number;
-  /** The original time under track x, and the pause it's in (with how far in, seconds). */
+  /** The original time under track x, and the insertion it's in (with how far in, seconds). */
   at(x: number): ReturnType<TrackClock["fromTrack"]>;
 }
 
@@ -41,7 +43,7 @@ export function trackScale(clock: TrackClock, pps: number): TrackScale {
   };
 }
 
-/** A span of original time on the track: starts after a pause at its start, ends before one at its end. */
+/** A span of original time on the track: starts after an insertion at its start, ends before one at its end. */
 export function spanX(scale: TrackScale, start: number, end: number): { left: number; width: number } {
   const left = scale.x(start, "after");
   return { left, width: Math.max(0, scale.x(end, "before") - left) };

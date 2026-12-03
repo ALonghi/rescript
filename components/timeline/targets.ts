@@ -8,6 +8,8 @@ import { MIN_CHIP_PX, SPLIT_HOVER_PX, spanX, type Lane, type TrackScale } from "
 
 export type TimelineTarget =
   | { kind: "pause"; id: number }
+  /** A copy of a section played here (a duplicate, or a section moved here); `time` is how far in. */
+  | { kind: "copy"; id: number; offset: number }
   /** A split between two touching clips. */
   | { kind: "split"; id: number; time: number }
   | { kind: "word"; wordId: number; time: number }
@@ -49,7 +51,12 @@ export function wordChipAt(x: number, scene: TargetScene): Word | null {
 export function timelineTargetAt(x: number, lane: Lane, scene: TargetScene): TimelineTarget {
   const { scale, clips, cuts, splits } = scene;
   const at = scale.at(x);
-  if (at.pause) return { kind: "pause", id: at.pause.insertion.id };
+  if (at.span) {
+    const { insertion } = at.span;
+    return insertion.fill.kind === "range"
+      ? { kind: "copy", id: insertion.id, offset: at.offset }
+      : { kind: "pause", id: insertion.id };
+  }
   const t = at.t;
   if (lane === "words") {
     const word = wordChipAt(x, scene);
@@ -73,7 +80,8 @@ export function targetSpanX(
 ): { left: number; width: number } | null {
   const { scale, words, clips, cuts } = scene;
   switch (target.kind) {
-    case "pause": {
+    case "pause":
+    case "copy": {
       const span = scale.clock.span(target.id);
       return span ? { left: span.start * scale.pps, width: (span.end - span.start) * scale.pps } : null;
     }

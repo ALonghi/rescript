@@ -1,5 +1,6 @@
 import type { UiLocale } from "@/lib/i18n/locales";
-import type { ExportRequest, FrameRate } from "@/lib/exportArgs";
+import type { FrameRate } from "@/lib/exportArgs";
+import type { ExportRequest } from "@/lib/exportRequest";
 
 /** Resting sizes the Electron shell switches between. */
 export type WindowMode = "compact" | "expanded";

@@ -12,7 +12,7 @@ import {
 import { useEditorStore, type ExportResult } from "@/lib/store";
 import { reportError } from "@/lib/sentry";
 import { formatTime } from "@/lib/edits";
-import { selectCuts, selectEditPlan, selectPlacedInsertions } from "@/lib/editPlan";
+import { selectCuts, selectEditPlan, selectPlacedInsertions, selectRates } from "@/lib/editPlan";
 import {
   defaultExportResolution,
   type AudioExportFormat,
@@ -279,7 +279,7 @@ export default function ExportDialog() {
       downloadTranscript(s.words, textFormat, baseName, {
         duration: s.duration,
         cuts: liveCuts,
-        pauses: selectPlacedInsertions(s),
+        pauses: selectPlacedInsertions(s), rates: selectRates(s),
         speakers: speakersFromWords(s.words, s.speakers),
         ...(textSupportsTimestamps ? { timestamps: includeTimestamps } : {}),
         ...(textSupportsShortCues ? { shortCues } : {}),

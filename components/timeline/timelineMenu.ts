@@ -288,6 +288,7 @@ export function timelineMenu(state: MenuState): MenuEntry[] {
         },
       ]);
     }
+    case "copy":
     case "empty":
       return [];
   }

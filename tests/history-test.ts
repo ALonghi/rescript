@@ -30,6 +30,8 @@ const empty: HistoryState = {
   sceneBoundaries: [],
   volumeRegions: [],
   insertions: [],
+  speedRegions: [],
+  markers: [],
   past: [],
   future: [],
   gestureActive: false,

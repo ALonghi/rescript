@@ -43,13 +43,17 @@ function readsSample(stage: CleanupStage): boolean {
   return usesNoiseSample(stage.request) || loopsRoomTone(stage);
 }
 
-/** `-i` arguments for the stage's inputs, after the gain envelope's. */
-export function cleanupStageInputs(stage: CleanupStage): string[] {
+/**
+ * `-i` arguments for the stage's inputs, after the gain envelope's. `align`
+ * goes ahead of the envelopes (on media time), for a reader opened at a seek;
+ * the noise sample is its own stretch of the source either way.
+ */
+export function cleanupStageInputs(stage: CleanupStage, align: readonly string[] = []): string[] {
   const args: string[] = [];
   // Read for room tone even when noise reduction is off.
   if (readsSample(stage)) args.push(...sampleInputArgs(stage.request.sample!, stage.sourcePath));
-  if (stage.roomToneEnvelope && stage.request.sample) args.push("-i", stage.roomToneEnvelope);
-  if (stage.bleepEnvelope) args.push("-i", stage.bleepEnvelope);
+  if (stage.roomToneEnvelope && stage.request.sample) args.push(...align, "-i", stage.roomToneEnvelope);
+  if (stage.bleepEnvelope) args.push(...align, "-i", stage.bleepEnvelope);
   return args;
 }
 
@@ -85,12 +89,15 @@ function envelopeInput(label: string, stream: AudioStreamInfo, channels: number,
 
 /**
  * The clean-up, from `from` (the source, already formatted) to the label it
- * returns. `firstInput` is the index of the stage's first input.
+ * returns. `firstInput` is the index of the stage's first input; `tag` keeps
+ * one reader's labels and filter names apart from another's
+ * (lib/exportReaders.ts), "" for the first.
  */
 export function cleanupStageParts(
   stage: CleanupStage,
   firstInput: number,
-  from: string
+  from: string,
+  tag = ""
 ): { parts: string[]; out: string } {
   const { sample, roomTone } = layout(stage, firstInput);
   const parts: string[] = [];
@@ -98,19 +105,19 @@ export function cleanupStageParts(
   if (sample) {
     const denoiseReads = usesNoiseSample(stage.request);
     if (denoiseReads && (roomTone || loopsRoomTone(stage))) {
-      parts.push(`${sample}asplit[smpd][smpr]`);
-      sampleForDenoise = "[smpd]";
+      parts.push(`${sample}asplit[smpd${tag}][smpr${tag}]`);
+      sampleForDenoise = `[smpd${tag}]`;
     } else if (denoiseReads) {
       sampleForDenoise = sample;
     }
   }
   const cleaned = cleanupParts(
     stage.request,
-    { source: from, sampleInput: sampleForDenoise, sampleFormat: sourceFormat(stage.stream) },
-    "[cln]"
+    { source: from, sampleInput: sampleForDenoise, sampleFormat: sourceFormat(stage.stream), tag },
+    `[cln${tag}]`
   );
   if (cleaned.length === 0) return { parts, out: from };
-  return { parts: [...parts, ...cleaned], out: "[cln]" };
+  return { parts: [...parts, ...cleaned], out: `[cln${tag}]` };
 }
 
 /**
@@ -123,7 +130,8 @@ export function fillStageParts(
   stage: CleanupStage,
   firstInput: number,
   from: string,
-  holds = 0
+  holds = 0,
+  tag = ""
 ): { parts: string[]; out: string; holdTones: string[] } {
   const { sample, roomTone, bleep } = layout(stage, firstInput);
   const channels = channelsOut(stage);
@@ -134,33 +142,39 @@ export function fillStageParts(
   const holdTones: string[] = [];
   const loops = (mutes ? 1 : 0) + (sample && stage.request.sample && stage.holdTone ? holds : 0);
   if (loops > 0 && sample && stage.request.sample) {
-    const sampleLabel = usesNoiseSample(stage.request) ? "[smpr]" : sample;
+    const sampleLabel = usesNoiseSample(stage.request) ? `[smpr${tag}]` : sample;
     parts.push(
-      ...roomToneCycleParts(stage.request, stage.request.sample, { label: sampleLabel, format: sourceFormat(stage.stream) }, "[rtcycle]")
+      ...roomToneCycleParts(
+        stage.request,
+        stage.request.sample,
+        { label: sampleLabel, format: sourceFormat(stage.stream) },
+        `[rtcycle${tag}]`,
+        tag
+      )
     );
     // Loop the whole cycle: `size` only caps it, so a little over is exact.
     const size = Math.ceil(2 * (stage.request.sample.end - stage.request.sample.start) * rate) + 64;
-    const copies = Array.from({ length: loops }, (_, i) => `[rtc${i}]`);
-    parts.push(loops === 1 ? `[rtcycle]anull${copies[0]}` : `[rtcycle]asplit=${loops}${copies.join("")}`);
+    const copies = Array.from({ length: loops }, (_, i) => `[rtc${tag}${i}]`);
+    parts.push(loops === 1 ? `[rtcycle${tag}]anull${copies[0]}` : `[rtcycle${tag}]asplit=${loops}${copies.join("")}`);
     copies.forEach((copy, i) => {
-      const loop = mutes && i === 0 ? "[rtloop]" : `[rth${holdTones.length}]`;
-      if (loop !== "[rtloop]") holdTones.push(loop);
+      const loop = mutes && i === 0 ? `[rtloop${tag}]` : `[rth${tag}${holdTones.length}]`;
+      if (loop !== `[rtloop${tag}]`) holdTones.push(loop);
       parts.push(`${copy}aloop=loop=-1:size=${size}${loop}`);
     });
   }
   if (mutes) {
-    parts.push(envelopeInput(roomTone!, stage.stream, channels, "[rtenv]"));
-    parts.push("[rtloop][rtenv]amultiply[rtmix]");
-    mix.push("[rtmix]");
+    parts.push(envelopeInput(roomTone!, stage.stream, channels, `[rtenv${tag}]`));
+    parts.push(`[rtloop${tag}][rtenv${tag}]amultiply[rtmix${tag}]`);
+    mix.push(`[rtmix${tag}]`);
   }
   if (bleep) {
     const copies = Array.from({ length: channels }, (_, c) => `c${c}=c0`).join("|");
-    parts.push(`sine=frequency=${BLEEP_HZ}:sample_rate=${rate},pan=${channels}c|${copies}[tone]`);
-    parts.push(envelopeInput(bleep, stage.stream, channels, "[blenv]"));
-    parts.push("[tone][blenv]amultiply[blmix]");
-    mix.push("[blmix]");
+    parts.push(`sine=frequency=${BLEEP_HZ}:sample_rate=${rate},pan=${channels}c|${copies}[tone${tag}]`);
+    parts.push(envelopeInput(bleep, stage.stream, channels, `[blenv${tag}]`));
+    parts.push(`[tone${tag}][blenv${tag}]amultiply[blmix${tag}]`);
+    mix.push(`[blmix${tag}]`);
   }
   if (mix.length === 1) return { parts, out: from, holdTones };
-  parts.push(`${mix.join("")}amix=inputs=${mix.length}:duration=first:normalize=0[filled]`);
-  return { parts, out: "[filled]", holdTones };
+  parts.push(`${mix.join("")}amix=inputs=${mix.length}:duration=first:normalize=0[filled${tag}]`);
+  return { parts, out: `[filled${tag}]`, holdTones };
 }

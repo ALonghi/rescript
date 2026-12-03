@@ -8,10 +8,8 @@
  */
 import {
   clampPauseDuration,
-  editClock,
-  editedLength,
+  END_OF_TRANSCRIPT,
   formatPauseDuration,
-  heldRanges,
   mapPausesToWords,
   MAX_PAUSE_S,
   MIN_PAUSE_S,
@@ -21,9 +19,11 @@ import {
   pausesOutside,
   placeInsertions,
   sameInsertions,
-  trackClock,
   type PlacedInsertion,
 } from "../lib/insertions";
+import { editClock, trackClock } from "../lib/clocks";
+import { editSequence, exportRanges } from "../lib/sequence";
+import { NORMAL_SPEED } from "../lib/speed";
 import { pausesAt, pausesCrossed, playbackJumped, queueAt, queuePosition } from "../lib/pausePlayback";
 import { getCutRanges, getKeepRanges, originalToEdited } from "../lib/edits";
 import type { Insertion, TimeRange, Word } from "../lib/types";
@@ -46,6 +46,11 @@ function eq<T>(a: T, b: T, msg: string) {
   assert(canon(a) === canon(b), `${msg}: ${canon(a)} vs ${canon(b)}`);
 }
 
+/** The export's ranges for kept ranges and placed pauses (lib/sequence.ts). */
+const heldRanges = (keeps: TimeRange[], placed: PlacedInsertion[], tone?: (point: number) => number | null) =>
+  exportRanges(editSequence(keeps, placed, NORMAL_SPEED), tone);
+const editedLength = (keeps: TimeRange[], placed: PlacedInsertion[]) => editSequence(keeps, placed, NORMAL_SPEED).length;
+
 const pause = (id: number, at: number, duration: number): Insertion => ({ id, at, duration, fill: { kind: "pause" } });
 const word = (id: number, start: number, end: number, deleted = false): Word => ({
   id,
@@ -62,14 +67,15 @@ const word = (id: number, start: number, end: number, deleted = false): Word => 
   const placed = placeInsertions([pause(1, 1, 0.5), pause(2, 2.5, 1), pause(3, 3, 1), pause(4, 2, 1), pause(5, 9, 1)], cuts, 10);
   eq(
     placed.map((p) => [p.id, p.point]),
-    [[1, 1], [2, 2], [3, 2], [4, 2], [5, 9]],
-    "inside a cut or on either edge: its start; elsewhere where it was"
+    [[1, 1], [4, 2], [2, 2], [3, 2], [5, 9]],
+    "inside a cut or on either edge: its start, in the order they were anchored; elsewhere where it was"
   );
-  eq(placed.map((p) => p.at), [1, 2.5, 3, 2, 9], "anchors untouched: restoring the cut puts them back");
+  eq(placed.map((p) => p.at), [1, 2, 2.5, 3, 9], "anchors untouched: restoring the cut puts them back");
   eq(placeInsertions([pause(1, 12, 1)], [], 10)[0].point, 10, "past the end clamps to it");
   eq(placeInsertions([], cuts, 10), [], "none");
-  // Several at one point keep the order they were added in.
-  eq(placeInsertions([pause(7, 2.2, 1), pause(3, 2.8, 1)], cuts, 10).map((p) => p.id), [3, 7], "same point: by id");
+  // Several at one point play in the order of their anchors, then as listed.
+  eq(placeInsertions([pause(7, 2.2, 1), pause(3, 2.8, 1)], cuts, 10).map((p) => p.id), [7, 3], "same point: by anchor");
+  eq(placeInsertions([pause(7, 2.5, 1), pause(3, 2.5, 1)], cuts, 10).map((p) => p.id), [7, 3], "same anchor: as listed");
 }
 
 // --- the track clock: pauses take room on the timeline -------------------------
@@ -84,11 +90,11 @@ const word = (id: number, start: number, end: number, deleted = false): Word => 
   near(clock.toTrack(6), 7.5, "after both");
   eq(clock.spans.map((s) => [s.insertion.id, s.start, s.end]), [[1, 2, 3], [2, 6, 6.5]], "spans");
   const inside = clock.fromTrack(2.4);
-  assert(inside.pause?.insertion.id === 1, "inside the first pause");
+  assert(inside.span?.insertion.id === 1, "inside the first pause");
   near(inside.offset, 0.4, "how far in");
   near(inside.t, 2, "at its point");
   const after = clock.fromTrack(5);
-  assert(after.pause === null, "on media");
+  assert(after.span === null, "on media");
   near(after.t, 4, "track 5 is original 4");
   near(clock.fromTrack(11.5).t, 10, "the end");
   for (const t of [0, 1.5, 2.0001, 3.7, 5.2, 9.99]) near(clock.fromTrack(clock.toTrack(t)).t, t, `round trip ${t}`);
@@ -108,8 +114,8 @@ const word = (id: number, start: number, end: number, deleted = false): Word => 
   // The second pause was inside the second cut: it plays at the junction, before the media after it.
   near(clock.toEdited(6, "before"), 6, "the junction, before its pause");
   near(clock.toEdited(7), 8, "after the cut and its pause");
-  near(clock.atPause(2, 0.5)!, 6.5, "inside the second pause");
-  assert(clock.atPause(99, 0) === null, "no such pause");
+  near(clock.atInsertion(2, 0.5)!, 6.5, "inside the second pause");
+  assert(clock.atInsertion(99, 0) === null, "no such pause");
   assert(clock.inCut(1.5) && !clock.inCut(2), "in a cut");
   // Without pauses it is originalToEdited.
   const plain = editClock(cuts, []);
@@ -162,7 +168,17 @@ const word = (id: number, start: number, end: number, deleted = false): Word => 
     null,
     "x",
   ]);
-  eq(read.map((i) => [i.id, i.at, i.duration]), [[1, 1, MAX_PAUSE_S], [2, 3, 1]], "valid ones kept, clamped, sorted");
+  eq(read.map((i) => [i.id, i.at, i.duration]), [[1, 1, MAX_PAUSE_S], [3, 2, 1], [2, 3, 1]], "valid ones kept, clamped, sorted");
+  // Copies: their length is the range over its speed, whatever was saved.
+  const copies = normalizeInsertions([
+    { id: 1, at: 2, duration: 99, fill: { kind: "range", start: 4, end: 7, rate: 1.5 } },
+    { id: 2, at: 2, duration: 1, fill: { kind: "range", start: 4, end: 4.01 } },
+    { id: 3, at: 2, duration: 1, fill: { kind: "range", start: 5, end: 3 } },
+    { id: 4, at: 1, duration: 1, fill: { kind: "range", start: 0, end: 2, rate: 40 } },
+    { id: 5, at: 2, duration: 1, fill: { kind: "clip" } },
+  ]);
+  eq(copies.map((i) => [i.id, i.duration]), [[4, 0.5], [1, 2]], "copies: derived length, too short or reversed dropped, rate clamped");
+  eq(copies[1].fill, { kind: "range", start: 4, end: 7, rate: 1.5 }, "the copied range and its speed");
   eq(normalizeInsertions(undefined), [], "older saves have none");
   assert(sameInsertions(read, normalizeInsertions(read)), "round trip");
   assert(!sameInsertions(read, [read[0]]), "differ");
@@ -201,7 +217,7 @@ const word = (id: number, start: number, end: number, deleted = false): Word => 
   eq(marks.get(2)?.map((p) => p.id), [5, 1], "before the next word (one late in a word reads after it)");
   eq(marks.get(3)?.map((p) => p.id), [2, 3], "several in order");
   assert(!marks.has(1), "none before the first");
-  assert([...marks.values()].flat().every((p) => p.id !== 4), "after the last word: left out");
+  eq(marks.get(END_OF_TRANSCRIPT)?.map((p) => p.id), [4], "after the last word: at the end");
 }
 
 // --- deleting a clip takes the pauses inside it ------------------------------------------------

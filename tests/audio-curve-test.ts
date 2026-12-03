@@ -37,7 +37,8 @@ import { ENVELOPE_PAD_S, prepareAudioGraph, renderProgress } from "../lib/audio/
 import { limitedGainDb } from "../lib/audio/loudness";
 import { encodeFloatWav } from "../lib/audio/wav";
 import { compressorMakeupDb, PREVIEW_LIMITER } from "../lib/audio/previewGain";
-import { buildLoudnessMeasure, parseExportRequest, type ExportPlan } from "../lib/exportArgs";
+import { buildLoudnessMeasure, type ExportPlan } from "../lib/exportArgs";
+import { parseExportRequest } from "../lib/exportRequest";
 import { beginGestureEdit, commitEdit, endGestureEdit, redoEdit, undoEdit, type HistoryState } from "../lib/store/history";
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -335,7 +336,7 @@ async function main() {
   // Undo history covers volume regions.
   {
     const region: VolumeRegion = { id: 1, start: 0, end: 1, gainDb: 0, muted: true };
-    let s: HistoryState = { words: [], speakers: [], manualCuts: [], sceneBoundaries: [], volumeRegions: [], insertions: [], past: [], future: [], gestureActive: false };
+    let s: HistoryState = { words: [], speakers: [], manualCuts: [], sceneBoundaries: [], volumeRegions: [], insertions: [], speedRegions: [], markers: [], past: [], future: [], gestureActive: false };
     s = { ...s, ...commitEdit(s, { volumeRegions: [region] }, "history.mute") };
     assert(s.past.length === 1 && s.volumeRegions.length === 1, "commit pushes an undo entry");
     s = { ...s, ...undoEdit(s)! };
