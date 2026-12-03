@@ -29,7 +29,27 @@ export type MenuCommand =
   | { type: "edit"; action: "undo" | "redo" };
 
 /** The Clip menu's items, by what they do. Mirrored in types/rescript-desktop.d.ts. */
-export type ClipMenuAction = "split" | "add-pause" | "trim-start" | "trim-end" | "delete";
+export type ClipMenuAction =
+  | "split"
+  | "add-pause"
+  | "add-marker"
+  | "trim-start"
+  | "trim-end"
+  | "mark-in"
+  | "mark-out"
+  | "select-clip"
+  | "duplicate"
+  | "move-to-start"
+  | "copy-to-start"
+  | "play-range"
+  | "play-around"
+  | "speed-0.5"
+  | "speed-0.75"
+  | "speed-1"
+  | "speed-1.25"
+  | "speed-1.5"
+  | "speed-2"
+  | "delete";
 
 /** What the menu needs from main.ts. */
 export interface MenuHandlers {
@@ -96,9 +116,9 @@ function showAllProjectsItem(withAccelerator: boolean): MenuItemConstructorOptio
 
 /**
  * Clip: the timeline's edits at the playhead and on the selection, for
- * finding them and for the mouse. The renderer owns their keys (S, P, Q, W,
- * ⌫), so the items don't register accelerators: as menu shortcuts, bare
- * letters would be taken from every text field.
+ * finding them and for the mouse. The renderer owns their keys (S, P, M, I,
+ * O, X, Q, W, D, /, ⇧/, ⌫), so the items don't register accelerators: as
+ * menu shortcuts, bare letters would be taken from every text field.
  */
 function clipMenu(): MenuItemConstructorOptions {
   const enabled = handlers.canExportProject();
@@ -107,14 +127,32 @@ function clipMenu(): MenuItemConstructorOptions {
     enabled,
     click: () => send({ type: "clip", action }),
   });
+  const speed = (rate: string): MenuItemConstructorOptions => ({
+    label: `${rate}×`,
+    enabled,
+    click: () => send({ type: "clip", action: `speed-${rate}` as ClipMenuAction }),
+  });
   return {
     label: t("clip"),
     submenu: [
       item("splitClip", "split"),
       item("addPause", "add-pause"),
+      item("addMarker", "add-marker"),
+      { type: "separator" },
+      item("markIn", "mark-in"),
+      item("markOut", "mark-out"),
+      item("selectClip", "select-clip"),
       { type: "separator" },
       item("trimStart", "trim-start"),
       item("trimEnd", "trim-end"),
+      { type: "separator" },
+      item("duplicate", "duplicate"),
+      item("moveToStart", "move-to-start"),
+      item("copyToStart", "copy-to-start"),
+      { label: t("speed"), enabled, submenu: ["0.5", "0.75", "1", "1.25", "1.5", "2"].map(speed) },
+      { type: "separator" },
+      item("playRange", "play-range"),
+      item("playAround", "play-around"),
       { type: "separator" },
       item("deleteSelection", "delete"),
     ],

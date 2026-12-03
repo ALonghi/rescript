@@ -24,7 +24,27 @@ export type MenuCommand =
   | { type: "edit"; action: "undo" | "redo" };
 
 /** The Clip menu's items, by what they do (mirrors electron/menu.ts). */
-export type ClipMenuAction = "split" | "add-pause" | "trim-start" | "trim-end" | "delete";
+export type ClipMenuAction =
+  | "split"
+  | "add-pause"
+  | "add-marker"
+  | "trim-start"
+  | "trim-end"
+  | "mark-in"
+  | "mark-out"
+  | "select-clip"
+  | "duplicate"
+  | "move-to-start"
+  | "copy-to-start"
+  | "play-range"
+  | "play-around"
+  | "speed-0.5"
+  | "speed-0.75"
+  | "speed-1"
+  | "speed-1.25"
+  | "speed-1.5"
+  | "speed-2"
+  | "delete";
 
 /** Why a native media call didn't succeed (mirrors `MediaFailure` in electron/media.ts). */
 export type NativeMediaFailure =
