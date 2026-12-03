@@ -16,7 +16,8 @@ const TRACK_TOP_PX = WORDBAR_H - 5;
  * its length on top, in line with the words, and the room tone it holds as a
  * flat line through the track. Pressing one selects it and puts the playhead
  * in it; its right edge drags to resize it. While the pointer is on a gap
- * between words (`gap`), a grip shows there to pull a new pause open.
+ * between words (`gap`), or a finger has tapped one, a grip shows there to
+ * pull a new pause open.
  */
 function TimelinePauses({
   scale,
@@ -114,11 +115,11 @@ function PauseGrip({ x, onDown }: { x: number; onDown: (e: ReactPointerEvent) =>
       data-tl-interactive
       title={t("timeline.pauseGrip")}
       onPointerDown={onDown}
-      className="group absolute z-[9] flex w-3.5 -translate-x-1/2 cursor-col-resize items-center justify-center transition-opacity duration-150 ease-out starting:opacity-0"
+      className="group absolute z-[9] flex w-3.5 -translate-x-1/2 cursor-col-resize touch-none items-center justify-center transition-opacity duration-150 ease-out starting:opacity-0 pointer-coarse:w-9"
       style={{ left: x, top: RULER_H + 3, height: WORDBAR_H - 6 }}
     >
       <span className="h-full w-0.5 rounded-full bg-sky-500/80 dark:bg-sky-400/80" />
-      <span className="absolute h-2.5 w-1.5 rounded-full bg-sky-500 shadow-[0_0_0_2px_rgba(255,255,255,0.9)] transition-transform duration-150 group-hover:scale-110 dark:bg-sky-400 dark:shadow-[0_0_0_2px_rgba(24,24,27,0.9)]" />
+      <span className="absolute h-2.5 w-1.5 rounded-full bg-sky-500 shadow-[0_0_0_2px_rgba(255,255,255,0.9)] transition-transform duration-150 group-hover:scale-110 pointer-coarse:h-4 pointer-coarse:w-2.5 dark:bg-sky-400 dark:shadow-[0_0_0_2px_rgba(24,24,27,0.9)]" />
     </div>
   );
 }

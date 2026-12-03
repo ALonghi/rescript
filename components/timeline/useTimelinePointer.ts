@@ -270,8 +270,9 @@ export function useTimelinePointer({
     };
   }, [finish]);
 
+  /** The gap a grip can open at track x; `tapped` (a finger's tap) takes narrow ones too, which hover leaves to word edges. */
   const gapNear = useCallback(
-    (x: number, reachPx: number): number | null => {
+    (x: number, reachPx: number, tapped = false): number | null => {
       const t = scale.at(x).t;
       const pps = scale.pps;
       const gap = pauseGapNear(t, scene.words, scene.splits.map((b) => b.time), scene.cuts, reachPx / pps);
@@ -280,7 +281,7 @@ export function useTimelinePointer({
       const after = scene.words.findIndex((w) => w.start >= gap - 1e-6);
       const prev = after > 0 ? scene.words[after - 1] : null;
       const gapPx = prev && after >= 0 ? (scene.words[after].start - prev.end) * pps : Infinity;
-      return pps < HANDLE_VIS_PPS || gapPx >= GRIP_MIN_GAP_PX ? gap : null;
+      return tapped || pps < HANDLE_VIS_PPS || gapPx >= GRIP_MIN_GAP_PX ? gap : null;
     },
     [scene, scale]
   );
@@ -474,7 +475,7 @@ export function useTimelinePointer({
         return;
       }
       const target = timelineTargetAt(x, lane === "words" ? "track" : lane, scene);
-      const gap = lane === "words" && e.pointerType !== "mouse" ? gapNear(x, TAP_GAP_PX) : null;
+      const gap = lane === "words" && e.pointerType !== "mouse" ? gapNear(x, TAP_GAP_PX, true) : null;
       begin(e, {
         type: "select",
         x0: x,
@@ -506,11 +507,23 @@ export function useTimelinePointer({
         return;
       }
       const { x } = pointAt(e.clientX, e.clientY);
+      // A finger has no hover to show a gap's grip: a tap at a word's edge picks the gap there too.
+      const gap = e.pointerType !== "mouse" ? gapNear(x, TAP_GAP_PX, true) : null;
       store.seekTo(word.start);
-      begin(e, { type: "select", x0: x, u0: x / scale.pps, wordId: word.id, moved: false, click });
+      begin(e, {
+        type: "select",
+        x0: x,
+        u0: x / scale.pps,
+        wordId: word.id,
+        moved: false,
+        click: () => {
+          click();
+          if (gap !== null) setTappedGap(gap);
+        },
+      });
       armLongPress(e);
     },
-    [pointAt, scene.words, scale, begin, armLongPress]
+    [pointAt, scene.words, scale, begin, armLongPress, gapNear]
   );
 
   const startRangeEdge = useCallback(
