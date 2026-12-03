@@ -12,6 +12,8 @@ export const en = {
   edit: "Edit",
   undo: "Undo",
   redo: "Redo",
+  undoAction: "Undo {action}",
+  redoAction: "Redo {action}",
   cut: "Cut",
   copy: "Copy",
   paste: "Paste",

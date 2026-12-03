@@ -1,4 +1,5 @@
 import type { MessageKey } from "./en";
+import { editJa } from "./edit/ja";
 
 /** Japanese UI catalog. Every key in {@link en} must be present. */
 export const ja: Record<MessageKey, string> = {
@@ -673,4 +674,5 @@ export const ja: Record<MessageKey, string> = {
   "export.audioChangeMany": "音量の変更 {count}件",
   "export.audioUntouched": "レベル調整・音量の変更なし",
   "export.audioEdit": "音声を編集",
+  ...editJa,
 };

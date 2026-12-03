@@ -14,6 +14,8 @@ export const ko: Record<DesktopMessageKey, string> = {
   edit: "편집",
   undo: "실행 취소",
   redo: "다시 실행",
+  undoAction: "{action} 실행 취소",
+  redoAction: "{action} 다시 실행",
   cut: "오려두기",
   copy: "복사",
   paste: "붙여넣기",

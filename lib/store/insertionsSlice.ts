@@ -8,7 +8,7 @@ import type { StateCreator } from "zustand";
 import type { EditorState } from "@/lib/store";
 import { clampPauseDuration, DEFAULT_PAUSE_S, normalizeInsertions, sameInsertions } from "../insertions";
 import type { Insertion } from "../types";
-import { commitEdit } from "./history";
+import { commitEdit, type EditLabel } from "./history";
 
 /** Two pauses this close (original seconds) are at the same point: adding grows the one there. */
 const SAME_POINT_S = 1e-3;
@@ -56,6 +56,7 @@ export function createInsertionsSlice(
     get: () => EditorState,
     set: (partial: Partial<EditorState>) => void,
     insertions: Insertion[],
+    label: EditLabel,
     extra: Partial<EditorState> = {}
   ) => {
     const s = get();
@@ -63,7 +64,7 @@ export function createInsertionsSlice(
     // started from, so the history drops its gesture as a no-op.
     const start = s.gestureActive ? s.past[s.past.length - 1]?.insertions : undefined;
     const next = start && sameInsertions(start, insertions) ? start : insertions;
-    set(commitEdit(s, { insertions: next, ...extra }));
+    set(commitEdit(s, { insertions: next, ...extra }, label));
     onChange();
   };
 
@@ -75,13 +76,13 @@ export function createInsertionsSlice(
       const there = s.insertions.find((i) => Math.abs(i.at - at) < SAME_POINT_S);
       if (there) {
         const grown = clampPauseDuration(there.duration + duration);
-        commit(get, set, s.insertions.map((i) => (i === there ? { ...i, duration: grown } : i)), select(there.id));
+        commit(get, set, s.insertions.map((i) => (i === there ? { ...i, duration: grown } : i)), "history.addPause", select(there.id));
         return there.id;
       }
       const id = s.nextInsertionId;
       const added: Insertion = { id, at, duration: clampPauseDuration(duration), fill: { kind: "pause" } };
       const insertions = [...s.insertions, added].sort((a, b) => a.at - b.at || a.id - b.id);
-      commit(get, set, insertions, { nextInsertionId: id + 1, ...select(id) });
+      commit(get, set, insertions, "history.addPause", { nextInsertionId: id + 1, ...select(id) });
       return id;
     },
     setPauseDuration: (id, duration) => {
@@ -89,7 +90,7 @@ export function createInsertionsSlice(
       const target = s.insertions.find((i) => i.id === id);
       const next = clampPauseDuration(duration);
       if (!target || target.duration === next) return;
-      commit(get, set, s.insertions.map((i) => (i.id === id ? { ...i, duration: next } : i)));
+      commit(get, set, s.insertions.map((i) => (i.id === id ? { ...i, duration: next } : i)), "history.pauseLength");
     },
     removeInsertion: (id) => {
       const s = get();
@@ -98,6 +99,7 @@ export function createInsertionsSlice(
         get,
         set,
         s.insertions.filter((i) => i.id !== id),
+        "history.deletePause",
         s.selectedInsertionId === id ? { selectedInsertionId: null } : {}
       );
       // The playhead can't stay inside a pause that's gone.

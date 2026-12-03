@@ -6,7 +6,7 @@ export const sv: Record<DesktopMessageKey, string> = {
   newWindow: "Nytt fönster", showAllProjects: "Visa alla projekt…",
   importProject: "Importera projekt…",
   exportProject: "Exportera projekt…",
-  edit: "Redigera", undo: "Ångra", redo: "Gör om", cut: "Klipp ut", copy: "Kopiera", paste: "Klistra in",
+  edit: "Redigera", undo: "Ångra", redo: "Gör om", undoAction: "Ångra: {action}", redoAction: "Gör om: {action}", cut: "Klipp ut", copy: "Kopiera", paste: "Klistra in",
   pasteMatch: "Klistra in och anpassa stil", delete: "Radera", selectAll: "Markera allt", view: "Visa",
   clip: "Klipp",
   splitClip: "Dela vid uppspelningspositionen",

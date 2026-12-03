@@ -3,9 +3,24 @@
  * returns the update to apply (or null for "nothing to do"), so the store's
  * actions stay one line and this bookkeeping is tested without zustand.
  * Hides the snapshot cap, gesture coalescing (one undo step per drag),
- * dropping a gesture that changed nothing, and clearing the selection.
+ * dropping a gesture that changed nothing, clearing the selection, and each
+ * step's name ("Split Clip", "Add Pause"), which the undo and redo buttons
+ * and the desktop Edit menu show.
+ *
+ * Names: an edit names itself (`commitEdit`'s label), unless it runs inside
+ * {@link labelled}, whose name wins — "Remove Silences" is many cuts, but one
+ * step called that. A drag's step takes the name of the first edit it makes.
  */
+import type { MessageKey } from "../i18n/messages/en";
 import type { EditSnapshot } from "../types";
+
+/** An undo step's name: a `history.*` message. */
+export type EditLabel = Extract<MessageKey, `history.${string}`>;
+
+/** What an undo step needs: the state to go back to, and what it's called. */
+export interface HistoryEntry extends EditSnapshot {
+  label: EditLabel;
+}
 
 /**
  * How many undo steps to keep.
@@ -18,10 +33,13 @@ import type { EditSnapshot } from "../types";
  */
 export const MAX_UNDO_STEPS = 100;
 
+/** What a drag's step is called until its first edit names it. */
+const UNNAMED: EditLabel = "history.edit";
+
 /** The store state history reads: the snapshot fields plus the stacks. */
 export interface HistoryState extends EditSnapshot {
-  past: EditSnapshot[];
-  future: EditSnapshot[];
+  past: HistoryEntry[];
+  future: HistoryEntry[];
   gestureActive: boolean;
 }
 
@@ -33,8 +51,24 @@ const CLEARED_SELECTION = {
   selectedInsertionId: null,
 };
 
+let outerLabel: EditLabel | null = null;
+
+/**
+ * Run `edit` with every undo step it makes named `label` (the outermost
+ * call's name wins). Returns what `edit` returns.
+ */
+export function labelled<T>(label: EditLabel, edit: () => T): T {
+  const previous = outerLabel;
+  outerLabel ??= label;
+  try {
+    return edit();
+  } finally {
+    outerLabel = previous;
+  }
+}
+
 /** Append to the undo stack, dropping the oldest entries past the cap. */
-export function pushHistory(past: EditSnapshot[], entry: EditSnapshot): EditSnapshot[] {
+export function pushHistory(past: HistoryEntry[], entry: HistoryEntry): HistoryEntry[] {
   const next = [...past, entry];
   return next.length > MAX_UNDO_STEPS ? next.slice(next.length - MAX_UNDO_STEPS) : next;
 }
@@ -50,6 +84,10 @@ export function snapshotOf(s: EditSnapshot): EditSnapshot {
   };
 }
 
+function entryOf(s: EditSnapshot, label: EditLabel): HistoryEntry {
+  return { ...snapshotOf(s), label };
+}
+
 export function snapshotsEqual(a: EditSnapshot, b: EditSnapshot): boolean {
   return (
     a.words === b.words &&
@@ -62,24 +100,32 @@ export function snapshotsEqual(a: EditSnapshot, b: EditSnapshot): boolean {
 }
 
 /**
- * An edit: `next` plus the undo entry for the state before it. During a
- * gesture the entry `beginGesture` pushed already covers it.
+ * An edit called `label`: `next` plus the undo entry for the state before it.
+ * During a gesture the entry `beginGesture` pushed already covers it; the
+ * gesture's first edit names that entry.
  */
 export function commitEdit<T extends object>(
   s: HistoryState,
-  next: T
+  next: T,
+  label: EditLabel
 ): T & Pick<HistoryState, "future"> & Partial<Pick<HistoryState, "past">> {
-  return s.gestureActive
-    ? { future: [], ...next }
-    : { past: pushHistory(s.past, snapshotOf(s)), future: [], ...next };
+  const name = outerLabel ?? label;
+  if (!s.gestureActive) return { past: pushHistory(s.past, entryOf(s, name)), future: [], ...next };
+  const top = s.past[s.past.length - 1];
+  if (top && top.label === UNNAMED && name !== UNNAMED) {
+    return { past: [...s.past.slice(0, -1), { ...top, label: name }], future: [], ...next };
+  }
+  return { future: [], ...next };
 }
 
 export function undoEdit(s: HistoryState) {
   if (s.past.length === 0) return null;
+  const entry = s.past[s.past.length - 1];
+  const { label, ...snapshot } = entry;
   return {
-    ...s.past[s.past.length - 1],
+    ...snapshot,
     past: s.past.slice(0, -1),
-    future: [snapshotOf(s), ...s.future],
+    future: [entryOf(s, label), ...s.future],
     ...CLEARED_SELECTION,
     gestureActive: false,
   };
@@ -87,19 +133,31 @@ export function undoEdit(s: HistoryState) {
 
 export function redoEdit(s: HistoryState) {
   if (s.future.length === 0) return null;
+  const { label, ...snapshot } = s.future[0];
   return {
-    ...s.future[0],
+    ...snapshot,
     future: s.future.slice(1),
-    past: pushHistory(s.past, snapshotOf(s)),
+    past: pushHistory(s.past, entryOf(s, label)),
     ...CLEARED_SELECTION,
     gestureActive: false,
   };
 }
 
-/** Start a drag: one undo entry now, which the drag's edits then coalesce into. */
-export function beginGestureEdit(s: HistoryState) {
+/** What undo would undo, and redo redo, by name (null when there's nothing). */
+export function historyLabels(s: Pick<HistoryState, "past" | "future">): {
+  undo: EditLabel | null;
+  redo: EditLabel | null;
+} {
+  return { undo: s.past[s.past.length - 1]?.label ?? null, redo: s.future[0]?.label ?? null };
+}
+
+/**
+ * Start a drag: one undo entry now, which the drag's edits then coalesce into
+ * (named by the first of them, unless `label` names it now).
+ */
+export function beginGestureEdit(s: HistoryState, label: EditLabel = UNNAMED) {
   if (s.gestureActive) return null;
-  return { gestureActive: true, past: pushHistory(s.past, snapshotOf(s)), future: [] };
+  return { gestureActive: true, past: pushHistory(s.past, entryOf(s, outerLabel ?? label)), future: [] };
 }
 
 /**

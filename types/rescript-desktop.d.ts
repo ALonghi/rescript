@@ -18,7 +18,9 @@ export type MenuCommand =
   /** File › Export Project…: export the project open in this window as a .rescript bundle. */
   | { type: "export-project" }
   /** Clip › …: an edit at the playhead or on the selection (components/timeline/clipActions.ts). */
-  | { type: "clip"; action: ClipMenuAction };
+  | { type: "clip"; action: ClipMenuAction }
+  /** Edit › Undo / Redo (lib/editMenu.ts). */
+  | { type: "edit"; action: "undo" | "redo" };
 
 /** The Clip menu's items, by what they do (mirrors electron/menu.ts). */
 export type ClipMenuAction = "split" | "add-pause" | "trim-start" | "trim-end" | "delete";
@@ -157,6 +159,8 @@ export interface RescriptDesktop {
   setUiLocale: (locale: UiLocale) => void;
   /** Publish the saved-project list (newest first) for File › Recent Projects. */
   setRecentProjects: (projects: Array<{ id: string; name: string }>) => void;
+  /** Name Edit › Undo and Redo after the steps they'd take (null: nothing to name). Older shells lack it. */
+  setEditLabels?: (labels: { undo: string | null; redo: string | null }) => void;
   /**
    * Tell the main process which project this window is editing (null on the
    * home screen). Used to title the window, list it in the Window menu, and

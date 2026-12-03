@@ -14,6 +14,8 @@ export const zhCN: Record<DesktopMessageKey, string> = {
   edit: "编辑",
   undo: "撤销",
   redo: "重做",
+  undoAction: "撤销“{action}”",
+  redoAction: "重做“{action}”",
   cut: "剪切",
   copy: "复制",
   paste: "粘贴",

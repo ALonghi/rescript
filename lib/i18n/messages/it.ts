@@ -1,4 +1,5 @@
 import type { MessageKey } from "./en";
+import { editIt } from "./edit/it";
 
 /** Italian UI catalog. Every key in {@link en} must be present. */
 export const it: Record<MessageKey, string> = {
@@ -689,4 +690,5 @@ export const it: Record<MessageKey, string> = {
   "export.audioChangeMany": "{count} modifiche al volume",
   "export.audioUntouched": "Nessun livellamento o modifica al volume",
   "export.audioEdit": "Modifica audio",
+  ...editIt,
 };

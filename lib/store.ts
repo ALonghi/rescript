@@ -2,7 +2,6 @@
 
 import { create } from "zustand";
 import type {
-  EditSnapshot,
   EditorStatus,
   ManualCut,
   ProgressInfo,
@@ -56,12 +55,16 @@ import {
 import { CLEANUP_INITIAL, createCleanupSlice, type CleanupSlice } from "./store/cleanupSlice";
 import { createPlaybackSlice, PLAYBACK_RESET, type PlaybackSlice } from "./store/playbackSlice";
 import { createInsertionsSlice, INSERTIONS_INITIAL, insertionsStateFromProject, type InsertionsSlice } from "./store/insertionsSlice";
+import { createSpeakersSlice, type SpeakersSlice } from "./store/speakersSlice";
 import {
   beginGestureEdit,
   commitEdit,
   endGestureEdit,
+  labelled,
   redoEdit,
   undoEdit,
+  type EditLabel,
+  type HistoryEntry,
 } from "./store/history";
 export {
   RETAKE_PREVIEW_PAD_S,
@@ -75,16 +78,7 @@ import {
   type SaveError,
 } from "./projects";
 import { setSourceHint } from "./nativeMedia";
-import {
-  addSpeaker as addSpeakerEntry,
-  findSpeakerByName,
-  moveSpeakerBoundary,
-  reassignWords,
-  removeSpeaker as removeSpeakerEntry,
-  renameSpeaker as renameSpeakerEntry,
-  replaceSpeaker as replaceSpeakerEntry,
-  speakersFromWords,
-} from "./speakers";
+import { speakersFromWords } from "./speakers";
 
 export type { ExportResult } from "./store/exportResult";
 export type { PlaybackRateNudge, PausePlayhead } from "./store/playbackSlice";
@@ -106,8 +100,8 @@ export type HomeNotice = {
   name: string;
 };
 
-// Burned-in captions, the retake review, the audio tools, playback and pauses
-// live in their own slices (lib/store/*Slice.ts).
+// Burned-in captions, the retake review, the audio tools, playback, pauses and
+// speakers live in their own slices (lib/store/*Slice.ts).
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export interface EditorState extends CaptionsSlice {}
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
@@ -120,6 +114,8 @@ export interface EditorState extends CleanupSlice {}
 export interface EditorState extends PlaybackSlice {}
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export interface EditorState extends InsertionsSlice {}
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface EditorState extends SpeakersSlice {}
 export interface EditorState {
   // Media
   videoFile: File | null;
@@ -176,8 +172,8 @@ export interface EditorState {
   manualCuts: ManualCut[];
   sceneBoundaries: SceneBoundary[];
   showDeleted: boolean;
-  past: EditSnapshot[];
-  future: EditSnapshot[];
+  past: HistoryEntry[];
+  future: HistoryEntry[];
   /** Selected timeline clip index, or null. */
   selectedClipIndex: number | null;
   /**
@@ -232,27 +228,6 @@ export interface EditorState {
    * Used when the user brings their own SRT/VTT/JSON instead of Whisper.
    */
   importWords: (words: Word[], speakers?: SpeakerInfo[]) => void;
-  /** Rename a speaker everywhere it appears. */
-  renameSpeaker: (id: number, name: string) => void;
-  /** Create a new speaker; returns its id (or -1 if unchanged). */
-  addSpeaker: (name?: string) => number;
-  /** Reassign selected / listed words to a speaker (creating the speaker if needed). */
-  reassignWordsToSpeaker: (ids: number[], toSpeaker: number) => void;
-  /**
-   * Change who speaks a turn. Pass `toSpeaker: "new"` to create a speaker.
-   * Optional `name` renames/creates with that label.
-   */
-  changeTurnSpeaker: (
-    wordIds: number[],
-    toSpeaker: number | "new",
-    name?: string
-  ) => void;
-  /** Move a turn's start to `targetWordId` (boundary with the previous turn). */
-  moveSpeakerLabel: (turnStartWordId: number, targetWordId: number) => void;
-  /** Merge all of `fromId` into `toId` across the project. */
-  replaceSpeakerInProject: (fromId: number, toId: number) => void;
-  /** Remove a speaker; their turns join the speaker above in the script. */
-  removeSpeakerFromProject: (id: number) => void;
   deleteWords: (ids: number[]) => void;
   restoreWords: (ids: number[]) => void;
   /** Cut arbitrary time ranges (e.g. detected silences) as manual cuts; `dropPauses` removes the pauses inside them too. */
@@ -284,8 +259,8 @@ export interface EditorState {
   setSelectedClipIndex: (index: number | null) => void;
   setSelectedCutIndex: (index: number | null) => void;
   setSelectedWords: (ids: number[]) => void;
-  /** Start a drag gesture so subsequent edits share one undo entry. */
-  beginGesture: () => void;
+  /** Start a drag gesture so subsequent edits share one undo entry (named by the first, or `label`). */
+  beginGesture: (label?: EditLabel) => void;
   /** End the current drag gesture. */
   endGesture: () => void;
   undo: () => void;
@@ -330,9 +305,10 @@ function maxId(items: Array<{ id: number }>, fallback = 1): number {
 function pushEdit(
   get: () => EditorState,
   set: (partial: Partial<EditorState>) => void,
-  next: Partial<EditorState>
+  next: Partial<EditorState>,
+  label: EditLabel
 ) {
-  set(commitEdit(get(), next));
+  set(commitEdit(get(), next, label));
   bumpAutosave();
 }
 
@@ -379,6 +355,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
   ...createAudioSlice(bumpAutosave)(set, get, api),
   ...createCleanupSlice(bumpAutosave)(set, get, api),
   ...createInsertionsSlice(bumpAutosave)(set, get, api),
+  ...createSpeakersSlice(bumpAutosave)(set, get, api),
 
   loadVideo: (file, options) => {
     const kind = detectMediaKind(file);
@@ -589,91 +566,6 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
     bumpAutosave();
   },
 
-  renameSpeaker: (id, name) => {
-    const { speakers, words } = get();
-    const next = renameSpeakerEntry(speakers, id, name);
-    if (next === speakers) return;
-    pushEdit(get, set, {
-      speakers: speakersFromWords(words, next),
-    });
-  },
-
-  addSpeaker: (name) => {
-    const { speakers } = get();
-    const trimmed = name?.trim();
-    if (trimmed) {
-      const existing = findSpeakerByName(speakers, trimmed);
-      if (existing) return existing.id;
-    }
-    const { speakers: next, id } = addSpeakerEntry(speakers, name);
-    pushEdit(get, set, { speakers: next });
-    return id;
-  },
-
-  reassignWordsToSpeaker: (ids, toSpeaker) => {
-    if (ids.length === 0) return;
-    const s = get();
-    const words = reassignWords(s.words, ids, toSpeaker);
-    if (words === s.words) return;
-    const speakers = speakersFromWords(words, s.speakers);
-    pushEdit(get, set, { words, speakers });
-  },
-
-  changeTurnSpeaker: (wordIds, toSpeaker, name) => {
-    if (wordIds.length === 0) return;
-    const s = get();
-    let speakers = s.speakers;
-    let targetId: number;
-    if (toSpeaker === "new") {
-      const added = addSpeakerEntry(speakers, name);
-      speakers = added.speakers;
-      targetId = added.id;
-    } else {
-      targetId = toSpeaker;
-      if (name && name.trim()) {
-        speakers = renameSpeakerEntry(speakers, targetId, name);
-      } else if (!speakers.some((sp) => sp.id === targetId)) {
-        speakers = speakersFromWords(
-          s.words,
-          [...speakers, { id: targetId, name: `Speaker ${targetId + 1}` }]
-        );
-      }
-    }
-    const words = reassignWords(s.words, wordIds, targetId);
-    if (words === s.words && speakers === s.speakers) return;
-    pushEdit(get, set, {
-      words,
-      speakers: speakersFromWords(words, speakers),
-    });
-  },
-
-  moveSpeakerLabel: (turnStartWordId, targetWordId) => {
-    const { words } = get();
-    const next = moveSpeakerBoundary(words, turnStartWordId, targetWordId);
-    if (!next) return;
-    pushEdit(get, set, { words: next });
-  },
-
-  replaceSpeakerInProject: (fromId, toId) => {
-    const s = get();
-    const result = replaceSpeakerEntry(s.words, s.speakers, fromId, toId);
-    if (!result) return;
-    pushEdit(get, set, {
-      words: result.words,
-      speakers: speakersFromWords(result.words, result.speakers),
-    });
-  },
-
-  removeSpeakerFromProject: (id) => {
-    const s = get();
-    const result = removeSpeakerEntry(s.words, s.speakers, id);
-    if (!result) return;
-    pushEdit(get, set, {
-      words: result.words,
-      speakers: speakersFromWords(result.words, result.speakers),
-    });
-  },
-
   deleteWords: (ids) => {
     if (ids.length === 0) return;
     const { words } = get();
@@ -683,7 +575,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
         idSet.has(w.id) && !w.deleted ? { ...w, deleted: true } : w
       ),
       selectedCutIndex: null,
-    });
+    }, "history.deleteWords");
   },
   cutRanges: (ranges, options) => {
     const usable = ranges.filter((r) => r.end - r.start > 1e-4);
@@ -706,7 +598,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       selectedClipIndex: null,
       selectedCutIndex: null,
       selectedWordIds: [],
-    });
+    }, "history.deleteRange");
   },
   restoreRanges: (ranges) => {
     const s = get();
@@ -724,7 +616,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       selectedClipIndex: null,
       selectedCutIndex: null,
       selectedWordIds: [],
-    });
+    }, "history.restore");
   },
   deleteSelectedClip: () => {
     const s = get();
@@ -737,7 +629,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
     const clip = clips.find((c) => c.index === s.selectedClipIndex);
     if (!clip || clip.end - clip.start <= 1e-4) return false;
     // A pause drawn inside the clip goes with it; one on its edge stays at the junction.
-    get().cutRanges([{ start: clip.start, end: clip.end }], { dropPauses: true });
+    labelled("history.deleteClip", () => get().cutRanges([{ start: clip.start, end: clip.end }], { dropPauses: true }));
     return true;
   },
   restoreSelectedCut: () => {
@@ -780,7 +672,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       manualCuts,
       nextManualCutId,
       selectedCutIndex: null,
-    });
+    }, "history.restoreWords");
   },
   correctWords: (ids, text) => {
     const { words } = get();
@@ -827,14 +719,14 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       words: [...words.slice(0, from), ...replacement, ...words.slice(to + 1)],
       // The corrected span is new words with new ids; nothing to stay selected.
       selectedWordIds: [],
-    });
+    }, "history.correctText");
   },
 
   adjustWordBounds: (id, start, end) => {
     const { words, duration } = get();
     const next = applyWordBounds(words, id, start, end, duration);
     if (!next) return;
-    pushEdit(get, set, { words: next });
+    pushEdit(get, set, { words: next }, "history.adjustTiming");
   },
 
   splitAtPlayhead: () => get().splitAt(get().currentTime),
@@ -848,7 +740,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
         (a, b) => a.time - b.time
       ),
       nextBoundaryId: id + 1,
-    });
+    }, "history.splitClip");
     return true;
   },
 
@@ -859,7 +751,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       sceneBoundaries: sceneBoundaries.filter((b) => b.id !== id),
       selectedClipIndex: null,
       selectedCutIndex: null,
-    });
+    }, "history.joinClips");
   },
 
   trimEdge: (edge, from, to) => {
@@ -898,7 +790,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       nextManualCutId: result.nextCutId,
       selectedClipIndex: owner?.index ?? s.selectedClipIndex,
       selectedCutIndex: null,
-    });
+    }, "history.trimClip");
   },
 
   setSelectedClipIndex: (selectedClipIndex) =>
@@ -921,8 +813,8 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       ...(selectedWordIds.length > 0 ? { selectedCutIndex: null, selectedInsertionId: null } : {}),
     }),
 
-  beginGesture: () => {
-    const update = beginGestureEdit(get());
+  beginGesture: (label) => {
+    const update = beginGestureEdit(get(), label);
     if (update) set(update);
   },
   endGesture: () => {

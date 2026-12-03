@@ -24,7 +24,9 @@ export type MenuCommand =
   /** File › Export Project…: export the window's open project as a .rescript bundle. */
   | { type: "export-project" }
   /** Clip › …: an edit at the playhead or on the selection, as its shortcut makes it. */
-  | { type: "clip"; action: ClipMenuAction };
+  | { type: "clip"; action: ClipMenuAction }
+  /** Edit › Undo / Redo: the editor's history, or the text field that has focus. */
+  | { type: "edit"; action: "undo" | "redo" };
 
 /** The Clip menu's items, by what they do. Mirrored in types/rescript-desktop.d.ts. */
 export type ClipMenuAction = "split" | "add-pause" | "trim-start" | "trim-end" | "delete";
@@ -38,6 +40,29 @@ export interface MenuHandlers {
   newWindow: () => void;
   /** Whether the focused window has a project open (File › Export Project… needs one). */
   canExportProject: () => boolean;
+  /** What the focused window's undo and redo would do, named in its UI language (null: nothing to name). */
+  editLabels: () => EditLabels;
+}
+
+/** The names of the steps Edit › Undo and Redo would take. Mirrored in types/rescript-desktop.d.ts. */
+export interface EditLabels {
+  undo: string | null;
+  redo: string | null;
+}
+
+/** Validate step names a renderer sent: short single-line text, or null. */
+export function parseEditLabels(value: unknown): EditLabels | null {
+  if (!value || typeof value !== "object") return null;
+  const name = (raw: unknown): string | null | undefined => {
+    if (raw === null) return null;
+    if (typeof raw !== "string") return undefined;
+    const clean = raw.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 80);
+    return clean || null;
+  };
+  const { undo, redo } = value as { undo?: unknown; redo?: unknown };
+  const u = name(undo);
+  const r = name(redo);
+  return u === undefined || r === undefined ? null : { undo: u, redo: r };
 }
 
 /** The renderer owns the project list (it lives in IndexedDB); this is the last
@@ -53,6 +78,7 @@ let handlers: MenuHandlers = {
   dispatch: () => {},
   newWindow: () => {},
   canExportProject: () => false,
+  editLabels: () => ({ undo: null, redo: null }),
 };
 
 function send(command: MenuCommand): void {
@@ -93,6 +119,29 @@ function clipMenu(): MenuItemConstructorOptions {
       item("deleteSelection", "delete"),
     ],
   };
+}
+
+/**
+ * Undo and Redo, named after the step they'd take ("Undo Add Pause"). Not
+ * the built-in roles: those undo text fields only, so the editor's own
+ * history did nothing from the menu. The renderer decides — a focused text
+ * field's own undo, else the editor's — and makes sure a key press that
+ * reaches both it and the menu is still one step (lib/editMenu.ts).
+ */
+function historyItems(): MenuItemConstructorOptions[] {
+  const labels = handlers.editLabels();
+  return [
+    {
+      label: labels.undo ? t("undoAction", { action: labels.undo }) : t("undo"),
+      accelerator: "CmdOrCtrl+Z",
+      click: () => send({ type: "edit", action: "undo" }),
+    },
+    {
+      label: labels.redo ? t("redoAction", { action: labels.redo }) : t("redo"),
+      accelerator: "Shift+CmdOrCtrl+Z",
+      click: () => send({ type: "edit", action: "redo" }),
+    },
+  ];
 }
 
 function fileMenu(): MenuItemConstructorOptions {
@@ -190,8 +239,7 @@ function template(): MenuItemConstructorOptions[] {
     {
       label: t("edit"),
       submenu: [
-        { role: "undo", label: t("undo") },
-        { role: "redo", label: t("redo") },
+        ...historyItems(),
         { type: "separator" },
         { role: "cut", label: t("cut") },
         { role: "copy", label: t("copy") },

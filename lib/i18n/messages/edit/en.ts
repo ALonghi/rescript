@@ -1,0 +1,53 @@
+/**
+ * English strings for editing the timeline and the edit itself: undo step
+ * names, ranges, markers and chapters, duplicates, moves and speed. Merged
+ * into ../en.ts; every locale's catalog in this folder has every key.
+ */
+export const editEn = {
+  "editor.undoAction": "Undo {action} (⌘Z)",
+  "editor.redoAction": "Redo {action} (⇧⌘Z)",
+  "history.edit": "Edit",
+  "history.renameSpeaker": "Rename Speaker",
+  "history.addSpeaker": "Add Speaker",
+  "history.changeSpeaker": "Change Speaker",
+  "history.moveSpeakerLabel": "Move Speaker Label",
+  "history.replaceSpeaker": "Replace Speaker",
+  "history.removeSpeaker": "Remove Speaker",
+  "history.deleteWords": "Delete Words",
+  "history.restoreWords": "Restore Words",
+  "history.deleteRange": "Delete Range",
+  "history.restore": "Restore",
+  "history.deleteClip": "Delete Clip",
+  "history.correctText": "Correct Text",
+  "history.adjustTiming": "Adjust Timing",
+  "history.splitClip": "Split Clip",
+  "history.joinClips": "Join Clips",
+  "history.trimClip": "Trim Clip",
+  "history.volume": "Change Volume",
+  "history.mute": "Mute",
+  "history.unmute": "Unmute",
+  "history.bleep": "Bleep",
+  "history.resetVolume": "Reset Volume",
+  "history.addPause": "Add Pause",
+  "history.pauseLength": "Change Pause Length",
+  "history.deletePause": "Delete Pause",
+  "history.removeFillers": "Remove Fillers",
+  "history.restoreFillers": "Restore Fillers",
+  "history.removeSilences": "Remove Silences",
+  "history.restoreSilences": "Restore Silences",
+  "history.shortenPauses": "Shorten Pauses",
+  "history.removeRetake": "Remove Retake",
+  "history.removeRetakes": "Remove Retakes",
+  "history.restoreRetake": "Restore Retake",
+  "history.duplicate": "Duplicate",
+  "history.move": "Move",
+  "history.copyToStart": "Copy to Start",
+  "history.moveToStart": "Move to Start",
+  "history.speed": "Change Speed",
+  "history.addMarker": "Add Marker",
+  "history.renameMarker": "Rename Marker",
+  "history.moveMarker": "Move Marker",
+  "history.deleteMarker": "Delete Marker",
+} as const;
+
+export type EditMessageKey = keyof typeof editEn;

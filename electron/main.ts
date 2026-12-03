@@ -17,7 +17,9 @@ import { registerBundleIpc } from "./bundle";
 import { clearCachesIfUpdated, registerAppProtocol } from "./appProtocol";
 import {
   buildAppMenu,
+  parseEditLabels,
   setRecentProjects,
+  type EditLabels,
   type MenuCommand,
   type RecentProject,
 } from "./menu";
@@ -158,6 +160,14 @@ function confirmQuitUnsaved(): boolean {
 
 function liveWindows(): BrowserWindow[] {
   return BrowserWindow.getAllWindows().filter((win) => !win.isDestroyed());
+}
+
+/** Each window's undo / redo step names (menu:edit-labels); Edit shows the focused one's. */
+const editLabels = new WeakMap<WebContents, EditLabels>();
+
+function focusedEditLabels(): EditLabels {
+  const win = preferredWindow();
+  return (win && editLabels.get(win.webContents)) ?? { undo: null, redo: null };
 }
 
 function preferredWindow(): BrowserWindow | undefined {
@@ -538,6 +548,13 @@ if (!gotLock) {
     setDesktopLocale(value);
     buildAppMenu();
   });
+  // What undo and redo would do in a window, for Edit › Undo / Redo's names.
+  ipcMain.on("menu:edit-labels", (event, value: unknown) => {
+    const labels = parseEditLabels(value);
+    if (!labels) return;
+    editLabels.set(event.sender, labels);
+    if (preferredWindow()?.webContents === event.sender) buildAppMenu();
+  });
   // The saved projects live in the renderer's IndexedDB; it pushes a snapshot
   // whenever the list changes so the File menu can list them.
   ipcMain.on("menu:set-recents", (_event, value: unknown) => {
@@ -635,6 +652,7 @@ if (!gotLock) {
       dispatch: dispatchMenuCommand,
       newWindow: () => openWindow(null),
       canExportProject: focusedWindowHasProject,
+      editLabels: focusedEditLabels,
     });
     app.on("browser-window-focus", refreshProjectMenu);
     createWindow();

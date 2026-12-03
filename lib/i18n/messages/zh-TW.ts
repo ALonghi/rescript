@@ -1,4 +1,5 @@
 import type { MessageKey } from "./en";
+import { editZhTW } from "./edit/zh-TW";
 
 /** Traditional Chinese UI catalog. Every key in {@link en} must be present. */
 export const zhTW: Record<MessageKey, string> = {
@@ -672,4 +673,5 @@ export const zhTW: Record<MessageKey, string> = {
   "export.audioChangeMany": "{count} 處音量調整",
   "export.audioUntouched": "沒有人聲均衡或音量調整",
   "export.audioEdit": "編輯音訊",
+  ...editZhTW,
 };

@@ -1,3 +1,4 @@
+import { editEn } from "./edit/en";
 /** English UI catalog. Runtime English emitters must match these values exactly
  *  when they flow through {@link localizeRuntimeMessage}. */
 export const en = {
@@ -680,6 +681,7 @@ export const en = {
   "export.audioChangeMany": "{count} volume changes",
   "export.audioUntouched": "No leveling or volume changes",
   "export.audioEdit": "Edit audio",
+  ...editEn,
 } as const;
 
 export type MessageKey = keyof typeof en;

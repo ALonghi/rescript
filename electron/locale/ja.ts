@@ -14,6 +14,8 @@ export const ja: Record<DesktopMessageKey, string> = {
   edit: "編集",
   undo: "取り消す",
   redo: "やり直す",
+  undoAction: "「{action}」を取り消す",
+  redoAction: "「{action}」をやり直す",
   cut: "切り取り",
   copy: "コピー",
   paste: "ペースト",

@@ -1,4 +1,5 @@
 import type { MessageKey } from "./en";
+import { editSv } from "./edit/sv";
 
 export const sv: Record<MessageKey, string> = {
   "app.title": "Rescript – redigera video som text",
@@ -661,4 +662,5 @@ export const sv: Record<MessageKey, string> = {
   "export.audioChangeMany": "{count} volymändringar",
   "export.audioUntouched": "Ingen utjämning eller volymändring",
   "export.audioEdit": "Redigera ljud",
+  ...editSv,
 };

@@ -14,6 +14,8 @@ export const es: Record<DesktopMessageKey, string> = {
   edit: "Edición",
   undo: "Deshacer",
   redo: "Rehacer",
+  undoAction: "Deshacer: {action}",
+  redoAction: "Rehacer: {action}",
   cut: "Cortar",
   copy: "Copiar",
   paste: "Pegar",

@@ -336,7 +336,7 @@ async function main() {
   {
     const region: VolumeRegion = { id: 1, start: 0, end: 1, gainDb: 0, muted: true };
     let s: HistoryState = { words: [], speakers: [], manualCuts: [], sceneBoundaries: [], volumeRegions: [], insertions: [], past: [], future: [], gestureActive: false };
-    s = { ...s, ...commitEdit(s, { volumeRegions: [region] }) };
+    s = { ...s, ...commitEdit(s, { volumeRegions: [region] }, "history.mute") };
     assert(s.past.length === 1 && s.volumeRegions.length === 1, "commit pushes an undo entry");
     s = { ...s, ...undoEdit(s)! };
     assert(s.volumeRegions.length === 0 && s.future.length === 1, "undo restores regions");
@@ -345,9 +345,9 @@ async function main() {
     assert(undoEdit({ ...s, past: [] }) === null && redoEdit(s) === null, "nothing to undo / redo");
     const before = s.volumeRegions;
     s = { ...s, ...beginGestureEdit(s)! };
-    s = { ...s, ...commitEdit(s, { volumeRegions: [] }) };
+    s = { ...s, ...commitEdit(s, { volumeRegions: [] }, "history.volume") };
     assert(s.past.length === 2, "edits during a gesture share its one undo entry");
-    s = { ...s, ...commitEdit(s, { volumeRegions: before }) };
+    s = { ...s, ...commitEdit(s, { volumeRegions: before }, "history.volume") };
     const ended = endGestureEdit(s)!;
     assert(!ended.changed && ended.update.past?.length === 1, "a gesture that ends where it began leaves no undo entry");
   }

@@ -1,4 +1,5 @@
 import type { MessageKey } from "./en";
+import { editKo } from "./edit/ko";
 
 /** Korean UI catalog. Every key in {@link en} must be present. */
 export const ko: Record<MessageKey, string> = {
@@ -673,4 +674,5 @@ export const ko: Record<MessageKey, string> = {
   "export.audioChangeMany": "음량 변경 {count}개",
   "export.audioUntouched": "레벨링이나 음량 변경 없음",
   "export.audioEdit": "오디오 편집",
+  ...editKo,
 };

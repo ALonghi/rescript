@@ -1,4 +1,5 @@
 import type { MessageKey } from "./en";
+import { editZhCN } from "./edit/zh-CN";
 
 /** Simplified Chinese UI catalog. Every key in {@link en} must be present. */
 export const zhCN: Record<MessageKey, string> = {
@@ -679,4 +680,5 @@ export const zhCN: Record<MessageKey, string> = {
   "export.audioChangeMany": "{count} 处音量调整",
   "export.audioUntouched": "没有人声均衡或音量调整",
   "export.audioEdit": "编辑音频",
+  ...editZhCN,
 };

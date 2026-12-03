@@ -14,6 +14,8 @@ export const zhTW: Record<DesktopMessageKey, string> = {
   edit: "編輯",
   undo: "還原",
   redo: "重做",
+  undoAction: "復原「{action}」",
+  redoAction: "重做「{action}」",
   cut: "剪下",
   copy: "複製",
   paste: "貼上",

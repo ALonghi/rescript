@@ -200,6 +200,10 @@ contextBridge.exposeInMainWorld("rescriptDesktop", {
       projects.map(({ id, name }) => ({ id, name }))
     );
   },
+  /** Name Edit › Undo and Redo after the steps they'd take (null: nothing to name). */
+  setEditLabels: (labels: { undo: string | null; redo: string | null }) => {
+    ipcRenderer.send("menu:edit-labels", { undo: labels.undo, redo: labels.redo });
+  },
   /**
    * Report which project this window is editing (null on the home screen), so
    * the main process can title the window and route "open project X" to the

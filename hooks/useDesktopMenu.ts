@@ -9,6 +9,7 @@ import { pickProjectBundle } from "@/lib/projectBundle";
 import { useBundleRequests } from "@/lib/bundleRequests";
 import { useEditorStore } from "@/lib/store";
 import { runClipAction } from "@/components/timeline/clipActions";
+import { runMenuEdit, watchEditKeys } from "@/lib/editMenu";
 import type { MenuCommand } from "@/types/rescript-desktop";
 import { useI18n } from "@/components/I18nProvider";
 import { localizeRuntimeMessage } from "@/lib/i18n";
@@ -54,6 +55,9 @@ export function useDesktopMenu(openFilePicker: () => void, ready: boolean): void
       console.warn("Failed to publish recent projects to the app menu.", err);
     }
   }, []);
+
+  // ⌘Z reaches both the page and Edit › Undo's accelerator: one step, not two.
+  useEffect(() => (isElectron ? watchEditKeys() : undefined), []);
 
   // Re-publish on anything that can add, rename or reorder a project: a new
   // project id (first autosave / open), a status change, or coming back to the
@@ -187,6 +191,10 @@ export function useDesktopMenu(openFilePicker: () => void, ready: boolean): void
         // Clip › …: the same edits as their shortcuts.
         case "clip":
           runClipAction(command.action, useEditorStore.getState());
+          return;
+        // Edit › Undo / Redo: a focused text field's, else the editor's.
+        case "edit":
+          runMenuEdit(command.action);
           return;
       }
     },

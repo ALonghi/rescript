@@ -16,6 +16,7 @@ import type { ChannelStats } from "../audio/channelScan";
 import { clampAmount, type AmountSetting, type CleanupSettings, type MuteFill } from "../audio/cleanupSettings";
 import { recommendedLoudnessTarget } from "../audio/suggestions";
 import { findLongPauses } from "../silences";
+import { labelled } from "./history";
 
 /** Where the preview's rendered clean-up track stands (lib/audio/previewRender.ts). */
 export interface CleanupPreviewState {
@@ -112,7 +113,7 @@ export function createCleanupSlice(
       shortenPauses: (longerThan, target) => {
         const s = get();
         const pauses = findLongPauses(s.words, s.duration, s.manualCuts, longerThan, target);
-        if (pauses.length > 0) s.cutRanges(pauses.flatMap((p) => p.cuts));
+        if (pauses.length > 0) labelled("history.shortenPauses", () => s.cutRanges(pauses.flatMap((p) => p.cuts)));
         return pauses.length;
       },
       applyAudioFix: (fix) => {
