@@ -16,6 +16,7 @@ import type { Word } from "../lib/types";
 import {
   analysisState,
   audioLead,
+  auditionLag,
   auditionVerdict,
   clockTime,
   enhancedLines,
@@ -198,6 +199,7 @@ const frame = (f: Partial<AuditionFrame>): AuditionFrame => ({
   elapsedS: 1 / 60,
   rate: 1,
   paused: false,
+  lagS: 0,
   keep: [{ start: 0, end: 20 }],
   ...f,
 });
@@ -221,6 +223,92 @@ assert(
   auditionVerdict({ start: 0.5, end: 4 }, frame({ prev: 0.5, t: 1.02, keep: [{ start: 1, end: 9 }] })) === "playing",
   "skipping a cut at the very start"
 );
+
+// Slow frames (3–10 fps on a busy main thread) and a clock that stalls after a
+// seek, then catches up. `listen` threads frames the way useAudition does:
+// rows are [wall ms since the click, media time], the first frame measures
+// from the click, and it returns each frame's verdict up to the first that
+// isn't "playing".
+function listen(r: { start: number; end: number }, rows: [number, number][], keep = [{ start: 0, end: 60 }]) {
+  const out: string[] = [];
+  let prev: number | null = null;
+  let prevAt = 0;
+  let lagS = 0;
+  for (const [at, t] of rows) {
+    const f: AuditionFrame = { prev, t, elapsedS: (at - prevAt) / 1000, rate: 1, paused: false, lagS, keep };
+    const v = auditionVerdict(r, f);
+    out.push(v);
+    if (v !== "playing") break;
+    [prev, prevAt, lagS] = [t, at, auditionLag(r, f)];
+  }
+  return out.join();
+}
+/** 60 fps frames from `fromMs` to `toMs`, the clock at `t(ms)`. */
+const frames = (fromMs: number, toMs: number, t: (ms: number) => number): [number, number][] =>
+  Array.from({ length: Math.floor((toMs - fromMs) / (1000 / 60)) + 1 }, (_, i) => fromMs + i * (1000 / 60)).map((ms) => [ms, t(ms)]);
+
+const listened = { start: 14.62, end: 16.38 };
+// Measured, clean-up off: playing, but the clock hadn't left the seek target after 676 ms.
+assert(listen(listened, [[349, 14.62], [676, 14.62]]) === "playing,playing", "a clock still at the seek target is a stall");
+assert(
+  listen(listened, [[349, 14.62], [676, 14.62], [1003, 15.623], [1330, 15.95], [1660, 16.28], [1990, 16.61]]) ===
+    "playing,playing,playing,playing,playing,ended",
+  "…and once it catches up, the audition still ends"
+);
+assert(
+  listen(listened, [[349, 14.62], [676, 14.62], [1003, 14.947], [1330, 15.274], [2600, 16.544]]) ===
+    "playing,playing,playing,playing,ended",
+  "…or if it starts from where it stalled instead"
+);
+// Measured, clean-up on: stalled at the seek target, then caught up +0.875 s in 282 ms.
+assert(
+  listen(listened, [[317, 14.62], [595, 14.62], [877, 15.495], [1160, 15.778], [1500, 16.118], [1800, 16.418]]) ===
+    "playing,playing,playing,playing,playing,ended",
+  "catching up to where the clock would be is playback"
+);
+/** Plays on to the end, never misread as a seek. */
+const playsThrough = (verdicts: string) => verdicts.endsWith(",ended") && !verdicts.includes("interrupted");
+assert(
+  playsThrough(listen(range, [...frames(16, 1200, () => 5), ...frames(1216, 3200, (ms) => 5 + ms / 1000)])),
+  "a long stall right after the start, at 60 fps, then the catch-up"
+);
+assert(
+  playsThrough(
+    listen(range, [
+      ...frames(16, 1000, (ms) => 5 + ms / 1000),
+      ...frames(1016, 1600, () => 6),
+      ...frames(1616, 3200, (ms) => 5 + ms / 1000),
+    ])
+  ),
+  "a stall midway, then the catch-up"
+);
+assert(Math.abs(auditionLag(range, frame({ prev: 6, t: 6, elapsedS: 0.3, lagS: 0.2 })) - 0.5) < 1e-9, "a stall adds to the lag");
+assert(Math.abs(auditionLag(range, frame({ prev: 6, t: 6.4, elapsedS: 0.3, lagS: 0.3 })) - 0.2) < 1e-9, "a catch-up spends it");
+assert(auditionLag(range, frame({ prev: 6, t: 7, elapsedS: 0.3 })) === 0, "never negative");
+assert(auditionVerdict(range, frame({ prev: 6, t: 6, elapsedS: 2 })) === "playing", "a clock that doesn't move is no seek");
+
+// Real seeks still interrupt on slow frames and during a stall.
+assert(auditionVerdict(range, frame({ prev: 6, t: 7.5, elapsedS: 0.5 })) === "interrupted", "forward seek in a slow frame");
+assert(auditionVerdict(range, frame({ prev: 6, t: 5.4, elapsedS: 0.5 })) === "interrupted", "backward seek in a slow frame");
+assert(auditionVerdict(range, frame({ prev: 6, t: 5.5, elapsedS: 0.3, lagS: 0.6 })) === "interrupted", "backward seek during a stall");
+assert(
+  auditionVerdict(range, frame({ prev: 6, t: 7.5, elapsedS: 0.3, lagS: 0.6 })) === "interrupted",
+  "forward seek past where the stalled clock could have got to"
+);
+assert(
+  auditionVerdict(range, frame({ prev: 6, t: 9, elapsedS: 0.3, lagS: 0.6 })) === "interrupted",
+  "seek past the end during a stall: not paused"
+);
+assert(auditionVerdict(range, frame({ prev: null, t: 7, elapsedS: 0.35 })) === "interrupted", "seek before the first frame");
+assert(auditionVerdict(range, frame({ prev: null, t: 2, elapsedS: 0.35 })) === "interrupted", "seek back before the first frame");
+assert(listen(listened, [[349, 14.62], [676, 14.62], [1003, 16]]) === "playing,playing,interrupted", "a seek after the measured stall");
+
+// Cut skips on slow frames, and a catch-up that runs into a cut.
+assert(auditionVerdict(range, frame({ prev: 5.87, t: 7.501, elapsedS: 0.35, keep })) === "playing", "cut skip after a slow frame");
+const catchUpIntoCut = frame({ prev: 5, t: 7.501, elapsedS: 0.3, lagS: 0.9, keep: [{ start: 0, end: 6 }, { start: 7.5, end: 20 }] });
+assert(auditionVerdict(range, catchUpIntoCut) === "playing", "a catch-up into a cut the preview then skips");
+assert(auditionLag(range, catchUpIntoCut) === 0, "…spends the lag");
+assert(auditionVerdict(range, frame({ prev: 5.6, t: 7.5, keep })) === "interrupted", "a click on the first word after a cut is a seek");
 
 // --- Transcript marks ---------------------------------------------------------
 

@@ -384,21 +384,39 @@ export function volumeReading(v: VolumeChange & { mixed: boolean }): VolumeReadi
 // ---------------------------------------------------------------------------
 // "Listen": when an audition is over
 // ---------------------------------------------------------------------------
+//
+// An audition reads the media clock once a frame, and a frame can take a
+// third of a second or more. Right after a seek (the audition's own, or the
+// preview skipping a cut) the browser can hold the clock at the seek target
+// for several frames while playback runs, then jump it to where it would be
+// had it run all along. So each frame the clock may be anywhere from where it
+// was to that point, give or take JUMP_TOLERANCE_S: falling behind is a
+// stall, and jumping ahead within what it fell behind is a catch-up. Only
+// running back, or ahead of where it could be, means something else moved it
+// (or the preview skipped a cut).
 
-/** Playback further than this from where it should be was moved by something else. */
+/** How far the clock may run back, or past where playback could have taken it, before it was moved. */
 export const JUMP_TOLERANCE_S = 0.3;
 /** After skipping a cut, the preview resumes this close to the next kept range's start. */
 const CUT_LANDING_S = 0.75;
 
 export interface AuditionFrame {
-  /** Media time on the previous frame; null on the first one since playback started. */
+  /**
+   * Media time on the previous frame; null on the first, which measures from
+   * the audition's own seek to the range's start.
+   */
   prev: number | null;
   /** Media time now. */
   t: number;
-  /** Wall-clock seconds since the previous frame. */
+  /** Wall-clock seconds since the previous frame (on the first, since the clock could start). */
   elapsedS: number;
   rate: number;
   paused: boolean;
+  /**
+   * Media seconds the clock was behind where it would be had it run all
+   * along: the previous frame's `auditionLag`, 0 on the first.
+   */
+  lagS: number;
   /** The edit's kept ranges: playback skipping the cut between two is not a seek. */
   keep: readonly TimeRange[];
 }
@@ -411,24 +429,40 @@ export interface AuditionFrame {
 export type AuditionVerdict = "playing" | "ended" | "interrupted";
 
 /**
- * A forward jump from `prev` to `t` that is the preview skipping a cut: it
- * landed at the start of a kept range, and was in (or just past) the one
- * before it, or before the first.
+ * Where the clock was on the previous frame, and how far playback could have
+ * taken it since: where it would be had it run all along.
  */
-function skippedCut(prev: number, t: number, keep: readonly TimeRange[]): boolean {
+function clockWindow(range: { start: number }, f: AuditionFrame): { from: number; reach: number } {
+  const from = f.prev ?? range.start;
+  return { from, reach: from + f.elapsedS * f.rate + f.lagS };
+}
+
+/**
+ * A forward jump to `t` that is the preview skipping a cut: it landed at the
+ * start of a kept range after `from`, and playback could have reached the end
+ * of the one before it (or it's the first).
+ */
+function skippedCut(from: number, reach: number, t: number, keep: readonly TimeRange[]): boolean {
   const k = keep.findIndex((r) => t >= r.start - JUMP_TOLERANCE_S && t < r.end);
-  if (k < 0 || keep[k].start <= prev || t > keep[k].start + CUT_LANDING_S) return false;
-  return k === 0 || keep[k - 1].end <= prev + JUMP_TOLERANCE_S;
+  if (k < 0 || keep[k].start <= from || t > keep[k].start + CUT_LANDING_S) return false;
+  return k === 0 || keep[k - 1].end <= reach + JUMP_TOLERANCE_S;
 }
 
 export function auditionVerdict(range: { start: number; end: number }, f: AuditionFrame): AuditionVerdict {
   if (f.paused) return "interrupted";
-  if (f.prev !== null) {
-    const off = f.t - (f.prev + f.elapsedS * f.rate);
-    if (Math.abs(off) > JUMP_TOLERANCE_S && !(off > 0 && skippedCut(f.prev, f.t, f.keep))) {
-      return "interrupted";
-    }
-  }
+  const { from, reach } = clockWindow(range, f);
+  const back = f.t < from - JUMP_TOLERANCE_S;
+  const ahead = f.t > reach + JUMP_TOLERANCE_S && !skippedCut(from, reach, f.t, f.keep);
+  if (back || ahead) return "interrupted";
   if (f.t >= range.end) return "ended";
   return f.t < range.start - JUMP_TOLERANCE_S ? "interrupted" : "playing";
+}
+
+/**
+ * The `lagS` to pass with the next frame, after a `playing` one: how far the
+ * clock is now behind where it would be had it run all along. A stall adds
+ * to it; a catch-up, or a cut skip, spends it.
+ */
+export function auditionLag(range: { start: number }, f: AuditionFrame): number {
+  return Math.max(0, clockWindow(range, f).reach - f.t);
 }
