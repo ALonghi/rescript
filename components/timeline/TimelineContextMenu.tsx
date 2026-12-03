@@ -14,10 +14,18 @@ import {
   ArrowRightToLine,
   Asterisk,
   Check,
+  ChevronsLeft,
+  Copy,
+  CopyPlus,
+  Flag,
+  Gauge,
   Merge,
   Minus,
   Pause,
+  Pencil,
+  Play,
   Plus,
+  Repeat,
   RotateCcw,
   Scissors,
   SquareSplitHorizontal,
@@ -28,10 +36,12 @@ import {
 } from "lucide-react";
 import { formatPauseDuration } from "@/lib/insertions";
 import type { MessageKey } from "@/lib/i18n/messages/en";
+import { formatRate, parseRate } from "@/lib/speed";
 import { useEditorStore } from "@/lib/store";
 import { useI18n } from "../I18nProvider";
 import { gainText } from "./audioMarks";
-import { runTimelineCommand, type MenuEntry, type MenuItemId, type MenuPreview, type TimelineCommand } from "./timelineMenu";
+import { runTimelineCommand, type TimelineCommand } from "./timelineCommands";
+import { MENU_SPEEDS, type MenuEntry, type MenuItemId, type MenuPreview } from "./timelineMenu";
 
 const LABELS: Record<MenuItemId, MessageKey> = {
   split: "timeline.menu.split",
@@ -47,6 +57,15 @@ const LABELS: Record<MenuItemId, MessageKey> = {
   join: "timeline.menu.join",
   "delete-word": "timeline.menu.deleteWord",
   "restore-word": "timeline.menu.restoreWord",
+  "play-range": "timeline.menu.playRange",
+  "play-around": "timeline.menu.playAround",
+  "add-marker": "timeline.menu.addMarker",
+  duplicate: "timeline.menu.duplicate",
+  "move-to-start": "timeline.menu.moveToStart",
+  "copy-to-start": "timeline.menu.copyToStart",
+  "delete-range": "timeline.menu.deleteRange",
+  "rename-marker": "timeline.menu.renameMarker",
+  "delete-marker": "timeline.menu.deleteMarker",
 };
 
 const ICONS: Record<MenuItemId, LucideIcon> = {
@@ -63,7 +82,19 @@ const ICONS: Record<MenuItemId, LucideIcon> = {
   join: Merge,
   "delete-word": Scissors,
   "restore-word": RotateCcw,
+  "play-range": Repeat,
+  "play-around": Play,
+  "add-marker": Flag,
+  duplicate: CopyPlus,
+  "move-to-start": ChevronsLeft,
+  "copy-to-start": Copy,
+  "delete-range": Scissors,
+  "rename-marker": Pencil,
+  "delete-marker": Trash2,
 };
+
+/** What `aria-keyshortcuts` names a shortcut glyph as. */
+const ARIA_KEYS: Record<string, string> = { "⌫": "Backspace", "⇧/": "Shift+?", "↵": "Enter" };
 
 /** Every focusable control in the menu, in reading order. */
 const FOCUSABLE = "[data-menu-focus]:not(:disabled)";
@@ -179,6 +210,8 @@ export default function TimelineContextMenu({
       close();
       return;
     }
+    const typing = current instanceof HTMLInputElement;
+    if (typing && e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const i = row ? rows.indexOf(row) : -1;
@@ -244,7 +277,7 @@ export default function TimelineContextMenu({
                     data-menu-focus
                     role={toggle ? "menuitemcheckbox" : "menuitem"}
                     {...(toggle ? { "aria-checked": !!entry.checked } : {})}
-                    aria-keyshortcuts={entry.shortcut === "⌫" ? "Backspace" : entry.shortcut}
+                    aria-keyshortcuts={entry.shortcut ? (ARIA_KEYS[entry.shortcut] ?? entry.shortcut) : undefined}
                     onClick={() => run(entry.command)}
                     {...previewOn(entry.preview)}
                     className={`${ROW} cursor-pointer ${
@@ -297,6 +330,41 @@ export default function TimelineContextMenu({
                 </div>
               );
             }
+            case "speed":
+              return (
+                <div
+                  key="speed"
+                  data-menu-row
+                  role="group"
+                  aria-label={t("timeline.menu.speed")}
+                  onPointerEnter={() => onPreview(null)}
+                  className={`${ROW} cursor-default`}
+                >
+                  <Gauge size={14} aria-hidden className="shrink-0 opacity-60" />
+                  <span className="flex min-w-0 flex-1 items-center gap-0.5">
+                    {entry.options.map((option) => (
+                      <button
+                        key={option.rate}
+                        type="button"
+                        data-menu-focus
+                        role="menuitemradio"
+                        aria-checked={option.current}
+                        aria-label={`${t("timeline.menu.speed")} ${formatRate(option.rate)}`}
+                        onClick={() => run(option.command)}
+                        onPointerEnter={(e) => e.currentTarget.focus({ preventScroll: true })}
+                        className={`${CHIP} ${option.current ? "bg-sky-100 text-sky-700 dark:bg-sky-900/60 dark:text-sky-300" : ""}`}
+                      >
+                        {formatRate(option.rate)}
+                      </button>
+                    ))}
+                  </span>
+                  <SpeedField
+                    label={t("timeline.menu.customSpeed")}
+                    current={entry.current}
+                    onRate={(rate) => run({ type: "speed", range: entry.range, rate })}
+                  />
+                </div>
+              );
             case "volume": {
               const { level } = entry;
               const reading = level.mixed
@@ -341,6 +409,48 @@ function Shortcut({ children }: { children: ReactNode }) {
     <kbd className="ml-1 shrink-0 font-sans text-[11px] font-medium tracking-wide text-zinc-400 dark:text-zinc-500">
       {children}
     </kbd>
+  );
+}
+
+/**
+ * A speed typed by hand ("1.1", "110%"): set on Return. Shows the current
+ * speed when it isn't one of the presets; an unusable value is marked and
+ * left for correcting.
+ */
+function SpeedField({ label, current, onRate }: { label: string; current: number | null; onRate: (rate: number) => void }) {
+  const custom = current !== null && !MENU_SPEEDS.some((r) => Math.abs(r - current) < 1e-3);
+  const [text, setText] = useState(custom ? String(Number(current!.toFixed(2))) : "");
+  const [invalid, setInvalid] = useState(false);
+  return (
+    <label className="relative flex shrink-0 items-center">
+      <input
+        type="text"
+        inputMode="decimal"
+        data-menu-focus
+        aria-label={label}
+        aria-invalid={invalid || undefined}
+        value={text}
+        placeholder="1.1"
+        onChange={(e) => {
+          setText(e.target.value);
+          setInvalid(false);
+        }}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter") return;
+          e.preventDefault();
+          const rate = parseRate(text);
+          if (rate === null) setInvalid(true);
+          else onRate(rate);
+        }}
+        onPointerEnter={(e) => e.currentTarget.focus({ preventScroll: true })}
+        className={`h-6 w-[3.25rem] rounded-md bg-zinc-100/80 pr-4 pl-1.5 text-right text-[11.5px] font-medium tabular-nums text-zinc-700 outline-none ring-1 ring-inset transition-[box-shadow,background-color] duration-100 placeholder:text-zinc-400 focus:bg-white focus:ring-sky-400 dark:bg-zinc-800 dark:text-zinc-200 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900 pointer-coarse:h-9 ${
+          invalid ? "ring-red-400 dark:ring-red-500" : custom ? "ring-sky-300 dark:ring-sky-700" : "ring-transparent"
+        }`}
+      />
+      <span aria-hidden className="pointer-events-none absolute right-1.5 text-[11px] text-zinc-400 dark:text-zinc-500">
+        ×
+      </span>
+    </label>
   );
 }
 

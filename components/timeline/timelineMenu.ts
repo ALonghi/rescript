@@ -1,10 +1,10 @@
 /**
  * The timeline's context menu as decisions: which entries apply to what was
- * right-clicked (timelineTarget in ./targets.ts), what each one does, the
- * shortcut it shows, and what it would change for the timeline to preview
- * while it's hovered. Only entries that apply are listed; there are no
- * disabled ones. `runTimelineCommand` carries a choice out through the
- * store's actions. Plain data and functions, tested without React.
+ * right-clicked (timelineTarget in ./targets.ts), what each one does (a
+ * command, ./timelineCommands.ts), the shortcut it shows, and what it would
+ * change for the timeline to preview while it's hovered. Only entries that
+ * apply are listed; there are no disabled ones. Plain data and functions,
+ * tested without React.
  */
 import {
   clampVolumeDb,
@@ -15,24 +15,24 @@ import {
   type VolumeChange,
   type VolumeRegion,
 } from "@/lib/audio/regions";
+import type { EditClock, TrackClock } from "@/lib/clocks";
 import { canSplitAt, MIN_CLIP_DURATION } from "@/lib/edits";
-import { DEFAULT_PAUSE_S, PAUSE_PRESETS, pausePointNear, type PlacedInsertion } from "@/lib/insertions";
-import type { ClipSegment, SceneBoundary, TimeRange, Word } from "@/lib/types";
+import { isCopy, PAUSE_PRESETS, pausePointNear, type PlacedInsertion } from "@/lib/insertions";
+import { markerAnchorAt, markerEdited } from "@/lib/markers";
+import { aroundSpanWindow, aroundWindow, rangeWindow } from "@/lib/sequencePlayback";
+import { SPEED_PRESETS } from "@/lib/speed";
+import {
+  anchorEdited,
+  baseRange,
+  insertionRange,
+  rangeParts,
+  rangeTrack,
+  type RangeParts,
+  type TrackRange,
+} from "@/lib/trackRange";
+import type { ClipSegment, Marker, SceneBoundary, TimeRange, Word } from "@/lib/types";
 import type { TimelineTarget } from "./targets";
-
-export type TimelineCommand =
-  | { type: "split"; at: number }
-  | { type: "add-pause"; at: number; seconds: number }
-  | { type: "pause-length"; id: number; seconds: number }
-  | { type: "delete-pause"; id: number }
-  | { type: "trim"; edge: "in" | "out"; from: number; to: number }
-  | { type: "delete-clip"; index: number }
-  | { type: "restore-cut"; index: number }
-  | { type: "join"; id: number }
-  | { type: "delete-word"; id: number }
-  | { type: "restore-word"; id: number }
-  | { type: "range-volume"; range: TimeRange; change: VolumeChange }
-  | { type: "word-volume"; id: number; change: VolumeChange };
+import type { TimelineCommand } from "./timelineCommands";
 
 export type MenuItemId =
   | "split"
@@ -47,7 +47,16 @@ export type MenuItemId =
   | "restore"
   | "join"
   | "delete-word"
-  | "restore-word";
+  | "restore-word"
+  | "play-range"
+  | "play-around"
+  | "add-marker"
+  | "duplicate"
+  | "move-to-start"
+  | "copy-to-start"
+  | "delete-range"
+  | "rename-marker"
+  | "delete-marker";
 
 /** What an entry would change, drawn on the timeline while it's hovered. */
 export type MenuPreview =
@@ -74,12 +83,22 @@ export type MenuEntry =
       shortcut?: string;
       options: Array<{ seconds: number; command: TimelineCommand; current: boolean }>;
     }
-  /** A volume stepper over a clip or word. */
+  /** A volume stepper over a clip, word or range. */
   | {
       kind: "volume";
       level: VolumeChange & { mixed: boolean };
       down: TimelineCommand | null;
       up: TimelineCommand | null;
+    }
+  /**
+   * Speeds for a range: the presets, and any typed by hand (a `speed`
+   * command on `range`). `current` is the speed it plays at, null when mixed.
+   */
+  | {
+      kind: "speed";
+      range: TrackRange;
+      current: number | null;
+      options: Array<{ rate: number; command: TimelineCommand; current: boolean }>;
     }
   | { kind: "separator" };
 
@@ -91,29 +110,53 @@ export interface MenuState {
   /** Cut ranges (`getCutRanges`), as `TimelineTarget` indexes them. */
   cuts: readonly TimeRange[];
   sceneBoundaries: readonly SceneBoundary[];
+  /** Every pause and copy, as placed (lib/insertions.ts). */
   pauses: readonly PlacedInsertion[];
   regions: readonly VolumeRegion[];
   duration: number;
-  /** The playhead's media time; null while it's inside a pause. */
+  /** The playhead's media time; null while it's inside a pause or copy. */
   playhead: number | null;
+  /** The selected range: what a `range` target is. */
+  range: TrackRange | null;
+  markers: readonly Marker[];
+  /** The timeline's axis and the edit's clock (lib/clocks.ts). */
+  clock: TrackClock;
+  edit: EditClock;
+  /** Seconds the edit plays. */
+  editedLength: number;
 }
 
 /** Shortcut glyphs, as the menu shows them. */
-export const SHORTCUTS = { split: "S", pause: "P", trimStart: "Q", trimEnd: "W", delete: "⌫" } as const;
+export const SHORTCUTS = {
+  split: "S",
+  pause: "P",
+  trimStart: "Q",
+  trimEnd: "W",
+  delete: "⌫",
+  duplicate: "D",
+  marker: "M",
+  playRange: "/",
+  playAround: "⇧/",
+  rename: "↵",
+} as const;
 
 /** A volume stepper's step, dB (as on a change's own popover). */
 const VOLUME_STEP_DB = 1;
+/** The speeds a range menu offers, normal speed among them. */
+export const MENU_SPEEDS: readonly number[] = [...SPEED_PRESETS.slice(0, 2), 1, ...SPEED_PRESETS.slice(2)];
 
+const EPS = 1e-6;
 const MUTE: VolumeChange = { gainDb: 0, muted: true };
 const BLEEP: VolumeChange = { gainDb: 0, muted: true, bleep: true };
 const UNMUTE: VolumeChange = { gainDb: 0, muted: false };
+const SEP: MenuEntry = { kind: "separator" };
 
-function lengths(at: number): MenuEntry {
+function lengths(make: (seconds: number) => TimelineCommand, shortcut?: string): MenuEntry {
   return {
     kind: "lengths",
     id: "add-pause",
-    shortcut: SHORTCUTS.pause,
-    options: PAUSE_PRESETS.map((seconds) => ({ seconds, current: false, command: { type: "add-pause", at, seconds } })),
+    ...(shortcut ? { shortcut } : {}),
+    options: PAUSE_PRESETS.map((seconds) => ({ seconds, current: false, command: make(seconds) })),
   };
 }
 
@@ -152,20 +195,139 @@ function tidy(entries: MenuEntry[]): MenuEntry[] {
   return out;
 }
 
+const playAround = (state: MenuState, start: number, end = start): MenuEntry => ({
+  kind: "item",
+  id: "play-around",
+  shortcut: SHORTCUTS.playAround,
+  command: {
+    type: "play",
+    window: end > start ? aroundSpanWindow(start, end, state.editedLength) : aroundWindow(start, state.editedLength),
+  },
+});
+
+const addMarker = (state: MenuState, u: number): MenuEntry => ({
+  kind: "item",
+  id: "add-marker",
+  shortcut: SHORTCUTS.marker,
+  command: { type: "add-marker", anchor: markerAnchorAt(state.clock, u) },
+});
+
+/** The speed a range plays at — its media's and its copies' — or null when they differ (or it has none). */
+export function rangeRate(clock: TrackClock, parts: RangeParts): number | null {
+  const rates: number[] = [];
+  if (parts.base) for (const piece of clock.rates.split(parts.base.start, parts.base.end)) rates.push(piece.rate);
+  for (const c of parts.inserts) if (isCopy(c.span.insertion)) rates.push(c.span.insertion.fill.rate);
+  return rates.length > 0 && rates.every((r) => Math.abs(r - rates[0]) < 1e-3) ? rates[0] : null;
+}
+
+/** What a range sounds like: the recording's stretch, and what the copies in it play. */
+function soundSpans(parts: RangeParts): TimeRange[] {
+  const spans: TimeRange[] = parts.base ? [parts.base] : [];
+  for (const c of parts.inserts) {
+    const i = c.span.insertion;
+    if (isCopy(i)) spans.push({ start: i.fill.start + c.from * i.fill.rate, end: i.fill.start + c.to * i.fill.rate });
+  }
+  return spans;
+}
+
+function speedEntry(range: TrackRange, current: number | null): MenuEntry {
+  return {
+    kind: "speed",
+    range,
+    current,
+    options: MENU_SPEEDS.map((rate) => ({
+      rate,
+      current: current !== null && Math.abs(current - rate) < 1e-3,
+      command: { type: "speed", range, rate },
+    })),
+  };
+}
+
+/** The entries for a range of the track: the selection, or a copy. */
+function rangeEntries(state: MenuState, range: TrackRange): MenuEntry[] {
+  const { clock, edit, cuts } = state;
+  const span = rangeTrack(clock, range);
+  const e0 = anchorEdited({ edit }, range.from);
+  const e1 = anchorEdited({ edit }, range.to);
+  if (!span || e0 === null || e1 === null) return [];
+  const [start, end] = e0 <= e1 ? [e0, e1] : [e1, e0];
+  const parts = rangeParts(clock, span.start, span.end);
+  const base = parts.base;
+  const anyCut = !!base && cuts.some((c) => c.end > base.start + EPS && c.start < base.end - EPS);
+  const plays = end - start > 1e-3;
+  const sound = soundSpans(parts);
+  const media = sound.length > 0;
+  return tidy([
+    ...(plays
+      ? [
+          { kind: "item" as const, id: "play-range" as const, shortcut: SHORTCUTS.playRange, command: { type: "play" as const, window: rangeWindow(start, end) } },
+          playAround(state, start, end),
+        ]
+      : []),
+    SEP,
+    lengths((seconds) => ({ type: "range-pause", range, seconds })),
+    addMarker(state, span.start),
+    SEP,
+    ...(plays && media
+      ? [
+          { kind: "item" as const, id: "duplicate" as const, shortcut: SHORTCUTS.duplicate, command: { type: "duplicate" as const, range } },
+          ...(span.start > EPS ? [{ kind: "item" as const, id: "move-to-start" as const, command: { type: "move-to-start" as const, range } }] : []),
+          { kind: "item" as const, id: "copy-to-start" as const, command: { type: "copy-to-start" as const, range } },
+        ]
+      : []),
+    SEP,
+    ...(plays && media ? [speedEntry(range, rangeRate(clock, parts))] : []),
+    ...(plays && media ? soundEntries(volumeOfSpans(state.regions, sound), (change) => ({ type: "range-sound", range, change })) : []),
+    SEP,
+    ...(anyCut
+      ? [{ kind: "item" as const, id: "restore" as const, command: { type: "range-restore" as const, range }, preview: { kind: "restore" as const, ranges: [base!] } }]
+      : []),
+    ...(plays
+      ? [
+          {
+            kind: "item" as const,
+            id: "delete-range" as const,
+            shortcut: SHORTCUTS.delete,
+            destructive: true,
+            command: { type: "range-delete" as const, range },
+            ...(base ? { preview: { kind: "cut" as const, ranges: [base] } } : {}),
+          },
+        ]
+      : []),
+  ]);
+}
+
 /** The entries for `state.target`, in order; empty when nothing applies. */
 export function timelineMenu(state: MenuState): MenuEntry[] {
-  const { target, words, clips, cuts, sceneBoundaries, pauses, regions, duration, playhead } = state;
-  const sep: MenuEntry = { kind: "separator" };
+  const { target, words, clips, cuts, sceneBoundaries, pauses, regions, duration, playhead, edit } = state;
   const splitAt = (t: number): MenuEntry[] =>
     canSplitAt(t, duration, cuts as TimeRange[], sceneBoundaries as SceneBoundary[])
       ? [{ kind: "item", id: "split", shortcut: SHORTCUTS.split, command: { type: "split", at: t } }]
       : [];
 
   switch (target.kind) {
+    case "range":
+      return state.range ? rangeEntries(state, state.range) : [];
+    case "copy": {
+      const copy = pauses.find((p) => p.id === target.id);
+      return copy ? rangeEntries(state, insertionRange(copy)) : [];
+    }
+    case "marker": {
+      const marker = state.markers.find((m) => m.id === target.id);
+      if (!marker) return [];
+      return [
+        { kind: "item", id: "rename-marker", shortcut: SHORTCUTS.rename, command: { type: "rename-marker", id: marker.id } },
+        playAround(state, markerEdited(marker, pauses, edit)),
+        SEP,
+        { kind: "item", id: "delete-marker", shortcut: SHORTCUTS.delete, destructive: true, command: { type: "delete-marker", id: marker.id } },
+      ];
+    }
     case "pause": {
       const pause = pauses.find((p) => p.id === target.id);
       if (!pause) return [];
       const split = sceneBoundaries.find((b) => Math.abs(b.time - pause.point) < 1e-6);
+      const from = edit.atInsertion(pause.id, 0);
+      const to = edit.atInsertion(pause.id, pause.duration);
       return tidy([
         {
           kind: "lengths",
@@ -177,9 +339,11 @@ export function timelineMenu(state: MenuState): MenuEntry[] {
           })),
         },
         ...(split
-          ? [sep, { kind: "item" as const, id: "join" as const, command: { type: "join" as const, id: split.id }, preview: { kind: "join" as const, id: split.id } }]
+          ? [SEP, { kind: "item" as const, id: "join" as const, command: { type: "join" as const, id: split.id }, preview: { kind: "join" as const, id: split.id } }]
           : []),
-        sep,
+        SEP,
+        ...(from !== null && to !== null ? [playAround(state, from, to)] : []),
+        SEP,
         {
           kind: "item",
           id: "delete-pause",
@@ -192,9 +356,11 @@ export function timelineMenu(state: MenuState): MenuEntry[] {
     }
     case "split":
       return tidy([
-        lengths(target.time),
-        sep,
+        lengths((seconds) => ({ type: "add-pause", at: target.time, seconds }), SHORTCUTS.pause),
+        SEP,
         { kind: "item", id: "join", command: { type: "join", id: target.id }, preview: { kind: "join", id: target.id } },
+        SEP,
+        playAround(state, edit.toEdited(target.time, "after")),
       ]);
     case "cut": {
       const cut = cuts[target.index];
@@ -207,6 +373,8 @@ export function timelineMenu(state: MenuState): MenuEntry[] {
           command: { type: "restore-cut", index: target.index },
           preview: { kind: "restore", ranges: [{ start: cut.start, end: cut.end }] },
         },
+        SEP,
+        playAround(state, edit.toEdited(cut.end, "after")),
       ];
     }
     case "word": {
@@ -229,10 +397,10 @@ export function timelineMenu(state: MenuState): MenuEntry[] {
       const level = volumeOfSpans(regions, selectionSpans(words, [word.id], duration));
       return tidy([
         ...splitAt(edge),
-        lengths(edge),
-        sep,
+        lengths((seconds) => ({ type: "add-pause", at: edge, seconds }), SHORTCUTS.pause),
+        SEP,
         ...soundEntries(level, (change) => ({ type: "word-volume", id: word.id, change })),
-        sep,
+        SEP,
         {
           kind: "item",
           id: "delete-word",
@@ -247,6 +415,7 @@ export function timelineMenu(state: MenuState): MenuEntry[] {
       const clip = clips.find((c) => c.index === target.index);
       if (!clip) return [];
       const range = { start: clip.start, end: clip.end };
+      const asRange = baseRange(range);
       const inside =
         playhead !== null && playhead > clip.start + MIN_CLIP_DURATION && playhead < clip.end - MIN_CLIP_DURATION;
       const trims: MenuEntry[] = inside
@@ -270,14 +439,24 @@ export function timelineMenu(state: MenuState): MenuEntry[] {
           ]
         : [];
       const at = pausePointNear(target.time, words);
+      const u = state.clock.toTrack(target.time, "after");
+      const parts = rangeParts(state.clock, state.clock.toTrack(clip.start, "after"), state.clock.toTrack(clip.end, "before"));
       return tidy([
+        playAround(state, edit.toEdited(target.time, "after")),
+        SEP,
         ...splitAt(at),
-        lengths(at),
-        sep,
+        lengths((seconds) => ({ type: "add-pause", at, seconds }), SHORTCUTS.pause),
+        addMarker(state, u),
+        SEP,
         ...trims,
-        sep,
+        SEP,
+        { kind: "item", id: "duplicate", shortcut: SHORTCUTS.duplicate, command: { type: "duplicate", range: asRange } },
+        ...(clip.start > EPS ? [{ kind: "item" as const, id: "move-to-start" as const, command: { type: "move-to-start" as const, range: asRange } }] : []),
+        { kind: "item", id: "copy-to-start", command: { type: "copy-to-start", range: asRange } },
+        SEP,
+        speedEntry(asRange, rangeRate(state.clock, parts)),
         ...soundEntries(volumeOfSpans(regions, [range]), (change) => ({ type: "range-volume", range, change })),
-        sep,
+        SEP,
         {
           kind: "item",
           id: "delete-clip",
@@ -288,103 +467,7 @@ export function timelineMenu(state: MenuState): MenuEntry[] {
         },
       ]);
     }
-    case "copy":
     case "empty":
       return [];
   }
-}
-
-/** The store actions commands go through (a subset of `EditorState`). */
-export interface TimelineActions {
-  splitAt: (t: number) => boolean;
-  addPause: (at: number, seconds?: number) => number | null;
-  setPauseDuration: (id: number, seconds: number) => void;
-  removeInsertion: (id: number) => void;
-  trimEdge: (edge: "in" | "out", from: number, to: number) => void;
-  setSelectedClipIndex: (index: number | null) => void;
-  deleteSelectedClip: () => boolean;
-  setSelectedCutIndex: (index: number | null) => void;
-  restoreSelectedCut: () => boolean;
-  removeSceneBoundary: (id: number) => void;
-  deleteWords: (ids: number[]) => void;
-  restoreWords: (ids: number[]) => void;
-  setSelectedWords: (ids: number[]) => void;
-  setRangeVolume: (range: TimeRange, change: VolumeChange) => void;
-  setWordsVolume: (ids: number[], change: VolumeChange) => void;
-}
-
-/** Carry out a menu choice. */
-export function runTimelineCommand(command: TimelineCommand, actions: TimelineActions): void {
-  switch (command.type) {
-    case "split":
-      actions.splitAt(command.at);
-      return;
-    case "add-pause":
-      actions.addPause(command.at, command.seconds);
-      return;
-    case "pause-length":
-      actions.setPauseDuration(command.id, command.seconds);
-      return;
-    case "delete-pause":
-      actions.removeInsertion(command.id);
-      return;
-    case "trim":
-      actions.trimEdge(command.edge, command.from, command.to);
-      return;
-    case "delete-clip":
-      actions.setSelectedClipIndex(command.index);
-      actions.deleteSelectedClip();
-      return;
-    case "restore-cut":
-      actions.setSelectedCutIndex(command.index);
-      actions.restoreSelectedCut();
-      return;
-    case "join":
-      actions.removeSceneBoundary(command.id);
-      return;
-    case "delete-word":
-      actions.deleteWords([command.id]);
-      actions.setSelectedWords([]);
-      return;
-    case "restore-word":
-      actions.restoreWords([command.id]);
-      actions.setSelectedWords([]);
-      return;
-    case "range-volume":
-      actions.setRangeVolume(command.range, command.change);
-      return;
-    case "word-volume":
-      actions.setWordsVolume([command.id], command.change);
-      return;
-  }
-}
-
-/** What the playhead shortcuts read. */
-export interface PlayheadState {
-  words: readonly Word[];
-  clips: readonly ClipSegment[];
-  pauses: readonly PlacedInsertion[];
-  currentTime: number;
-  /** The pause the playhead is in, if any. */
-  insertPlayhead: { id: number } | null;
-}
-
-/**
- * The edit a playhead shortcut makes: P adds a pause at the playhead (between
- * words; inside a pause, it lengthens that one), Q and W trim the clip under
- * the playhead's start or end to it. Null when it has nothing to act on.
- */
-export function playheadCommand(key: "p" | "q" | "w", s: PlayheadState): TimelineCommand | null {
-  if (key === "p") {
-    const inside = s.insertPlayhead ? s.pauses.find((p) => p.id === s.insertPlayhead!.id) : undefined;
-    const at = inside ? inside.at : pausePointNear(s.currentTime, s.words);
-    return { type: "add-pause", at, seconds: DEFAULT_PAUSE_S };
-  }
-  if (s.insertPlayhead) return null;
-  const t = s.currentTime;
-  const clip = s.clips.find((c) => t > c.start + MIN_CLIP_DURATION && t < c.end - MIN_CLIP_DURATION);
-  if (!clip) return null;
-  return key === "q"
-    ? { type: "trim", edge: "in", from: clip.start, to: t }
-    : { type: "trim", edge: "out", from: clip.end, to: t };
 }

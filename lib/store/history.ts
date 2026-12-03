@@ -51,6 +51,7 @@ const CLEARED_SELECTION = {
   selectedInsertionId: null,
   timeRange: null,
   selectedMarkerId: null,
+  editingMarkerId: null,
 };
 
 let outerLabel: EditLabel | null = null;

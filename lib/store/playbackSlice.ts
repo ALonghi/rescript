@@ -188,10 +188,16 @@ export const createPlaybackSlice: StateCreator<EditorState, [], [], PlaybackSlic
       if (seq.pieces[spot.index].kind === "media") void media.play().catch(() => set({ playing: false }));
     },
     playWindowed: (window) => {
-      const s = get();
-      if (!s.videoEl || !(window.to > window.from)) return;
+      const media = get().videoEl;
+      if (!media || !(window.to > window.from)) return;
       placeAtEdited(window.from);
       set({ playWindow: window, playing: true });
+      // Played here, inside the key press or click (as togglePlayback does); a pause only runs its clock.
+      const seq = selectSequence(get());
+      const spot = spotAtEdited(seq, window.from);
+      if (spot && seq.pieces[spot.index].kind === "media" && media.paused) {
+        void media.play().catch(() => set({ playing: false, playWindow: null }));
+      }
     },
     playAround: (at) => {
       const s = get();

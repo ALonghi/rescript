@@ -7,17 +7,12 @@
  */
 import { trackScale } from "../components/timeline/geometry";
 import { targetSpanX, timelineTargetAt, wordChipAt, type TargetScene } from "../components/timeline/targets";
-import {
-  playheadCommand,
-  runTimelineCommand,
-  timelineMenu,
-  type MenuEntry,
-  type MenuState,
-  type TimelineActions,
-} from "../components/timeline/timelineMenu";
+import { playheadCommand, runTimelineCommand, type TimelineActions } from "../components/timeline/timelineCommands";
+import { timelineMenu, type MenuEntry, type MenuState } from "../components/timeline/timelineMenu";
 import { getClipSegments, getCutRanges, getKeepRanges } from "../lib/edits";
-import { trackClock } from "../lib/clocks";
+import { editClock, trackClock } from "../lib/clocks";
 import { placeInsertions } from "../lib/insertions";
+import { NORMAL_SPEED } from "../lib/speed";
 import type { Insertion, SceneBoundary, Word } from "../lib/types";
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -67,6 +62,11 @@ const base: Omit<MenuState, "target"> = {
   regions: [],
   duration: DURATION,
   playhead: 1.5,
+  range: null,
+  markers: [],
+  clock: trackClock(pauses, DURATION),
+  edit: editClock(cuts, pauses, NORMAL_SPEED),
+  editedLength: DURATION - 1 + 1,
 };
 const ids = (entries: MenuEntry[]) => entries.map((e) => (e.kind === "separator" ? "|" : e.kind === "item" ? e.id : e.kind));
 
@@ -97,10 +97,20 @@ const ids = (entries: MenuEntry[]) => entries.map((e) => (e.kind === "separator"
   const clipMenu = timelineMenu({ ...base, target: { kind: "clip", index: 0, time: 0.5 } });
   eq(
     ids(clipMenu),
-    ["split", "lengths", "|", "trim-start", "trim-end", "|", "volume", "mute", "bleep", "|", "delete-clip"],
-    "a clip with the playhead in it"
+    [
+      "play-around", "|",
+      "split", "lengths", "add-marker", "|",
+      "trim-start", "trim-end", "|",
+      "duplicate", "copy-to-start", "|",
+      "speed", "volume", "mute", "bleep", "|",
+      "delete-clip",
+    ],
+    "a clip with the playhead in it (the first: nothing to move to the start)"
   );
-  const split = clipMenu[0];
+  const around = clipMenu[0];
+  eq(around.kind === "item" ? around.command : null, { type: "play", window: { from: 0, to: 2.5, loop: false, back: 0.5 } }, "play around the point pressed");
+  eq(around.kind === "item" ? around.shortcut : null, "⇧/", "play around: ⇧/");
+  const split = clipMenu[2];
   assert(split.kind === "item" && split.command.type === "split" && split.command.at === 0.2, "split at the nearer word edge");
   const del = clipMenu[clipMenu.length - 1];
   assert(del.kind === "item" && del.destructive && del.shortcut === "⌫", "delete: destructive, ⌫");
@@ -115,7 +125,7 @@ const ids = (entries: MenuEntry[]) => entries.map((e) => (e.kind === "separator"
   assert(!ids(inPause).includes("trim-start"), "no trims while the playhead is in a pause");
 
   // Lengths add a pause between words, at the nearer edge.
-  const lengths = clipMenu[1];
+  const lengths = clipMenu[3];
   assert(lengths.kind === "lengths" && lengths.shortcut === "P", "pause lengths, P");
   eq(lengths.kind === "lengths" ? lengths.options.map((o) => o.command) : [], [
     { type: "add-pause", at: 0.2, seconds: 0.5 },
@@ -123,7 +133,9 @@ const ids = (entries: MenuEntry[]) => entries.map((e) => (e.kind === "separator"
     { type: "add-pause", at: 0.2, seconds: 2 },
   ], "add-pause commands");
 
-  eq(ids(timelineMenu({ ...base, target: { kind: "pause", id: 1 } })), ["lengths", "|", "delete-pause"], "a pause");
+  eq(ids(timelineMenu({ ...base, target: { kind: "pause", id: 1 } })), ["lengths", "|", "play-around", "|", "delete-pause"], "a pause");
+  const aroundPause = timelineMenu({ ...base, target: { kind: "pause", id: 1 } })[2];
+  eq(aroundPause.kind === "item" ? aroundPause.command : null, { type: "play", window: { from: 0.5, to: 5.5, loop: false, back: 2.5 } }, "around the pause: 2 s either side of it");
   const lengthsOfPause = timelineMenu({ ...base, target: { kind: "pause", id: 1 } })[0];
   eq(
     lengthsOfPause.kind === "lengths" ? lengthsOfPause.options.map((o) => [o.seconds, o.current]) : [],
@@ -131,8 +143,10 @@ const ids = (entries: MenuEntry[]) => entries.map((e) => (e.kind === "separator"
     "its own length checked"
   );
 
-  eq(ids(timelineMenu({ ...base, target: { kind: "cut", index: 0, time: 4.5 } })), ["restore"], "a cut");
-  eq(ids(timelineMenu({ ...base, target: { kind: "split", id: 1, time: 7 } })), ["lengths", "|", "join"], "a split");
+  eq(ids(timelineMenu({ ...base, target: { kind: "cut", index: 0, time: 4.5 } })), ["restore", "|", "play-around"], "a cut");
+  const aroundCut = timelineMenu({ ...base, target: { kind: "cut", index: 0, time: 4.5 } })[2];
+  eq(aroundCut.kind === "item" ? aroundCut.command : null, { type: "play", window: { from: 3, to: 7, loop: false, back: 5 } }, "around the cut's junction");
+  eq(ids(timelineMenu({ ...base, target: { kind: "split", id: 1, time: 7 } })), ["lengths", "|", "join", "|", "play-around"], "a split");
   eq(
     ids(timelineMenu({ ...base, target: { kind: "word", wordId: 2, time: 1.2 } })),
     ["split", "lengths", "|", "volume", "mute", "bleep", "|", "delete-word"],
@@ -144,7 +158,12 @@ const ids = (entries: MenuEntry[]) => entries.map((e) => (e.kind === "separator"
 
   // A pause sitting on a split offers the join too.
   const onSplit = placeInsertions([pause(2, 7, 1)], cuts, DURATION);
-  eq(ids(timelineMenu({ ...base, pauses: onSplit, target: { kind: "pause", id: 2 } })), ["lengths", "|", "join", "|", "delete-pause"], "pause on a split");
+  const splitClock = { clock: trackClock(onSplit, DURATION), edit: editClock(cuts, onSplit, NORMAL_SPEED) };
+  eq(
+    ids(timelineMenu({ ...base, ...splitClock, pauses: onSplit, target: { kind: "pause", id: 2 } })),
+    ["lengths", "|", "join", "|", "play-around", "|", "delete-pause"],
+    "pause on a split"
+  );
 }
 
 // --- sound on a clip: stepper, mute, bleep ----------------------------------------------

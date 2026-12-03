@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
 import { useEditorStore } from "@/lib/store";
 import { hydratePlaybackRatePreference } from "@/lib/store/preferences";
-import { deleteSelection, runClipAction } from "./timeline/clipActions";
 import { getFFmpeg, releaseFFmpeg } from "@/lib/ffmpeg";
 import { activeMediaEngine, extractAudio } from "@/lib/mediaEngine";
 import { VAD_SAMPLE_RATE } from "@/lib/vad";
@@ -14,6 +13,7 @@ import { reportError } from "@/lib/sentry";
 import { syncTelemetryPref } from "@/lib/telemetry";
 import { useMediaEngineSupport } from "@/hooks/useMediaEngineSupport";
 import { useDesktopMenu } from "@/hooks/useDesktopMenu";
+import { useEditorShortcuts } from "@/hooks/useEditorShortcuts";
 import { useProjectSession } from "@/hooks/useProjectSession";
 import { useIsDesktopLayout } from "@/hooks/useIsDesktopLayout";
 import { cancelTranscription, useTranscriber } from "@/hooks/useTranscriber";
@@ -40,7 +40,6 @@ import { isModelId, loadModelPreference, MODEL_ORDER } from "@/lib/models";
 import { BUNDLE_ACCEPT, isProjectBundleFile } from "@/lib/projectBundle";
 import { useBundleRequests } from "@/lib/bundleRequests";
 import { prepareToLeaveProject } from "@/lib/projectNavigation";
-import { isInModalDialog, isTypingTarget } from "@/lib/keyboard";
 import { en } from "@/lib/i18n/messages/en";
 import { useI18n } from "./I18nProvider";
 
@@ -334,89 +333,8 @@ export default function Editor() {
     return () => window.clearTimeout(timer);
   }, [modeTransitioning]);
 
-  // Global shortcuts: space = play/pause, < / > = slower / faster,
-  // ⌘Z / ⇧⌘Z = undo / redo, S = split, P = pause at the playhead,
-  // Q / W = trim the clip's start / end to the playhead,
-  // Delete/Backspace = delete selected pause or clip, or restore selected cut / cut words.
-  // Capture phase so Space is ours before a focused <button> synthesizes a click
-  // (which would double-toggle playback and look like the hotkey "didn't work").
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (isTypingTarget(e.target)) return;
-      // Keys pressed in an open menu belong to it: Space picks the focused
-      // item, and S / Delete mustn't edit the transcript behind it.
-      const popup =
-        e.target instanceof Element
-          ? e.target.closest('[role="menu"], [role="dialog"]')
-          : null;
-      if (popup?.getAttribute("role") === "menu") return;
-      // A modal dialog owns the keyboard: Space presses its buttons, and the
-      // project behind it can't be edited (or undone) from there.
-      if (isInModalDialog(e.target)) return;
-      // A panel of controls (the caption panel) keeps Space for the focused
-      // button / radio / switch, as a keyboard user expects.
-      if (e.code === "Space" && popup?.hasAttribute("data-own-space")) return;
-      // A popup panel (e.g. the speed control) keeps transport keys — Space,
-      // < / > — but must not edit the transcript behind it either.
-      const inPopup = popup != null;
-      const s = useEditorStore.getState();
-      if (e.code === "Space" && s.videoEl && !s.exportOpen) {
-        e.preventDefault();
-        e.stopPropagation();
-        s.togglePlayback();
-      } else if (
-        (e.key === "<" || e.key === ">") &&
-        // Some layouts (e.g. Windows AltGr = Ctrl+Alt) need modifiers to type
-        // < or >; only a bare Ctrl / ⌘ chord belongs to something else.
-        !e.metaKey &&
-        !(e.ctrlKey && !e.altKey) &&
-        s.videoEl &&
-        !s.exportOpen
-      ) {
-        e.preventDefault();
-        s.stepPlaybackRate(e.key === ">" ? 1 : -1);
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
-        e.preventDefault();
-        if (e.shiftKey) s.redo();
-        else s.undo();
-      } else if (
-        e.key.toLowerCase() === "s" &&
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.altKey &&
-        !inPopup &&
-        s.status === "ready" &&
-        !s.exportOpen
-      ) {
-        e.preventDefault();
-        s.splitAtPlayhead();
-      } else if (
-        ["p", "q", "w"].includes(e.key.toLowerCase()) &&
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.altKey &&
-        !inPopup &&
-        !s.exportOpen
-      ) {
-        const key = e.key.toLowerCase();
-        if (runClipAction(key === "p" ? "add-pause" : key === "q" ? "trim-start" : "trim-end", s)) e.preventDefault();
-      } else if (
-        (e.key === "Delete" || e.key === "Backspace") &&
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.altKey &&
-        !inPopup &&
-        s.status === "ready" &&
-        !s.exportOpen &&
-        deleteSelection(s)
-      ) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-    };
-    document.addEventListener("keydown", handler, true);
-    return () => document.removeEventListener("keydown", handler, true);
-  }, []);
+  // The editor's keyboard shortcuts (components/editorKeys.ts).
+  useEditorShortcuts();
 
   // Flush pending autosave when the tab hides or unloads.
   useEffect(() => {

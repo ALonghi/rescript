@@ -17,7 +17,11 @@ export type TimelineTarget =
   | { kind: "cut"; index: number; time: number }
   | { kind: "clip"; index: number; time: number }
   /** Past the media's end. */
-  | { kind: "empty"; time: number };
+  | { kind: "empty"; time: number }
+  /** The selected range (right-clicked inside it). */
+  | { kind: "range" }
+  /** A marker on the ruler. */
+  | { kind: "marker"; id: number };
 
 export interface TargetScene {
   scale: TrackScale;
@@ -101,5 +105,9 @@ export function targetSpanX(
     }
     case "empty":
       return { left: scale.x(target.time), width: 0 };
+    case "range":
+    case "marker":
+      // Placed by the timeline, which knows the selection and the markers.
+      return null;
   }
 }

@@ -67,12 +67,16 @@ export const createSelectionSlice: StateCreator<EditorState, [], [], SelectionSl
   setSelectedClipIndex: (selectedClipIndex) =>
     set({
       selectedClipIndex,
-      ...(selectedClipIndex != null ? { selectedCutIndex: null, selectedInsertionId: null, timeRange: null } : {}),
+      ...(selectedClipIndex != null
+        ? { selectedCutIndex: null, selectedInsertionId: null, timeRange: null, selectedMarkerId: null }
+        : {}),
     }),
   setSelectedCutIndex: (selectedCutIndex) =>
     set({
       selectedCutIndex,
-      ...(selectedCutIndex != null ? { selectedClipIndex: null, selectedInsertionId: null, timeRange: null } : {}),
+      ...(selectedCutIndex != null
+        ? { selectedClipIndex: null, selectedInsertionId: null, timeRange: null, selectedMarkerId: null }
+        : {}),
     }),
   setSelectedWords: (selectedWordIds) =>
     set({
@@ -80,7 +84,7 @@ export const createSelectionSlice: StateCreator<EditorState, [], [], SelectionSl
       timeRange: wordSelectionRange(get().words, selectedWordIds),
       // A fresh word selection from the transcript supersedes a prior cut pick.
       // Timeline cut-word clicks re-select the cut afterward.
-      ...(selectedWordIds.length > 0 ? { selectedCutIndex: null, selectedInsertionId: null } : {}),
+      ...(selectedWordIds.length > 0 ? { selectedCutIndex: null, selectedInsertionId: null, selectedMarkerId: null } : {}),
     }),
   setTimeRange: (timeRange) => {
     if (!timeRange) {
@@ -97,6 +101,7 @@ export const createSelectionSlice: StateCreator<EditorState, [], [], SelectionSl
       selectedClipIndex: null,
       selectedCutIndex: null,
       selectedInsertionId: null,
+      selectedMarkerId: null,
     });
   },
 });

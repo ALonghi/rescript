@@ -49,6 +49,24 @@ export function spanX(scale: TrackScale, start: number, end: number): { left: nu
   return { left, width: Math.max(0, scale.x(end, "before") - left) };
 }
 
+/**
+ * A span of original time on the track in the pieces the pauses and copies
+ * played inside it leave (one piece when none is): a word a copy is played
+ * in the middle of shows either side of it.
+ */
+export function spanPieces(scale: TrackScale, start: number, end: number): Array<{ left: number; width: number }> {
+  const out: Array<{ left: number; width: number }> = [];
+  let from = start;
+  for (const s of scale.clock.spans) {
+    const p = s.insertion.point;
+    if (p <= from + 1e-6 || p >= end - 1e-6) continue;
+    out.push(spanX(scale, from, p));
+    from = p;
+  }
+  out.push(spanX(scale, from, end));
+  return out;
+}
+
 /** The lanes, top to bottom. */
 export type Lane = "ruler" | "words" | "track";
 

@@ -21,6 +21,8 @@ export interface MarkersSlice {
   nextMarkerId: number;
   /** The marker selected on the ruler, or null. */
   selectedMarkerId: number | null;
+  /** The marker whose name is being typed on the ruler, or null. */
+  editingMarkerId: number | null;
   /**
    * Add a marker at `anchor` (the playhead when absent) and select it; at a
    * marker already there, select that one instead. Returns its id.
@@ -30,20 +32,24 @@ export interface MarkersSlice {
   /** Re-anchor a marker (a drag along the ruler: one undo step inside a gesture). */
   moveMarker: (id: number, anchor: MarkerAnchor) => void;
   removeMarker: (id: number) => void;
+  /** Select a marker (null clears it); selecting one clears every other selection. */
   selectMarker: (id: number | null) => void;
+  /** Start (or, with null, stop) naming a marker in place; it's selected. */
+  editMarkerName: (id: number | null) => void;
 }
 
 /** The slice's state for a fresh project (spread by `loadVideo`, `setWords`, `reset`). */
-export const MARKERS_INITIAL: Pick<MarkersSlice, "markers" | "nextMarkerId" | "selectedMarkerId"> = {
+export const MARKERS_INITIAL: Pick<MarkersSlice, "markers" | "nextMarkerId" | "selectedMarkerId" | "editingMarkerId"> = {
   markers: [],
   nextMarkerId: 1,
   selectedMarkerId: null,
+  editingMarkerId: null,
 };
 
 /** The slice's state for a project opened from the library (older saves have none). */
 export function markersStateFromProject(record: { markers?: unknown }): typeof MARKERS_INITIAL {
   const markers = normalizeMarkers(record.markers);
-  return { markers, nextMarkerId: markers.reduce((m, x) => Math.max(m, x.id), 0) + 1, selectedMarkerId: null };
+  return { markers, nextMarkerId: markers.reduce((m, x) => Math.max(m, x.id), 0) + 1, selectedMarkerId: null, editingMarkerId: null };
 }
 
 /** `onChange` runs after every edit (the store passes its autosave scheduler). */
@@ -79,12 +85,13 @@ export function createMarkersSlice(onChange: () => void): StateCreator<EditorSta
         const u = markerTrack(probe, placed, clock, edit);
         const there = s.markers.find((m) => Math.abs(markerTrack(m, placed, clock, edit) - u) < SAME_PLACE_S);
         if (there) {
-          set({ selectedMarkerId: there.id });
+          get().selectMarker(there.id);
           return there.id;
         }
         const id = s.nextMarkerId;
         const marker: Marker = { id, name: cleanMarkerName(name), ...cleanAnchor(where) };
-        commit(sorted([...s.markers, marker]), "history.addMarker", { nextMarkerId: id + 1, selectedMarkerId: id });
+        commit(sorted([...s.markers, marker]), "history.addMarker", { nextMarkerId: id + 1 });
+        get().selectMarker(id);
         return id;
       },
       renameMarker: (id, name) => {
@@ -108,10 +115,35 @@ export function createMarkersSlice(onChange: () => void): StateCreator<EditorSta
         commit(
           s.markers.filter((m) => m.id !== id),
           "history.deleteMarker",
-          s.selectedMarkerId === id ? { selectedMarkerId: null } : {}
+          {
+            ...(s.selectedMarkerId === id ? { selectedMarkerId: null } : {}),
+            ...(s.editingMarkerId === id ? { editingMarkerId: null } : {}),
+          }
         );
       },
-      selectMarker: (selectedMarkerId) => set({ selectedMarkerId }),
+      selectMarker: (id) =>
+        set(
+          id === null
+            ? { selectedMarkerId: null, editingMarkerId: null }
+            : {
+                selectedMarkerId: id,
+                ...(get().editingMarkerId !== id ? { editingMarkerId: null } : {}),
+                selectedClipIndex: null,
+                selectedCutIndex: null,
+                selectedInsertionId: null,
+                selectedWordIds: [],
+                timeRange: null,
+              }
+        ),
+      editMarkerName: (id) => {
+        if (id === null) {
+          set({ editingMarkerId: null });
+          return;
+        }
+        if (!get().markers.some((m) => m.id === id)) return;
+        get().selectMarker(id);
+        set({ editingMarkerId: id });
+      },
     };
   };
 }

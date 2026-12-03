@@ -134,3 +134,18 @@ export function selectFrameEdited(s: ClockView & PlayheadView): number {
   const before = clock.atInsertion(at.id, 0) ?? 0;
   return before > 1e-3 ? before - 1e-3 : (clock.atInsertion(at.id, placed.duration) ?? 0);
 }
+
+/** Track seconds of the playhead: inside a pause or copy, or at the media's time. */
+export function selectPlayheadTrack(s: ClockView & PlayheadView): number {
+  const clock = selectTrackClock(s);
+  const at = s.insertPlayhead;
+  const span = at ? clock.span(at.id) : null;
+  return span && at ? span.start + Math.min(at.offset, span.end - span.start) : clock.toTrack(s.currentTime);
+}
+
+/** Edited seconds of the playhead (where Play Around plays around). */
+export function selectPlayheadEdited(s: ClockView & PlayheadView): number {
+  const clock = selectEditClock(s);
+  const at = s.insertPlayhead;
+  return (at ? clock.atInsertion(at.id, at.offset) : null) ?? clock.toEdited(s.currentTime, "after");
+}

@@ -183,3 +183,13 @@ export const PLAY_AROUND_S = 2;
 export function aroundWindow(at: number, length: number, reach = PLAY_AROUND_S): PlayWindow {
   return { from: Math.max(0, at - reach), to: Math.min(length, at + reach), loop: false, back: at };
 }
+
+/** The window Play Around plays around edited [start, end] (a pause, a range): either side of it, back to its start. */
+export function aroundSpanWindow(start: number, end: number, length: number, reach = PLAY_AROUND_S): PlayWindow {
+  return { from: Math.max(0, start - reach), to: Math.min(length, end + reach), loop: false, back: start };
+}
+
+/** Play Range: edited [start, end] round and round, back to its start when stopped. */
+export function rangeWindow(start: number, end: number): PlayWindow {
+  return { from: start, to: end, loop: true, back: start };
+}

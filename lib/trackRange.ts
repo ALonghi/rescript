@@ -76,7 +76,7 @@ export function anchorTrack(clock: TrackClock, a: TrackAnchor): number | null {
 }
 
 /** Edited seconds of an anchor; null when its insertion is gone. */
-export function anchorEdited(scene: RangeScene, a: TrackAnchor): number | null {
+export function anchorEdited(scene: Pick<RangeScene, "edit">, a: TrackAnchor): number | null {
   if (a.kind === "base") return scene.edit.toEdited(a.t, a.side);
   return scene.edit.atInsertion(a.id, a.offset);
 }
