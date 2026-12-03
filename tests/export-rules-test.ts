@@ -1,11 +1,12 @@
 /**
  * The Export dialog's decisions (components/exportDialog/exportRules.ts):
- * which tab an audio-only, silent or wordless project falls back to, and how
- * the rendered file is named.
+ * which tab an audio-only, silent or wordless project falls back to, how the
+ * rendered file is named, and which view focus follows.
  * Run: bun tests/export-rules-test.ts
  */
 import {
   exportBaseName,
+  exportView,
   mediaExportFileName,
   resolveExportTab,
   type ExportProject,
@@ -44,5 +45,10 @@ const formats = { video: "mp4", audio: "m4a" } as const;
 assert(mediaExportFileName("talk", "video", formats) === "talk.edited.mp4", "video file");
 assert(mediaExportFileName("talk", "video", { ...formats, video: "webm" }) === "talk.edited.webm", "webm");
 assert(mediaExportFileName("talk", "audio", { ...formats, audio: "wav" }) === "talk.edited.wav", "audio file");
+
+assert(exportView({ exporting: false, hasResult: false }) === "options", "nothing rendered yet: the options");
+assert(exportView({ exporting: true, hasResult: false }) === "rendering", "rendering: its progress");
+assert(exportView({ exporting: true, hasResult: true }) === "rendering", "re-rendering over a result: its progress");
+assert(exportView({ exporting: false, hasResult: true }) === "result", "rendered: the file's actions");
 
 console.log("ALL EXPORT RULES TESTS PASSED");

@@ -8,7 +8,6 @@ import {
   Film,
   FolderOpen,
   Music,
-  X,
 } from "lucide-react";
 import { useEditorStore, type ExportResult } from "@/lib/store";
 import { reportError } from "@/lib/sentry";
@@ -30,7 +29,7 @@ import {
 } from "./exportDialog/options";
 import CaptionOptions, { useClearRenderOnCaptionChange } from "./exportDialog/CaptionOptions";
 import AudioOptions, { useClearRenderOnAudioChange } from "./exportDialog/AudioOptions";
-import { exportBaseName, mediaExportFileName, resolveExportTab, type ExportTab } from "./exportDialog/exportRules";
+import { exportBaseName, exportView, mediaExportFileName, resolveExportTab, type ExportTab } from "./exportDialog/exportRules";
 import OptionGroup from "./exportDialog/OptionGroup";
 import { exportAudioRequest } from "@/lib/audio/derived";
 import { activeMediaEngine, exportMedia, type MediaEngine } from "@/lib/mediaEngine";
@@ -56,6 +55,7 @@ import { AAF_MAX_CLIPS } from "@/lib/aaf/patchAaf";
 import { videoFrameRateFor } from "@/lib/media";
 import { useCutRanges } from "@/hooks/useCutRanges";
 import { useI18n } from "./I18nProvider";
+import ModalDialog from "./ModalDialog";
 import { localizeRuntimeMessage } from "@/lib/i18n";
 import { en } from "@/lib/i18n/messages/en";
 
@@ -390,30 +390,14 @@ export default function ExportDialog() {
     },
   ];
 
-  // app-no-drag: the backdrop covers the draggable top bar, so it needs to take
-  // clicks (dismiss) rather than letting them move the window.
   return (
-    <div
-      className="app-no-drag fixed inset-0 z-50 flex items-center justify-center bg-zinc-900/40 p-4 backdrop-blur-sm dark:bg-black/60"
-      onClick={() => !dialogBusy && setOpen(false)}
+    <ModalDialog
+      title={t("export.title")}
+      onDismiss={() => setOpen(false)}
+      dismissible={!dialogBusy}
+      focusKey={exportView({ exporting, hasResult: exportResult != null })}
+      size="lg"
     >
-      <div
-        className="scrollbar-thin max-h-[calc(100dvh-2rem)] w-full max-w-lg overflow-y-auto overscroll-contain rounded-2xl bg-white p-6 shadow-2xl dark:bg-zinc-900 dark:shadow-black/50"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
-            {t("export.title")}
-          </h2>
-          <button
-            onClick={() => setOpen(false)}
-            disabled={dialogBusy}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-30 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-          >
-            <X size={16} />
-          </button>
-        </div>
-
         <div
           className="mb-5 grid grid-cols-4 gap-0.5 rounded-xl bg-zinc-100 p-0.5 dark:bg-zinc-800"
           role="tablist"
@@ -661,6 +645,7 @@ export default function ExportDialog() {
           ) : exportResult?.kind === "blob" ? (
             <div className="flex flex-col gap-2">
               <a
+                data-autofocus
                 href={exportResult.url}
                 download={mediaFileName}
                 className="flex h-10 items-center justify-center gap-2 rounded-xl bg-neutral-600 px-4 text-sm font-medium text-white transition hover:bg-neutral-500 dark:bg-neutral-500 dark:hover:bg-neutral-400"
@@ -683,6 +668,7 @@ export default function ExportDialog() {
                     {t("export.savedAs", { name: exportResult.savedName })}
                   </p>
                   <button
+                    data-autofocus
                     onClick={() => void revealNativeExport(exportResult.outputId)}
                     className="flex h-10 items-center justify-center gap-2 rounded-xl bg-neutral-600 px-4 text-sm font-medium text-white transition hover:bg-neutral-500 dark:bg-neutral-500 dark:hover:bg-neutral-400"
                   >
@@ -701,6 +687,7 @@ export default function ExportDialog() {
                 </>
               ) : (
                 <button
+                  data-autofocus
                   onClick={saveFileExport}
                   disabled={saving}
                   className="flex h-10 items-center justify-center gap-2 rounded-xl bg-neutral-600 px-4 text-sm font-medium text-white transition hover:bg-neutral-500 disabled:opacity-60 dark:bg-neutral-500 dark:hover:bg-neutral-400"
@@ -761,8 +748,7 @@ export default function ExportDialog() {
                 })}
           </button>
         )}
-      </div>
-    </div>
+    </ModalDialog>
   );
 }
 

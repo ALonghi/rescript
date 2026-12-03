@@ -3,8 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { CircleCheck, Info, Link2, PackageCheck, TriangleAlert } from "lucide-react";
 import { useI18n } from "../I18nProvider";
+import ModalDialog from "../ModalDialog";
 import {
-  BundleDialog,
   BundleNote,
   BundleOutcome,
   BundleProgress,
@@ -211,7 +211,7 @@ export default function ProjectBundleImport({
                       : "";
 
   return (
-    <BundleDialog
+    <ModalDialog
       title={t("bundle.importTitle")}
       subtitle={`${file.name} · ${formatBytes(file.size, locale)}`}
       onDismiss={dismiss}
@@ -363,7 +363,7 @@ export default function ProjectBundleImport({
           </div>
         </div>
       ) : null}
-    </BundleDialog>
+    </ModalDialog>
   );
 }
 

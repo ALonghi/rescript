@@ -1,7 +1,7 @@
 /**
  * The Export dialog's decisions, as plain functions (see "ExportDialog" in
- * docs/file-length-split-plan.md): which tab a project can show, and what
- * the rendered file is called.
+ * docs/file-length-split-plan.md): which tab a project can show, what the
+ * rendered file is called, and which view a render shows.
  */
 import type { AudioExportFormat, VideoExportFormat } from "@/lib/exportArgs";
 
@@ -42,4 +42,16 @@ export function mediaExportFileName(
 ): string {
   const ext = tab === "audio" ? formats.audio : formats.video === "webm" ? "webm" : "mp4";
   return `${baseName}.edited.${ext}`;
+}
+
+/** What a media export shows: its options, the render's progress, or the rendered file's actions. */
+export type ExportView = "options" | "rendering" | "result";
+
+/**
+ * The view on screen, for focus to follow: a new view starts with focus on
+ * its main control (the rendered file's download), or on the dialog.
+ */
+export function exportView(p: { exporting: boolean; hasResult: boolean }): ExportView {
+  if (p.exporting) return "rendering";
+  return p.hasResult ? "result" : "options";
 }
