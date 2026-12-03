@@ -14,7 +14,8 @@ import { join } from "node:path";
 import { resolveBinary } from "../electron/ffmpegRunner";
 import type { CleanupStage } from "../lib/audio/cleanupStage";
 import { readEbur128 } from "../lib/audio/loudness";
-import { cleanedTrackArgs, loudnessShiftFrom, MEASURE_MAX_S } from "../lib/audio/previewRender";
+import { cleanedTrackArgs, loudnessShiftFrom } from "../lib/audio/previewRender";
+import { cleanupSettingsKey, mediaCacheKey } from "../lib/audio/previewCache";
 import { PREVIEW_WINDOW_LEAD_S, PREVIEW_WINDOW_S, previewWindow } from "../lib/audio/previewWindow";
 import { hiss, SYNTH_RATE, SYNTH_SECONDS, voice, wav } from "./audioSynth";
 
@@ -35,8 +36,20 @@ function windowTests() {
     "around the playhead, a little before it");
   eq(previewWindow(599, 600), { start: 600 - PREVIEW_WINDOW_S, end: 600 }, "kept inside the media at the end");
   eq(previewWindow(0, NaN), null, "unknown duration: whole");
-  assert(PREVIEW_WINDOW_S <= MEASURE_MAX_S, "a window always measures loudness");
   console.log("window placement: ok");
+}
+
+function cacheKeyTests() {
+  const a = mediaCacheKey({ name: "talk.mp4", size: 1000 });
+  eq(a, mediaCacheKey({ name: "talk.mp4", size: 1000 }), "the same media, the same key");
+  assert(a !== mediaCacheKey({ name: "talk.mp4", size: 1001 }) && a !== mediaCacheKey({ name: "talk2.mp4", size: 1000 }),
+    "another file, another key");
+  assert(/^[0-9a-f]{8}-\d+$/.test(mediaCacheKey({ name: "../a/b c?.mp4", size: 7 })), "safe as a file name");
+  const on = { clarity: { enabled: true, amount: 0.6 }, denoise: { enabled: false, amount: 0.5 }, centre: false };
+  eq(cleanupSettingsKey({ ...on, muteFill: "roomTone" } as typeof on), cleanupSettingsKey({ ...on, muteFill: "silence" } as typeof on),
+    "what fills a mute doesn't change the render");
+  assert(cleanupSettingsKey(on) !== cleanupSettingsKey({ ...on, centre: true }), "centring does");
+  console.log("cache keys: ok");
 }
 
 const RATE = SYNTH_RATE;
@@ -59,12 +72,14 @@ function argsTests() {
   const whole = cleanedTrackArgs(stage("/in.wav"), SYNTH_SECONDS, null);
   assert(!whole.args.includes("-ss") || whole.args.indexOf("-ss") > whole.args.indexOf("/in.wav"),
     "the whole render reads the source from the start");
-  assert(whole.measures && whole.length === SYNTH_SECONDS, "a short whole render measures");
-  const long = cleanedTrackArgs(stage("/in.wav"), 600, null);
-  assert(!long.measures && !long.args.join(" ").includes("ebur128"), "a long whole render doesn't measure (cost)");
+  assert(whole.length === SYNTH_SECONDS && (whole.args.join(" ").match(/ebur128@/g) ?? []).length === 2,
+    "the whole render measures both sides");
+  assert(!whole.args.join(" ").includes("aselect"), "a short render measures every second");
+  const long = cleanedTrackArgs(stage("/in.wav"), 600, null).args.join(" ");
+  eq(long.match(/aselect='lt\(mod\(t\\,60\)\\,6\)',ebur128@/g)?.length, 2, "a long one, the same 6 s of each minute on both sides");
   const win = cleanedTrackArgs(stage("/in.wav"), 600, { start: 120, end: 150 });
   eq(win.args.slice(0, 6), ["-ss", "120.000", "-t", "30.000", "-i", "/in.wav"], "a window seeks the source");
-  assert(win.measures && win.length === 30, "a window measures");
+  assert(win.length === 30, "a window is its own length");
   console.log("arguments: ok");
 }
 
@@ -168,6 +183,7 @@ async function renderTests(name: string, run: Run): Promise<number> {
 
 async function main() {
   windowTests();
+  cacheKeyTests();
   argsTests();
   const wasm = await renderTests("ffmpeg.wasm 5.1", await wasmEngine());
   const bin = resolveBinary({ packaged: false, resourcesPath: "", repoRoot: root });

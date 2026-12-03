@@ -12,6 +12,7 @@ import {
   setPreviewRoomTone,
   type RenderedSpan,
 } from "@/lib/audio/previewCleanup";
+import { cleanupSettingsKey, readCachedTrack, writeCachedTrack } from "@/lib/audio/previewCache";
 import { previewWindow } from "@/lib/audio/previewWindow";
 import { renderCleanedTrack, renderRoomToneCycle } from "@/lib/audio/previewRender";
 import { reportError } from "@/lib/sentry";
@@ -39,11 +40,16 @@ function wanted(s: ReturnType<typeof useEditorStore.getState>): { track: Job | n
  * with the settings and hand them to the playback graph
  * (lib/audio/previewCleanup.ts). On a change, in order:
  *
+ * 0. the whole recording from the disk cache (lib/audio/previewCache.ts),
+ *    if it was rendered for these settings before — reopening a project;
  * 1. a window around the playhead (lib/audio/previewWindow.ts), heard a
- *    second or two later — it also measures what the clean-up does to
- *    loudness, for the estimate;
+ *    second or two later;
  * 2. the room-tone cycle, if mutes need it;
- * 3. the whole recording, which then replaces the window.
+ * 3. the whole recording, which then replaces the window, and is kept on
+ *    disk and played from there.
+ *
+ * Each render also measures what the clean-up does to loudness, for the
+ * estimate.
  *
  * One render at a time, newest settings winning. Progress goes to the
  * store's `cleanupPreview` for the UI.
@@ -58,6 +64,8 @@ export function useCleanupPreview(mediaRef: RefObject<HTMLMediaElement | null>, 
     let roomKey: string | null = null;
     let failedKey: string | null = null;
     let windowFailedKey: string | null = null;
+    let cacheCheckedKey: string | null = null;
+    let earlyChecked: File | null = null;
 
     const store = useEditorStore.getState;
     const setStatus = (status: "off" | "rendering" | "ready" | "error", progress: number | null = null) =>
@@ -95,7 +103,23 @@ export function useCleanupPreview(mediaRef: RefObject<HTMLMediaElement | null>, 
           // on the shared engine; this runs again once it's done.
           if (s.status === "exporting") return;
           // Not while preparing or transcribing either: the render's ffmpeg heap on
-          // top of the model's is what kills tabs.
+          // top of the model's is what kills tabs. What playback has stays, and a
+          // reopened project takes its render from the disk cache (by settings:
+          // the request waits on the analysis being prepared).
+          if (s.status === "preparing" || s.status === "transcribing") {
+            const { clarity, denoise, centre } = s.audioSettings.cleanup;
+            if (!track && s.videoFile && earlyChecked !== s.videoFile && (clarity.enabled || denoise.enabled || centre)) {
+              const file = (earlyChecked = s.videoFile);
+              const cached = await readCachedTrack(file, { settings: cleanupSettingsKey(s.audioSettings.cleanup) });
+              if (disposed) return;
+              if (cached && !track && store().videoFile === file) {
+                installTrack({ key: cached.request, url: URL.createObjectURL(cached.file) });
+                setShift(cached.loudnessShiftDb);
+                continue;
+              }
+            }
+            return;
+          }
           const want = s.status === "ready" ? wanted(s) : { track: null, room: null };
           if (!want.track && (track || win)) {
             installTrack(null);
@@ -108,6 +132,18 @@ export function useCleanupPreview(mediaRef: RefObject<HTMLMediaElement | null>, 
           }
           const job =
             want.track && want.track.key !== track?.key && want.track.key !== failedKey ? want.track : null;
+
+          if (job && cacheCheckedKey !== job.key) {
+            cacheCheckedKey = job.key;
+            const cached = await readCachedTrack(s.videoFile!, { request: job.key });
+            if (disposed) return;
+            if (cached && wanted(store()).track?.key === job.key) {
+              installTrack({ key: job.key, url: URL.createObjectURL(cached.file) });
+              installWindow(null);
+              setShift(cached.loudnessShiftDb);
+            }
+            continue;
+          }
 
           const span = job ? previewWindow(mediaRef.current?.currentTime ?? 0, s.duration) : null;
           if (job && span && win?.key !== job.key && windowFailedKey !== job.key) {
@@ -152,7 +188,12 @@ export function useCleanupPreview(mediaRef: RefObject<HTMLMediaElement | null>, 
               if (disposed) return;
               // Settings moved on while rendering: go round again.
               if (wanted(store()).track?.key !== job.key) continue;
-              installTrack({ key: job.key, url: URL.createObjectURL(out.audio) });
+              // Played from disk when it can be kept there (and found there next time).
+              const keys = { request: job.key, settings: cleanupSettingsKey(s.audioSettings.cleanup) };
+              const disk = await writeCachedTrack(s.videoFile!, keys, out.audio, out.loudnessShiftDb);
+              if (disposed) return;
+              if (wanted(store()).track?.key !== job.key) continue;
+              installTrack({ key: job.key, url: URL.createObjectURL(disk ?? out.audio) });
               // The whole recording covers the window now.
               if (win?.key === job.key) installWindow(null);
               if (out.loudnessShiftDb !== null) setShift(out.loudnessShiftDb);

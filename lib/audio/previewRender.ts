@@ -64,26 +64,32 @@ async function probe(file: File): Promise<{ input: string; stream: AudioStreamIn
 
 async function readOut(path: string, mime: string): Promise<Blob> {
   const ffmpeg = await getFFmpeg(exportCoreKind());
-  const data = (await ffmpeg.readFile(path)) as Uint8Array;
+  const data = (await ffmpeg.readFile(path)) as Uint8Array<ArrayBuffer>;
   await ffmpeg.deleteFile(path);
-  const buf = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
-  return new Blob([buf as ArrayBuffer], { type: mime });
+  // Straight into the blob: a whole-recording render is ~115 MB per 10 minutes.
+  return new Blob([data], { type: mime });
 }
 
 /** Instance names of the two loudness readings a short render takes (see {@link readEbur128}). */
 const RAW_LOUDNESS = "rsprvraw";
 const CLEANED_LOUDNESS = "rsprvcln";
 
-/** Renders of up to this many seconds also measure what the clean-up does to loudness (it's cheap there). */
-export const MEASURE_MAX_S = 90;
+/**
+ * Renders longer than this measure loudness on a sample: 6 s of every
+ * minute, spread over the whole recording. Both sides read the same
+ * seconds, so the difference is the clean-up's; it costs nothing measurable,
+ * where reading every second added ~30% to a 10-minute render in wasm.
+ */
+const MEASURE_ALL_S = 120;
+const MEASURE_SAMPLE = "aselect='lt(mod(t\\,60)\\,6)',";
 
 export interface CleanedTrack {
   audio: Blob;
   /**
    * How much the clean-up changes the loudness, LU, beyond what centring
    * does (the editor's estimate already accounts for that): mostly clarity's
-   * EQ and compression. Measured with `ebur128` on renders up to
-   * {@link MEASURE_MAX_S} long; null when not measured or nothing to read.
+   * EQ and compression. Measured with `ebur128` alongside the render; null
+   * when there was nothing to read (silence).
    */
   loudnessShiftDb: number | null;
 }
@@ -122,54 +128,50 @@ async function renderTrack(
   if (code !== 0) throw new Error("Clean-up preview render failed");
   return {
     audio: await readOut(TRACK_PATH, "audio/wav"),
-    loudnessShiftDb: plan.measures ? loudnessShiftFrom(log) : null,
+    loudnessShiftDb: loudnessShiftFrom(log),
   };
 }
 
 /**
  * The ffmpeg arguments (up to the output's codec) rendering `stage`'s
- * clean-up of the whole source, or of `window` of it, plus how many seconds
- * that is and whether the run also measures loudness
- * ({@link loudnessShiftFrom} reads it from the log).
+ * clean-up of the whole source, or of `window` of it, and how many seconds
+ * that is. The run also measures loudness ({@link loudnessShiftFrom} reads
+ * it from the log).
  */
 export function cleanedTrackArgs(
   stage: CleanupStage,
   duration: number,
   window: { start: number; end: number } | null
-): { args: string[]; length: number; measures: boolean } {
+): { args: string[]; length: number } {
   const length = Math.max(0.001, window ? window.end - window.start : duration);
-  const measures = length <= MEASURE_MAX_S;
   const parts: string[] = [];
   let from = "[0:a]";
   if (stage.stream.convert) {
     parts.push(`[0:a]${sourceFormat(stage.stream)}[src]`);
     from = "[src]";
   }
-  if (measures) {
-    // The raw side is centred like the cleaned one, so the difference is the rest of the clean-up.
-    const centre = centreFilter(stage.request);
-    parts.push(
-      `${from}asplit[cin][mraw]`,
-      `[mraw]${centre ? `${centre},` : ""}ebur128@${RAW_LOUDNESS}=framelog=verbose,anullsink`
-    );
-    from = "[cin]";
-  }
+  // The raw side is centred like the cleaned one, so the difference is the rest of the clean-up.
+  const centre = centreFilter(stage.request);
+  const sample = length > MEASURE_ALL_S ? MEASURE_SAMPLE : "";
+  parts.push(
+    `${from}asplit[cin][mraw]`,
+    `[mraw]${centre ? `${centre},` : ""}${sample}ebur128@${RAW_LOUDNESS}=framelog=verbose,anullsink`
+  );
+  from = "[cin]";
   const cleaned = cleanupStageParts(stage, 1, from);
   if (cleaned.out === from) throw new Error("Nothing to render");
   parts.push(...cleaned.parts);
-  let out = cleaned.out;
-  if (measures) {
-    parts.push(`${out}asplit[tout][mcln]`, `[mcln]ebur128@${CLEANED_LOUDNESS}=framelog=verbose,anullsink`);
-    out = "[tout]";
-  }
+  parts.push(
+    `${cleaned.out}asplit[tout][mcln]`,
+    `[mcln]${sample}ebur128@${CLEANED_LOUDNESS}=framelog=verbose,anullsink`
+  );
   const seek = window ? ["-ss", window.start.toFixed(3), "-t", length.toFixed(3)] : [];
   return {
     args: [
       ...seek, "-i", stage.sourcePath, ...cleanupStageInputs(stage),
-      "-filter_complex", parts.join(";"), "-map", out,
+      "-filter_complex", parts.join(";"), "-map", "[tout]",
     ],
     length,
-    measures,
   };
 }
 
