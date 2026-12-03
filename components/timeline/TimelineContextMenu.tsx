@@ -96,7 +96,7 @@ const ICONS: Record<MenuItemId, LucideIcon> = {
 /** What `aria-keyshortcuts` names a shortcut glyph as. */
 const ARIA_KEYS: Record<string, string> = { "⌫": "Backspace", "⇧/": "Shift+?", "↵": "Enter", "⇧M": "Shift+M", "⇧B": "Shift+B" };
 
-/** Every focusable control in the menu, in reading order. */
+/** Every focusable control in the menu, in reading order (a volume step that's off included: `StepButton`). */
 const FOCUSABLE = "[data-menu-focus]:not(:disabled)";
 
 const ROW =
@@ -460,6 +460,12 @@ function SpeedField({ label, current, onRate }: { label: string; current: number
   );
 }
 
+/**
+ * A volume step. At the end of the range it's off but keeps focus (and its
+ * place in the arrow keys' order), as a menu's disabled items do: the step
+ * that took it there would otherwise drop focus out of the menu, and the
+ * menu's keys with it.
+ */
 function StepButton({
   label,
   disabled,
@@ -477,10 +483,12 @@ function StepButton({
       data-menu-focus
       role="menuitem"
       aria-label={label}
-      disabled={disabled}
-      onClick={onPress}
+      aria-disabled={disabled || undefined}
+      onClick={() => {
+        if (!disabled) onPress();
+      }}
       onPointerEnter={(e) => e.currentTarget.focus({ preventScroll: true })}
-      className={`${CHIP} min-w-6 px-0 disabled:cursor-not-allowed disabled:opacity-35`}
+      className={`${CHIP} min-w-6 px-0 aria-disabled:cursor-not-allowed aria-disabled:opacity-35`}
     >
       {children}
     </button>

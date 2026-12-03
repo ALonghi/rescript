@@ -347,7 +347,9 @@ export function clampWordBounds(
 
 /**
  * Apply word-bound drag: returns a new words array with the target (and
- * possibly neighbors) updated.
+ * possibly neighbors) updated. Every other word is the same object as before,
+ * so a drag on a long transcript copies (and the history compares) only the
+ * words it moves.
  */
 export function applyWordBounds(
   words: Word[],
@@ -369,8 +371,8 @@ export function applyWordBounds(
   if (Math.abs(cur.start - start) < 1e-4 && Math.abs(cur.end - end) < 1e-4 && neighborPatches.length === 0) {
     return null;
   }
-  const next = words.map((w) => ({ ...w }));
-  next[index] = { ...next[index], start, end };
+  const next = words.slice();
+  if (cur.start !== start || cur.end !== end) next[index] = { ...cur, start, end };
   for (const p of neighborPatches) {
     next[p.index] = {
       ...next[p.index],

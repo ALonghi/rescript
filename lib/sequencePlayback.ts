@@ -6,7 +6,8 @@
  * a stall, when the player next has something to do (a hidden tab has no
  * animation frames to poll with), how far into a pause its clock has got,
  * when a played stretch (Play Around, Play Range) is over, and which pause's
- * room tone the preview's audio plays (hooks/usePreviewAudio.ts).
+ * room tone the preview's audio plays, at what level and until when
+ * (hooks/usePreviewAudio.ts).
  *
  * The store's playhead is a time of the recording (`currentTime`, what the
  * media element shows) and, inside a pause or a copy, which one and how far
@@ -90,28 +91,39 @@ export function playheadAt(seq: EditSequence, spot: SequenceSpot): Playhead {
 
 /**
  * The playhead once an edit (or an undo or redo) has changed the insertions
- * from `before` to `after`, or null when it stands. Inside one that's gone,
- * it's back on the recording: where a pause held its frame, or at a copy's
- * anchor. Inside one that's still there, it's kept within its new length,
- * and a re-trimmed copy shows its own frame at that offset.
+ * from `before` to `after`, or null when it stands. Inside a pause or a copy,
+ * it goes where `carry` takes the points inside them — the carry the history
+ * takes the markers through too (lib/insertionCarry.ts `editCarry`), so it
+ * stays on what a marker there would mark. One `carry` leaves alone
+ * (undefined) it stays in, within its new length. Out of one (null, or one
+ * that's gone), it's back on the recording: where a pause held its frame, or
+ * at a copy's anchor. In a copy, it shows the copy's own frame; carried into
+ * another pause, it waits at that one's anchor.
  */
 export function playheadAfterEdit(
   head: Playhead,
   before: readonly Insertion[],
-  after: readonly Insertion[]
+  after: readonly Insertion[],
+  carry: (id: number, offset: number) => Playhead["insertPlayhead"] | undefined
 ): Playhead | null {
   const inside = head.insertPlayhead;
   if (!inside || before === after) return null;
-  const now = after.find((i) => i.id === inside.id);
-  if (!now) {
+  const to = carry(inside.id, inside.offset);
+  const into = to === undefined ? inside : to;
+  const now = into && after.find((i) => i.id === into.id);
+  if (!into || !now) {
     const was = before.find((i) => i.id === inside.id);
     return { currentTime: was?.fill.kind === "range" ? was.at : head.currentTime, insertPlayhead: null };
   }
-  const offset = Math.min(Math.max(0, inside.offset), now.duration);
+  const offset = Math.min(Math.max(0, into.offset), now.duration);
   const currentTime =
-    now.fill.kind === "range" ? Math.min(now.fill.start + offset * now.fill.rate, now.fill.end) : head.currentTime;
-  if (offset === inside.offset && Math.abs(currentTime - head.currentTime) < 1e-9) return null;
-  return { currentTime, insertPlayhead: { id: inside.id, offset } };
+    now.fill.kind === "range"
+      ? Math.min(now.fill.start + offset * now.fill.rate, now.fill.end)
+      : now.id === inside.id
+        ? head.currentTime
+        : now.at;
+  if (now.id === inside.id && offset === inside.offset && Math.abs(currentTime - head.currentTime) < 1e-9) return null;
+  return { currentTime, insertPlayhead: { id: now.id, offset } };
 }
 
 /** Whether `next` plays on from where media piece `piece` ends, with no seek. */
@@ -209,6 +221,38 @@ export function heldPause<E>(
 ): PlacedInsertion | null {
   if (!s.playing || !s.insertPlayhead || s.videoEl !== el) return null;
   return pauseOf(placed, s.insertPlayhead.id);
+}
+
+type Showing<E> = { playing: boolean; videoEl: E | null };
+
+/**
+ * Whether media element `el` starts showing the edit, playing, as the store
+ * goes from `prev` to `s`: playback starting on it (in a pause too, which
+ * plays nothing on the element, so there's no `play` event), or handed over
+ * to it at a jump. Its audio starts there (hooks/usePreviewAudio.ts), which
+ * for a key press or click that starts playback is inside it: the store tells
+ * its subscribers synchronously.
+ */
+export function startsShowing<E>(s: Showing<E>, prev: Showing<E>, el: E): boolean {
+  return s.playing && s.videoEl === el && !(prev.playing && prev.videoEl === el);
+}
+
+/**
+ * The room tone through the pause at `spot`, as the export plays it
+ * (lib/sequence.ts `exportRanges`): pauses one after another are one run,
+ * held on one frame, at the level `toneAt` gives that frame (0: silence), and
+ * the tone fades out where the run ends, `left` edited seconds from `spot`.
+ */
+export function holdTone(
+  seq: EditSequence,
+  spot: SequenceSpot,
+  toneAt: (point: number) => number | null
+): { level: number; left: number } {
+  const { pieces } = seq;
+  let last = spot.index;
+  while (pieces[last + 1]?.kind === "hold") last++;
+  const end = pieces[last].at + pieces[last].length;
+  return { level: toneAt(holdFrame(seq, spot.index)) ?? 0, left: Math.max(0, end - spotEdited(seq, spot)) };
 }
 
 /**

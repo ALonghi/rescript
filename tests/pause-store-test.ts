@@ -236,6 +236,38 @@ async function main() {
   store.getState().undo();
   assert(markIn().insertion === dup.id, "undone: inside it again");
 
+  // The playhead in a copy whose head is re-sped goes where a marker at it goes: second 7, on the piece playing it.
+  store.getState().setWords(words);
+  assert(store.getState().duplicateTimeRange(baseRange({ start: 4, end: 8 })), "[4, 8) copied");
+  const four = store.getState().insertions[0];
+  store.getState().seekToInsertion(four.id, 3);
+  const pin = store.getState().addMarker()!;
+  const head = { from: { kind: "insert" as const, id: four.id, offset: 0 }, to: { kind: "insert" as const, id: four.id, offset: 2 } };
+  assert(store.getState().setTimeRangeSpeed(2, head), "its first 2 s at 2×");
+  h = store.getState();
+  const pinned = h.markers.find((m) => m.id === pin)!;
+  assert(pinned.insertion !== four.id && Math.abs(pinned.offset! - 1) < 1e-9, "the marker on the second piece, 1 s in");
+  const inside = h.insertPlayhead;
+  assert(inside && inside.id === pinned.insertion && Math.abs(inside.offset - 1) < 1e-9 && h.currentTime === 7, "the playhead with it, on second 7");
+
+  // Pressing a pause's grip and letting go without moving (or dragging it back) leaves redo as it was.
+  store.getState().setWords(words);
+  const grip = store.getState().addPause(4, 1)!;
+  store.getState().setPauseDuration(grip, 2);
+  store.getState().undo();
+  const redoName = () => store.getState().future[0]?.label ?? null;
+  assert(redoName() === "history.pauseLength", "something to redo");
+  store.getState().beginGesture();
+  store.getState().endGesture();
+  assert(redoName() === "history.pauseLength", "pressed and let go: redo still there");
+  store.getState().beginGesture();
+  store.getState().setPauseDuration(grip, 1.5);
+  store.getState().setPauseDuration(grip, 1);
+  store.getState().endGesture();
+  assert(redoName() === "history.pauseLength", "dragged and back: redo still there");
+  store.getState().redo();
+  assert(store.getState().insertions[0].duration === 2, "and it redoes");
+
   store.getState().reset();
   s = store.getState();
   assert(s.insertions.length === 0 && s.nextInsertionId === 1 && s.insertPlayhead === null, "reset");

@@ -1,4 +1,9 @@
-import { app, Menu, type MenuItemConstructorOptions } from "electron";
+/**
+ * The application menu. No runtime import of "electron" here (main.ts hands
+ * in how to install it), so tests/electron-menu-test.ts can build it under
+ * plain Bun.
+ */
+import type { MenuItemConstructorOptions } from "electron";
 import { desktopText as t } from "./locale";
 
 const isMac = process.platform === "darwin";
@@ -53,15 +58,46 @@ export type ClipMenuAction =
 
 /** What the menu needs from main.ts. */
 export interface MenuHandlers {
-  /** Route a command to a window, opening one if none is left (the menu stays
-   *  alive on macOS after the last window closes). */
+  /** Make `template` the application menu (Electron's `Menu`). */
+  install: (template: MenuItemConstructorOptions[]) => void;
+  /** The app's name, for the macOS app menu. */
+  appName: string;
+  /** Route a command to a window, opening one for a command that
+   *  {@link opensWindow} if none is left (the menu stays alive on macOS after
+   *  the last window closes). */
   dispatch: (command: MenuCommand) => void;
   /** File › New Window. */
   newWindow: () => void;
-  /** Whether the focused window has a project open (File › Export Project… needs one). */
+  /** Whether a window is open for Edit › Undo and Redo to act on. */
+  hasWindow: () => boolean;
+  /** Whether the focused window has a project saved and open (File › Export Project… needs one). */
   canExportProject: () => boolean;
+  /** Whether the focused window's editor has a project ready to edit, saved or not (Clip's items act on it). */
+  canEditClips: () => boolean;
   /** What the focused window's undo and redo would do, named in its UI language (null: nothing to name). */
   editLabels: () => EditLabels;
+}
+
+/**
+ * Whether `command` may open a window to run in when none is open: File's
+ * commands, which open, import or show projects, do. One that acts on the
+ * project a window has open (Edit › Undo / Redo, Clip's edits, Export
+ * Project, closing it) has nothing to act on in a new window, so it's dropped.
+ */
+export function opensWindow(command: MenuCommand): boolean {
+  switch (command.type) {
+    case "open-file":
+    case "open-project":
+    case "delete-all-projects":
+    case "show-projects":
+    case "import-project":
+      return true;
+    case "close-project":
+    case "export-project":
+    case "clip":
+    case "edit":
+      return false;
+  }
 }
 
 /** The names of the steps Edit › Undo and Redo would take. Mirrored in types/rescript-desktop.d.ts. */
@@ -95,9 +131,13 @@ const MAX_RECENT_ITEMS = 20;
 
 /** Set by main.ts on the first buildAppMenu call. */
 let handlers: MenuHandlers = {
+  install: () => {},
+  appName: "",
   dispatch: () => {},
   newWindow: () => {},
+  hasWindow: () => false,
   canExportProject: () => false,
+  canEditClips: () => false,
   editLabels: () => ({ undo: null, redo: null }),
 };
 
@@ -118,10 +158,12 @@ function showAllProjectsItem(withAccelerator: boolean): MenuItemConstructorOptio
  * Clip: the timeline's edits at the playhead and on the selection, for
  * finding them and for the mouse. The renderer owns their keys (S, P, M, I,
  * O, X, Q, W, D, /, ⇧/, ⌫), so the items don't register accelerators: as
- * menu shortcuts, bare letters would be taken from every text field.
+ * menu shortcuts, bare letters would be taken from every text field. On
+ * while the editor has a project ready, saved or not: one whose first save
+ * failed (a full disk) is still edited.
  */
 function clipMenu(): MenuItemConstructorOptions {
-  const enabled = handlers.canExportProject();
+  const enabled = handlers.canEditClips();
   const item = (label: Parameters<typeof t>[0], action: ClipMenuAction): MenuItemConstructorOptions => ({
     label: t(label),
     enabled,
@@ -164,19 +206,23 @@ function clipMenu(): MenuItemConstructorOptions {
  * the built-in roles: those undo text fields only, so the editor's own
  * history did nothing from the menu. The renderer decides — a focused text
  * field's own undo, else the editor's — and makes sure a key press that
- * reaches both it and the menu is still one step (lib/editMenu.ts).
+ * reaches both it and the menu is still one step (lib/editMenu.ts). Off with
+ * no window open (macOS keeps the menu), as the roles were.
  */
 function historyItems(): MenuItemConstructorOptions[] {
   const labels = handlers.editLabels();
+  const enabled = handlers.hasWindow();
   return [
     {
       label: labels.undo ? t("undoAction", { action: labels.undo }) : t("undo"),
       accelerator: "CmdOrCtrl+Z",
+      enabled,
       click: () => send({ type: "edit", action: "undo" }),
     },
     {
       label: labels.redo ? t("redoAction", { action: labels.redo }) : t("redo"),
       accelerator: "Shift+CmdOrCtrl+Z",
+      enabled,
       click: () => send({ type: "edit", action: "redo" }),
     },
   ];
@@ -258,7 +304,7 @@ function template(): MenuItemConstructorOptions[] {
     ...(isMac
       ? ([
           {
-            label: app.name,
+            label: handlers.appName,
             submenu: [
               { role: "about", label: t("about") },
               { type: "separator" },
@@ -330,7 +376,7 @@ function template(): MenuItemConstructorOptions[] {
 
 export function buildAppMenu(menuHandlers?: MenuHandlers): void {
   if (menuHandlers) handlers = menuHandlers;
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template()));
+  handlers.install(template());
 }
 
 /** Replace the recent list and redraw the menu. Called whenever the renderer's

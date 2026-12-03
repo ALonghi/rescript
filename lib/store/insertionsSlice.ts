@@ -2,14 +2,14 @@
  * The insertions slice of the editor store: pauses and copies added to the
  * edit (lib/insertions.ts), the one selected, and the actions that add,
  * resize, re-trim and remove them. They're edits: undoable (part of every snapshot), saved, and a
- * drag that resizes one is one undo step. The history keeps the playhead out
- * of one that's gone, and within one that's shorter, and the markers out of
- * one that's gone (lib/store/history.ts); a copy re-trimmed keeps the markers
- * inside it on what they mark.
+ * drag that resizes one is one undo step. The history carries the markers
+ * and the playhead inside one that changes (lib/store/history.ts): out of one
+ * that's gone, within one that's shorter, and in a copy re-trimmed on the
+ * second of the recording they mark.
  */
 import type { StateCreator } from "zustand";
 import type { EditorState } from "@/lib/store";
-import { intoPieces, type Carry } from "../insertionCarry";
+import { intoPieces } from "../insertionCarry";
 import {
   clampPauseDuration,
   DEFAULT_PAUSE_S,
@@ -131,7 +131,8 @@ export function createInsertionsSlice(
       if (Math.abs(lo - target.fill.start) < 1e-6 && Math.abs(hi - target.fill.end) < 1e-6) return;
       const now = withRange(target, { start: lo, end: hi });
       const insertions = s.insertions.map((i) => (i.id === id ? now : i));
-      commit(get, set, insertions, "history.trimClip", { markers: retrimmedMarkers(s, target, now, insertions) });
+      const markers = draggedMarkers(s, now, insertions);
+      commit(get, set, insertions, "history.trimClip", markers ? { markers } : {});
     },
     removeInsertion: (id) => {
       const s = get();
@@ -150,22 +151,23 @@ export function createInsertionsSlice(
 }
 
 /**
- * The markers once copy `was` is re-trimmed to `now`: each inside it stays on
- * the second of the recording it marks, at the edge when that's trimmed past
- * it. In a drag they're reckoned from where it began, so a drag that goes
- * back puts them back (and is dropped as a no-op).
+ * The markers inside copy `now` while a drag on its edge re-trims it: each on
+ * the second of the recording it marked when the drag began (at the edge
+ * while that's trimmed past it), so a drag that goes back puts them back (and
+ * is dropped as a no-op). Undefined outside a drag, or with none inside it
+ * when it began: the history then carries them a step at a time, as it does
+ * the playhead (lib/insertionCarry.ts `editCarry`).
  */
-function retrimmedMarkers(s: EditorState, was: Insertion, now: Insertion, insertions: Insertion[]): Marker[] {
-  const retrim = (from: Insertion): Carry => (id, offset) => (id === now.id ? intoPieces(from, [now])(offset) : undefined);
+function draggedMarkers(s: EditorState, now: Insertion, insertions: Insertion[]): Marker[] | undefined {
   const origin = gestureOrigin(s);
   const first = origin?.insertions.find((i) => i.id === now.id);
   const begun = new Map(origin?.markers.filter((m) => m.insertion === now.id).map((m) => [m.id, m] as const));
   // Every marker inside it now was inside it when the drag began (a drag on its edge can't add one).
-  if (first && isCopy(first) && begun.size > 0 && s.markers.every((m) => m.insertion !== now.id || begun.has(m.id))) {
-    const asBegun = s.markers.map((m) => (m.insertion === now.id ? (begun.get(m.id) ?? m) : m));
-    return carryMarkers(asBegun, retrim(first), insertions);
+  if (!first || !isCopy(first) || begun.size === 0 || s.markers.some((m) => m.insertion === now.id && !begun.has(m.id))) {
+    return undefined;
   }
-  return carryMarkers(s.markers, retrim(was), insertions);
+  const asBegun = s.markers.map((m) => (m.insertion === now.id ? (begun.get(m.id) ?? m) : m));
+  return carryMarkers(asBegun, (id, offset) => (id === now.id ? intoPieces(first, [now])(offset) : undefined), insertions);
 }
 
 /** Selecting a pause: it alone. */

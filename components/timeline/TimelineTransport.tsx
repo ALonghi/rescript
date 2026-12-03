@@ -8,12 +8,13 @@ import { useEditorStore } from "@/lib/store";
 import type { TimeRange } from "@/lib/types";
 import { useI18n } from "../I18nProvider";
 import PlaybackSpeedControl from "../PlaybackSpeedControl";
+import { skipPlayhead } from "./clipActions";
 
 /**
- * The timeline's transport: play/pause between 5-second skips, with the
- * playback speed beside them, and the time readout (`TimelineTime`). The
- * header places them; the transport reads and drives playback through the
- * store.
+ * The timeline's transport: play/pause between 5-second skips through the
+ * edit (`skipPlayhead`), with the playback speed beside them, and the time
+ * readout (`TimelineTime`). The header places them; the transport reads and
+ * drives playback through the store.
  */
 export default function TimelineTransport({ ready }: { ready: boolean }) {
   const { t } = useI18n();
@@ -24,9 +25,8 @@ export default function TimelineTransport({ ready }: { ready: boolean }) {
   }, []);
 
   const skip = useCallback((delta: number) => {
-    const { videoEl, seekTo } = useEditorStore.getState();
-    if (!videoEl) return;
-    seekTo(Math.min(Math.max(0, videoEl.currentTime + delta), videoEl.duration));
+    const s = useEditorStore.getState();
+    if (s.videoEl) skipPlayhead(s, delta);
   }, []);
 
   // Speed hangs off the cluster's left edge, the way podcast players seat it,

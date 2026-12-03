@@ -144,12 +144,12 @@ async function main() {
   assert(fast.kind === "clip" && fast.frames === 12 && fast.sourceFrames === 24, "the 2× clip: 12 frames on the timeline, 24 of source");
 
   // AAF: the same, its Fillers and clips on the grid, at least a frame each.
-  const placed = aafPlacement(aafItems(ranges), "25");
+  const placed = aafPlacement(aafItems(ranges, 25), "25", secondsToFrames(25, "25"));
   let at = 0;
   let edited = 0;
-  aafItems(ranges).forEach((item, i) => {
+  aafItems(ranges, 25).forEach((item, i) => {
     if (item.kind === "clip") assert(at === Math.round(edited * fps), `AAF clip at frame ${at}, not ${Math.round(edited * fps)}`);
-    assert(placed[i].length >= 1, "AAF component at least a frame");
+    if (item.kind === "clip") assert(placed[i].length >= 1, "an AAF clip at least a frame");
     at += placed[i].length;
     edited += item.length;
   });
@@ -351,6 +351,84 @@ async function main() {
 }
 
 {
+  // RPP has no escapes: a quoted string runs to the next of its quote. Each takes one it doesn't
+  // hold, as REAPER writes them; with all three, backticks, its own made '. A backslash stays one.
+  const quoted: Array<[string, string]> = [
+    ['Intro "cold" open', `'Intro "cold" open'`],
+    ["Rock 'n' roll", `"Rock 'n' roll"`],
+    ["Take `two`", '"Take `two`"'],
+    [`He said "it's"`, "`He said \"it's\"`"],
+    ["all `three` \"kinds\" 'here'", "`all 'three' \"kinds\" 'here'`"],
+    ["C:\\Media\\take.wav", '"C:\\Media\\take.wav"'],
+    ["two\nlines", '"two lines"'],
+  ];
+  for (const [name, token] of quoted) {
+    const rpp = serializeReaperRpp({
+      keepRanges: keeps,
+      markers: [{ start: 0.5, name }],
+      duration: 5,
+      mediaFileName: name,
+      projectName: name,
+      frameRate: "30",
+      withVideo: false,
+      withAudio: true,
+    });
+    const line = (prefix: string) => rpp.split("\n").find((l) => l.startsWith(prefix));
+    assert(line("  MARKER") === `  MARKER 1 0.5 ${token} 0 0 1`, `marker ${JSON.stringify(name)}: ${line("  MARKER")}`);
+    assert(line("    NAME") === `    NAME ${token}`, `track name ${JSON.stringify(name)}: ${line("    NAME")}`);
+    assert(line("        FILE") === `        FILE ${token}`, `file ${JSON.stringify(name)}: ${line("        FILE")}`);
+  }
+  console.log("reaper quoting: ok");
+}
+
+{
+  // A slowed clip at the media's end: at 1× its source would run 2 s past it (10 s, [8, 10] at 0.5×).
+  const slowedEnd: HeldRange[] = [{ start: 0, end: 8 }, { start: 8, end: 10, rate: 0.5 }];
+  const items = aafItems(slowedEnd, 10);
+  assert(
+    JSON.stringify(items) === JSON.stringify([{ kind: "clip", start: 0, length: 8 }, { kind: "clip", start: 8, length: 2 }, { kind: "filler", length: 2 }]),
+    `AAF: the slowed clip's source to the media's end, the rest of its place Filler: ${JSON.stringify(items)}`
+  );
+  const placed = aafPlacement(items, "30", secondsToFrames(10, "30"));
+  assert(
+    JSON.stringify(placed) === JSON.stringify([{ kind: "clip", start: 0, length: 240 }, { kind: "clip", start: 240, length: 60 }, { kind: "filler", length: 60 }]),
+    `AAF: source frames 240–300 of 300, then 60 frames of Filler: ${JSON.stringify(placed)}`
+  );
+  // With a pause after it, the two are one Filler, counted once against the cap.
+  const paused = aafItems([slowedEnd[0], { ...slowedEnd[1], holdAfter: { seconds: 1 } }], 10);
+  assert(JSON.stringify(paused[2]) === JSON.stringify({ kind: "filler", length: 3 }) && aafComponents(paused).fillers === 1, `AAF: one Filler: ${JSON.stringify(paused)}`);
+  // A 1× clip whose start rounds a frame late: 10 s at 30 fps, the last clip 0.48 s from 9.52 s
+  // (frame 285.6, rounded to 286) is 15 frames on the grid, which would end on frame 301 of 300.
+  const late = aafPlacement(aafItems([{ start: 0, end: 1, holdAfter: { seconds: 1.0066667 } }, { start: 9.52, end: 10 }], 10), "30", 300);
+  assert(JSON.stringify(late.at(-1)) === JSON.stringify({ kind: "clip", start: 285, length: 15 }), `AAF: starts a frame earlier, ends on the media's last: ${JSON.stringify(late)}`);
+  // Filler that rounds to no frames is left out, not made a frame long (which pushed what follows late).
+  const sliver = aafPlacement(aafItems([{ start: 5, end: 10, rate: 0.9995 }], 10), "30", 300);
+  assert(JSON.stringify(sliver) === JSON.stringify([{ kind: "clip", start: 150, length: 150 }, { kind: "filler", length: 0 }]), `AAF: 2.5 ms past the end, no frame: ${JSON.stringify(sliver)}`);
+  for (const [path, ranges] of [["/tmp/rescript-test-slowed-end.aaf", slowedEnd], ["/tmp/rescript-test-late-start.aaf", [{ start: 0, end: 1, holdAfter: { seconds: 1.0066667 } }, { start: 9.52, end: 10 }]], ["/tmp/rescript-test-sliver.aaf", [{ start: 5, end: 10, rate: 0.9995 }]]] as const) {
+    const blob = await writeAafComposition({ items: aafItems(ranges, 10), duration: 10, mediaFileName: "talk.mp4", frameRate: "30", withVideo: true, withAudio: true });
+    writeFileSync(path, Buffer.from(await blob.arrayBuffer()));
+  }
+
+  // Samplitude, the same edit and a clip after it: the slowed clip's source to the media's last
+  // sample, then a gap for the rest of its place; what follows plays after it.
+  const sam = (keepRanges: HeldRange[], audioRate: number) =>
+    serializeSamplitudeEdl({ keepRanges, duration: 10, mediaFileName: "talk.wav", frameRate: "30", withVideo: false, withAudio: true, audioRate })
+      .split("\n")
+      .filter((l) => /^\s+1\s+1\s/.test(l))
+      .map((l) => l.trim().split(/\s+/).slice(2, 6).map(Number));
+  const rows = sam([...slowedEnd, { start: 0, end: 1 }], 48000);
+  assert(
+    JSON.stringify(rows) === JSON.stringify([[0, 384000, 0, 384000], [384000, 480000, 384000, 480000], [576000, 624000, 0, 48000]]),
+    `Samplitude: record-out at the media's 480000 samples, a 2 s gap: ${JSON.stringify(rows)}`
+  );
+  // Only rounding past the end (1000 Hz: the last clip from sample 9499.7, rounded to 9500, 501 on
+  // the grid): it starts a sample earlier, its length and place kept.
+  const nudged = sam([{ start: 0, end: 2, holdAfter: { seconds: 0.5003 } }, { start: 9.4997, end: 10 }], 1000);
+  assert(JSON.stringify(nudged) === JSON.stringify([[0, 2000, 0, 2000], [2500, 3001, 9499, 10000]]), `Samplitude: rounding, nudged: ${JSON.stringify(nudged)}`);
+  console.log("source never past the media's end: ok");
+}
+
+{
   // A pause held after the first clip (Filler), and a copy of part of it played last (out of order).
   const held = [
     { start: 0, end: 1, holdAfter: { seconds: 0.5 } },
@@ -358,7 +436,7 @@ async function main() {
     { start: 0.5, end: 1 },
   ];
   const blob = await writeAafComposition({
-    items: aafItems(held),
+    items: aafItems(held, 5),
     duration: 5,
     mediaFileName: "interview.mp4",
     frameRate: "30",
@@ -380,7 +458,7 @@ async function main() {
 
 {
   const spaced = await writeAafComposition({
-    items: aafItems(keeps),
+    items: aafItems(keeps, 5),
     duration: 5,
     mediaFileName: "my clip.mp4",
     frameRate: "24",
@@ -403,7 +481,7 @@ async function main() {
   let threw = false;
   try {
     await writeAafComposition({
-      items: aafItems(tooMany),
+      items: aafItems(tooMany, AAF_MAX_CLIPS + 2),
       duration: AAF_MAX_CLIPS + 2,
       mediaFileName: "interview.mp4",
       frameRate: "30",
@@ -424,12 +502,12 @@ async function main() {
     const pauses = Array.from({ length: n }, (_, i) => ({ id: i + 1, at: 1 + i, duration: 0.5, fill: { kind: "pause" as const } }));
     return exportRanges(editSequence([{ start: 0, end: 100 }], placeInsertions(pauses, [], 100), NORMAL_SPEED));
   };
-  const counts = (ranges: HeldRange[]) => JSON.stringify(aafComponents(aafItems(ranges)));
+  const counts = (ranges: HeldRange[]) => JSON.stringify(aafComponents(aafItems(ranges, 100)));
   assert(
     counts(pausesIn(40)) === JSON.stringify({ clips: 41, fillers: 40, overClips: false, overFillers: false }),
     `forty pauses in one kept range: 41 clips and 40 Fillers (${counts(pausesIn(40))})`
   );
-  assert(aafComponents(aafItems(pausesIn(AAF_MAX_CLIPS))).overClips, "sixty-four pauses in one range: a clip too many");
+  assert(aafComponents(aafItems(pausesIn(AAF_MAX_CLIPS), 100)).overClips, "sixty-four pauses in one range: a clip too many");
   // A pause after each of 64 clips, and one opening the edit: one Filler too many.
   const fillers = Array.from({ length: AAF_MAX_CLIPS }, (_, i) => ({
     start: i,
@@ -437,11 +515,11 @@ async function main() {
     holdAfter: { seconds: 0.5 },
     ...(i === 0 ? { holdBefore: { seconds: 0.5 } } : {}),
   }));
-  const over = aafComponents(aafItems(fillers));
+  const over = aafComponents(aafItems(fillers, 70));
   assert(!over.overClips && over.overFillers && over.fillers === AAF_MAX_FILLERS + 1, `Fillers over the cap (${JSON.stringify(over)})`);
   let message = "";
   try {
-    await writeAafComposition({ items: aafItems(fillers), duration: 70, mediaFileName: "a.mp4", frameRate: "30", withVideo: true, withAudio: true });
+    await writeAafComposition({ items: aafItems(fillers, 70), duration: 70, mediaFileName: "a.mp4", frameRate: "30", withVideo: true, withAudio: true });
   } catch (err) {
     message = err instanceof Error ? err.message : "";
   }
@@ -496,6 +574,36 @@ print("pyaaf2: ok")
       throw new Error("pyaaf2 validation failed");
     }
     process.stdout.write(py.stdout);
+    // Clips never past the source's 300 frames: each composition's components and length, as read back.
+    const expected = {
+      "/tmp/rescript-test-slowed-end.aaf": [[["SourceClip", 0, 240], ["SourceClip", 240, 60], ["Filler", null, 60]], 360],
+      "/tmp/rescript-test-late-start.aaf": [[["SourceClip", 0, 30], ["Filler", null, 30], ["SourceClip", 285, 15]], 75],
+      "/tmp/rescript-test-sliver.aaf": [[["SourceClip", 150, 150]], 150],
+    };
+    const inside = spawnSync(
+      python,
+      [
+        "-c",
+        `
+import aaf2, json, sys
+for path, (want, length) in json.loads(sys.argv[1]).items():
+    with aaf2.open(path, "r") as f:
+        comp = list(f.content.toplevel())[0]
+        for slot in comp.slots:
+            got = [[type(c).__name__, getattr(c, "start", None) if type(c).__name__ == "SourceClip" else None, c.length] for c in slot.segment.components]
+            assert got == want, (path, got)
+            assert slot.segment.length == length, (path, slot.segment.length)
+print("pyaaf2, inside the source: ok")
+`,
+        JSON.stringify(expected),
+      ],
+      { encoding: "utf8" }
+    );
+    if (inside.status !== 0) {
+      console.error(inside.stdout, inside.stderr);
+      throw new Error("pyaaf2 validation failed");
+    }
+    process.stdout.write(inside.stdout);
   }
 }
 

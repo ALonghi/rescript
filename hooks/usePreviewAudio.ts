@@ -5,25 +5,34 @@ import { useEditorStore } from "@/lib/store";
 import { selectGainCurve } from "@/lib/audio/derived";
 import { pausesPlayRoomTone, selectFillCurves, selectPauseTone } from "@/lib/audio/cleanupDerived";
 import { selectEditClock, selectPlacedInsertions, selectSequence } from "@/lib/editPlan";
-import { continues, heldPause, locate } from "@/lib/sequencePlayback";
+import { continues, heldPause, holdTone, locate, startsShowing } from "@/lib/sequencePlayback";
 import { cleanupPreviewActive, tickCleanupPreview } from "@/lib/audio/previewCleanup";
 import {
   attachPreviewGraph,
   previewGraphFor,
   resumePreviewAudio,
   schedulePreviewGain,
+  type PreviewFrame,
 } from "@/lib/audio/previewGain";
 import type { TickFollower } from "./useSequencePlayer";
+
+type EditorState = ReturnType<typeof useEditorStore.getState>;
 
 /**
  * Play the media element through the project's gain curve (leveling,
  * selection volume, mutes), so the preview sounds like the export, with room
  * tone through the pauses the edit adds. The Web Audio graph is only built
- * once the curve does something, from a `play` (see lib/audio/previewGain.ts
- * for why); until then playback is untouched. The preview has two elements
+ * once the curve does something (see lib/audio/previewGain.ts for why); until
+ * then playback is untouched. The preview has two elements
  * (hooks/useSequencePlayer.ts); each gets its own, and only the one showing
  * the edit fades out where its piece ends in a jump or a pause, and plays a
  * pause's room tone.
+ *
+ * The graph is built, and the audio context started, where playback starts:
+ * inside the key press or click that starts it, since a browser may not let
+ * audio start anywhere else. The store tells its subscribers synchronously,
+ * so that's here too — and a pause plays nothing on the element, so for
+ * playback that starts in one, there's no `play` to wait for.
  *
  * It runs on the player's clock (`onTick`: right after each of its ticks),
  * not on animation frames of its own: a hidden tab has none, and the player
@@ -38,18 +47,26 @@ export function usePreviewAudio(
   useEffect(() => {
     const el = mediaRef.current;
     if (!el) return;
-    const needsGraph = (s: ReturnType<typeof useEditorStore.getState>) =>
+    const needsGraph = (s: EditorState) =>
       selectGainCurve(s) !== null || cleanupPreviewActive(selectFillCurves(s), pausesPlayRoomTone(s));
-    const active = () => needsGraph(useEditorStore.getState());
-    const onPlay = () => {
-      if (active()) attachPreviewGraph(el);
+    const start = (s: EditorState) => {
+      if (needsGraph(s)) attachPreviewGraph(el);
       resumePreviewAudio();
     };
+    const onPlay = () => start(useEditorStore.getState());
     el.addEventListener("play", onPlay);
-    // Switched on mid-playback (the click on the switch is the gesture).
     const unsubscribe = useEditorStore.subscribe((state, prev) => {
-      if (el.paused || previewGraphFor(el)) return;
-      if (needsGraph(state) && !needsGraph(prev)) onPlay();
+      // Playback starting here, a pause included (or handed over to this element).
+      if (startsShowing(state, prev, el)) start(state);
+      // Switched on mid-playback, through a pause too (the click on the switch is the gesture).
+      else if (
+        ((state.playing && state.videoEl === el) || !el.paused) &&
+        !previewGraphFor(el) &&
+        needsGraph(state) &&
+        !needsGraph(prev)
+      ) {
+        start(state);
+      }
     });
 
     let lastT: number | null = null;
@@ -77,10 +94,19 @@ export function usePreviewAudio(
         }
       }
       const inCut = false;
-      // Through a pause (the element held on its point): its room tone.
-      const pause = heldPause(selectPlacedInsertions(s), s, el);
-      const holdTone = pause ? (selectPauseTone(s)(pause.point) ?? 0) : undefined;
-      const frame = { t, rate, playing, cutAt, inCut, jumped, ...(holdTone !== undefined ? { holdTone } : {}) };
+      const frame: PreviewFrame = { t, rate, playing, cutAt, inCut, jumped };
+      // Through a pause (the element held on its frame): its room tone, until
+      // its run of pauses ends, at the preview's speed (the element's is the
+      // media's before it).
+      if (heldPause(selectPlacedInsertions(s), s, el)) {
+        const seq = selectSequence(s);
+        const spot = locate(seq, s, selectEditClock(s));
+        if (spot) {
+          const { level, left } = holdTone(seq, spot, selectPauseTone(s));
+          const endsIn = left / (s.playbackRate || 1);
+          frame.hold = { tone: level, endsIn, endsAt: nowMs + endsIn * 1000 };
+        }
+      }
       schedulePreviewGain(graph, selectGainCurve(s), frame);
       tickCleanupPreview(el, graph, frame, selectFillCurves(s));
     };

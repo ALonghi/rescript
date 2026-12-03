@@ -204,6 +204,10 @@ contextBridge.exposeInMainWorld("rescriptDesktop", {
   setEditLabels: (labels: { undo: string | null; redo: string | null }) => {
     ipcRenderer.send("menu:edit-labels", { undo: labels.undo, redo: labels.redo });
   },
+  /** Whether the editor has a project ready to edit, saved or not (the Clip menu acts on it). */
+  setEditorReady: (ready: boolean) => {
+    ipcRenderer.send("menu:editor-ready", ready === true);
+  },
   /**
    * Report which project this window is editing (null on the home screen), so
    * the main process can title the window and route "open project X" to the

@@ -121,7 +121,7 @@ const HOLD = { start: 1.5, end: 3 };
     plan.filter.includes("[0:v]trim=start=0.500:end=2.000,tpad=stop_mode=clone:stop_duration=1.500,setpts=PTS-STARTPTS[v0]"),
     `held frame ahead of setpts:\n${plan.filter}`
   );
-  assert(plan.filter.includes("asetpts=PTS-STARTPTS,afade=t=in:d=0.0050,afade=t=out:st=1.4950:d=0.0050,apad=pad_dur=1.500[a0]"), "silence after");
+  assert(plan.filter.includes("asetpts=PTS-STARTPTS,afade=t=in:d=0.0050,afade=t=out:st=1.4950:d=0.0050,apad=pad_dur=1.500,asetpts=N/SR/TB[a0]"), "silence after, stamped from its samples");
   assert(plan.filter.includes("concat=n=3:v=1:a=1"), "three segments");
 
   // A pause opening the edit holds the first frame; the range's source time comes off what follows.
@@ -130,7 +130,7 @@ const HOLD = { start: 1.5, end: 3 };
     lead.filter.includes("trim=start=2.000:end=3.000,tpad=start_mode=clone:start_duration=0.750,setpts='if(gte(T,0.750),PTS-2.000/TB,PTS)'[v0]"),
     `leading hold:\n${lead.filter}`
   );
-  assert(lead.filter.includes("adelay=delays=750:all=1[a0]"), "silence before");
+  assert(lead.filter.includes("adelay=delays=750:all=1,asetpts=N/SR/TB[a0]"), "silence before, stamped from its samples");
 
   // With room tone to loop, holds play it: one loop per hold, trimmed, faded, at its level.
   const stage = {
@@ -250,7 +250,7 @@ const HOLD = { start: 1.5, end: 3 };
   const edl = serializeSamplitudeEdl({ ...options, audioRate: 1000 });
   const rows = edl.split("\n").filter((l) => /^\s+1\s+1\s/.test(l)).map((l) => l.trim().split(/\s+/).map(Number));
   assert(rows.length === 3 && rows[1][2] === 3000 && rows[2][2] === 5500, `Samplitude play-in ${rows.map((r) => r[2])}`);
-const aaf = aafItems(SILENT_RANGES);
+  const aaf = aafItems(SILENT_RANGES, options.duration);
   assert(aaf.map((i) => i.kind).join(" ") === "clip filler clip filler clip", `AAF: pauses as Filler between the clips (${aaf.map((i) => i.kind)})`);
   const blend = planBlendStrips(SILENT_RANGES, { num: 25, den: 1 }, 200, true);
   // The first piece (1.5 s) holds its last frame through the 1.5 s pause: 37.5 frames.

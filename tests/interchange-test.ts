@@ -173,7 +173,7 @@ const FPS = { num: 25, den: 1 };
   const edl = serializeSamplitudeEdl({ ...options, audioRate: 1000 });
   const rows = edl.split("\n").filter((l) => /^\s+1\s+1\s/.test(l)).map((l) => l.trim().split(/\s+/).map(Number));
   eq(rows.map((r) => [r[2], r[3], r[4], r[5]]), [[0, 2000, 0, 2000], [3000, 4000, 1000, 2000], [4000, 6000, 2000, 4000]], "Samplitude: no speed, the clip keeps its place and length");
-  eq(aafItems(RANGES), [
+  eq(aafItems(RANGES, options.duration), [
     { kind: "clip", start: 0, length: 2 },
     { kind: "filler", length: 1 },
     { kind: "clip", start: 1, length: 1 },

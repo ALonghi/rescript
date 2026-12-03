@@ -230,7 +230,7 @@ export function audioSegmentParts(
     const tempo = atempoChain(r.rate ?? 1);
     // Played length: the trim's, at the range's speed; atempo is held to it exactly.
     const played = (Number(e) - Number(s)) / (r.rate ?? 1);
-    const exact = tempo.length > 0 ? `,${tempo.join(",")},apad=whole_dur=${played.toFixed(4)},atrim=duration=${played.toFixed(4)}` : "";
+    const exact = tempo.length > 0 ? `,${tempo.join(",")},apad=whole_dur=${played.toFixed(4)},${RESTAMP},atrim=duration=${played.toFixed(4)}` : "";
     const fades = segmentFades(played);
     const before = r.holdBefore ? toneFor(i, "before") : null;
     const after = r.holdAfter ? toneFor(i, "after") : null;
@@ -238,7 +238,7 @@ export function audioSegmentParts(
     const silence =
       (r.holdBefore && !before ? `,adelay=delays=${Math.round(r.holdBefore.seconds * 1000)}:all=1` : "") +
       (r.holdAfter && !after ? `,apad=pad_dur=${r.holdAfter.seconds.toFixed(3)}` : "");
-    const body = `${sourceOf[i]}atrim=start=${s}:end=${e},asetpts=PTS-STARTPTS${exact}${fades}${silence}`;
+    const body = `${sourceOf[i]}atrim=start=${s}:end=${e},asetpts=PTS-STARTPTS${exact}${fades}${silence}${silence ? `,${RESTAMP}` : ""}`;
     if (!before && !after) {
       parts.push(`${body}[a${i}]`);
       return;
@@ -252,6 +252,17 @@ export function audioSegmentParts(
 
 /** Fade at each end of a hold's room tone: the 5 ms of a cut, doubled for a softer landing. */
 const HOLD_FADE_S = 0.01;
+
+/**
+ * Timestamps counted from the samples, after the silence a segment makes for
+ * itself (`apad`, `adelay`). Those stamp it from the samples they were given,
+ * and given none it has no timestamps: a sped range of 20 ms or so, which
+ * `atempo` gives no sound for, or a range with no audio (past the audio's
+ * end, or under a millisecond). `concat` then pads that segment out with
+ * silence that never ends, until memory runs out (both engines). Where there
+ * are samples, the timestamps are the same.
+ */
+const RESTAMP = "asetpts=N/SR/TB";
 
 /**
  * Shortest hold an export plays: a pause at its shortest (`MIN_PAUSE_S`,

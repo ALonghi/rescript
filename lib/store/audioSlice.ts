@@ -25,12 +25,18 @@ import {
   type LoudnessTargetId,
 } from "../audio/settings";
 import type { AudioSuggestion } from "../audio/suggestions";
+import type { TimeRange } from "../types";
 import { commitEdit, type EditLabel } from "./history";
 
-/** What a volume change is called in the undo history. */
-function volumeLabel(change: VolumeChange, wasMuted: boolean): EditLabel {
+/**
+ * What a volume change over `spans` of the recording is called in the undo
+ * history, wherever it's made (words, the timeline's volume line, a range):
+ * Mute or Bleep; Unmute when it takes the mute off what's muted there; else
+ * Change Volume.
+ */
+export function volumeLabel(change: VolumeChange, regions: readonly VolumeRegion[], spans: readonly TimeRange[]): EditLabel {
   if (change.muted) return change.bleep ? "history.bleep" : "history.mute";
-  return wasMuted ? "history.unmute" : "history.volume";
+  return volumeOfSpans(regions, spans).muted ? "history.unmute" : "history.volume";
 }
 
 export interface AudioSlice {
@@ -162,14 +168,14 @@ export function createAudioSlice(
       const spans = selectionSpans(s.words, wordIds, s.duration);
       if (spans.length === 0) return;
       const next = applyVolumeChange(s.volumeRegions, spans, change, s.nextVolumeRegionId);
-      setRegions(get, set, next.regions, next.nextId, volumeLabel(change, volumeOfSpans(s.volumeRegions, spans).muted));
+      setRegions(get, set, next.regions, next.nextId, volumeLabel(change, s.volumeRegions, spans));
     },
     setRangeVolume: ({ start, end }, change) => {
       if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || !(end > start)) return;
       const s = get();
       const spans = [{ start, end }];
       const next = applyVolumeChange(s.volumeRegions, spans, change, s.nextVolumeRegionId);
-      setRegions(get, set, next.regions, next.nextId, volumeLabel(change, volumeOfSpans(s.volumeRegions, spans).muted));
+      setRegions(get, set, next.regions, next.nextId, volumeLabel(change, s.volumeRegions, spans));
     },
     removeVolumeRegion: (id) => {
       const s = get();

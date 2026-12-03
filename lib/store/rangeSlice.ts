@@ -15,6 +15,7 @@ import {
   moveRange,
   moveRangeToStart,
   pauseAfterRange,
+  rangeSound,
   rangeSpeed,
   rangeVolume,
   restoreRange,
@@ -23,6 +24,7 @@ import {
 import { normalizeSpeedRegions } from "../speed";
 import type { TrackRange } from "../trackRange";
 import type { SpeedRegion } from "../types";
+import { volumeLabel } from "./audioSlice";
 import { commitEdit, type EditLabel } from "./history";
 
 export interface RangeSlice {
@@ -64,15 +66,26 @@ export function rangeStateFromProject(record: { speedRegions?: unknown }): typeo
 /** `onChange` runs after every edit (the store passes its autosave scheduler). */
 export function createRangeSlice(onChange: () => void): StateCreator<EditorState, [], [], RangeSlice> {
   return (set, get) => {
-    /** Run `op` on `range` (else the selection) and apply what it changes as one step called `label`. */
-    const run = (label: EditLabel, range: TrackRange | undefined, op: (s: EditorState, r: TrackRange) => RangeEdit | null) => {
+    /**
+     * Run `op` on `range` (else the selection) and apply what it changes as
+     * one step called `label` — or, for a command whose name depends on what
+     * it finds there (an unmute), what `label(state, range)` says — with the
+     * markers and the playhead inside the pauses and copies it changes
+     * carried where it says.
+     */
+    const run = (
+      label: EditLabel | ((s: EditorState, r: TrackRange) => EditLabel),
+      range: TrackRange | undefined,
+      op: (s: EditorState, r: TrackRange) => RangeEdit | null
+    ) => {
       const s = get();
       const target = range ?? s.timeRange;
       if (!target) return false;
       const edit = op(s, target);
       if (!edit) return false;
-      const { select, ...changes } = edit;
-      set(commitEdit(s, { ...changes, selectedClipIndex: null, selectedCutIndex: null, selectedInsertionId: null }, label));
+      const { select, carry, ...changes } = edit;
+      const name = typeof label === "function" ? label(s, target) : label;
+      set(commitEdit(s, { ...changes, selectedClipIndex: null, selectedCutIndex: null, selectedInsertionId: null }, name, carry));
       if (select !== undefined) get().setTimeRange(select);
       onChange();
       return true;
@@ -81,9 +94,12 @@ export function createRangeSlice(onChange: () => void): StateCreator<EditorState
       ...RANGE_INITIAL,
       deleteTimeRange: (range) => run("history.deleteRange", range, deleteRange),
       restoreTimeRange: (range) => run("history.restore", range, restoreRange),
+      // Named as on words: Unmute when it takes a mute off what the range sounds like.
       setTimeRangeVolume: (change, range) =>
-        run(change.muted ? (change.bleep ? "history.bleep" : "history.mute") : "history.volume", range, (s, r) =>
-          rangeVolume(s, r, change)
+        run(
+          (s, r) => volumeLabel(change, s.volumeRegions, rangeSound(s, r)),
+          range,
+          (s, r) => rangeVolume(s, r, change)
         ),
       addPauseAfterRange: (seconds, range) => run("history.addPause", range, (s, r) => pauseAfterRange(s, r, seconds)),
       duplicateTimeRange: (range) => run("history.duplicate", range, duplicateRange),

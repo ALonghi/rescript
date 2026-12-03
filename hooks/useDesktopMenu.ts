@@ -25,7 +25,8 @@ import { localizeRuntimeMessage } from "@/lib/i18n";
  * of the app, so it asks before cancelling work in progress or dropping
  * unsaved edits.
  * It also tells the shell which project this window has open, so the window
- * can be titled and "open project X" can go to the window that already has X.
+ * can be titled and "open project X" can go to the window that already has X,
+ * and whether the editor has one ready to edit, for the Clip menu.
  *
  * @param openFilePicker Opens the media picker. Published on `window` because
  *   the main process has to invoke it through executeJavaScript to give the
@@ -95,6 +96,13 @@ export function useDesktopMenu(openFilePicker: () => void, ready: boolean): void
       projectId && videoFile ? { id: projectId, name: videoFile.name } : null
     );
   }, [projectId, videoFile]);
+
+  // Whether there's a project to edit, for the Clip menu: once it's ready,
+  // whether or not it's saved (a first save can fail, and it's still edited).
+  const editorReady = status === "ready";
+  useEffect(() => {
+    window.rescriptDesktop?.setEditorReady?.(editorReady);
+  }, [editorReady]);
 
   // The whole library, not just the menu's list: every project is "recent".
   const deleteAllProjects = useCallback(async () => {

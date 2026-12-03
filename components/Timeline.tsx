@@ -29,7 +29,8 @@ import TimelineWordChips from "./timeline/TimelineWordChips";
 import TimelineZoom, { ZoomHint } from "./timeline/TimelineZoom";
 import { timelineMenu, type MenuPreview } from "./timeline/timelineMenu";
 import { targetSpanX, timelineTargetAt, type TargetScene, type TimelineTarget } from "./timeline/targets";
-import { HANDLE_VIS_PPS, selectTarget, useTimelinePointer } from "./timeline/useTimelinePointer";
+import { keyboardTarget, selectTarget } from "./timeline/targetSelection";
+import { HANDLE_VIS_PPS, useTimelinePointer } from "./timeline/useTimelinePointer";
 import { useTimelineViewport } from "./timeline/useTimelineViewport";
 
 /** The menu entries for `target`, from the editor as it stands. */
@@ -51,25 +52,6 @@ function menuEntries(target: TimelineTarget, scene: TargetScene) {
     edit: selectEditClock(s),
     editedLength: selectSequence(s).length,
   });
-}
-
-/** What the keyboard's menu key acts on: the selection, else what's at the playhead. */
-function keyboardTarget(scene: TargetScene): TimelineTarget {
-  const s = useEditorStore.getState();
-  if (s.selectedMarkerId !== null) return { kind: "marker", id: s.selectedMarkerId };
-  if (s.timeRange) return { kind: "range" };
-  if (s.selectedInsertionId !== null) return { kind: "pause", id: s.selectedInsertionId };
-  if (s.insertPlayhead) {
-    const copy = s.insertions.find((i) => i.id === s.insertPlayhead!.id && i.fill.kind === "range");
-    return copy ? { kind: "copy", id: copy.id, offset: s.insertPlayhead.offset } : { kind: "pause", id: s.insertPlayhead.id };
-  }
-  if (s.selectedCutIndex !== null) return { kind: "cut", index: s.selectedCutIndex, time: s.currentTime };
-  const clip = scene.clips.find((c) => c.index === s.selectedClipIndex);
-  if (clip) {
-    const inside = s.currentTime > clip.start && s.currentTime < clip.end;
-    return { kind: "clip", index: clip.index, time: inside ? s.currentTime : (clip.start + clip.end) / 2 };
-  }
-  return timelineTargetAt(selectPlayheadTrack(s) * scene.scale.pps, "track", scene);
 }
 
 /** Where a target sits on the track (px): the selection and markers, which `targetSpanX` leaves to the timeline. */
@@ -181,7 +163,8 @@ export default function Timeline() {
     openMenuAtRef.current = openMenuAt;
   }, [openMenuAt]);
 
-  // Shift+F10 / the menu key: the menu for the selection, hung under it.
+  // Shift+F10 / the menu key: the menu for the selection (else what's at the playhead, selected as a right-click
+  // selects what it's on, so the keys the menu shows act on it), hung under it.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!((e.key === "F10" && e.shiftKey) || e.key === "ContextMenu")) return;
@@ -191,7 +174,8 @@ export default function Timeline() {
       // Held down: the menu it opened stays as it is.
       if (e.repeat) return;
       const current = sceneRef.current;
-      const target = keyboardTarget(current);
+      const target = keyboardTarget(useEditorStore.getState(), current);
+      selectTarget(target);
       const at = keyboardTargetX(target, current);
       const el = scrollRef.current;
       const rect = el.getBoundingClientRect();
@@ -289,6 +273,7 @@ export default function Timeline() {
           onPointerDown={pointer.onBackgroundPointerDown}
           onPointerMove={pointer.onPointerMove}
           onPointerLeave={pointer.onPointerLeave}
+          onDoubleClick={pointer.onDoubleClick}
           onContextMenu={(e) => {
             // A marker's name field keeps the browser's own menu (paste).
             if (isTypingTarget(e.target)) return;

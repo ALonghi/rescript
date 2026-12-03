@@ -68,19 +68,21 @@ export function rateText(rate: number): string {
 export const MAX_HOLD_S = 10_000 * 30;
 
 /**
- * The video filters after a range's trim: the holds, then timestamps from
- * zero, divided by the range's speed. `tpad` goes ahead of `setpts`, which
- * clears the frame rate in ffmpeg 6.1+ (see {@link frameRateArgs}) that
- * `tpad` counts its frames by — so a sped-up range's holds are padded that
- * many times longer, and come out their own length once `setpts` divides.
- * A sped-up range is then put back on the output's frame rate itself
- * (`fps`), every `rate`th frame, where the encoder's own rate conversion
- * (ffmpeg 5.1's, the wasm core's) took a few frames to fall into step at
- * each such segment. The leading frames start at zero while the range keeps
- * its source time after them, so a range held before takes the source
- * offset off the rest.
+ * The video filters after a range's trim (`s`–`e`, on its reader's clock):
+ * the holds, then timestamps from zero, divided by the range's speed. `tpad`
+ * goes ahead of `setpts`, which clears the frame rate in ffmpeg 6.1+ (see
+ * {@link frameRateArgs}) that `tpad` counts its frames by — so a sped-up
+ * range's holds are padded that many times longer, and come out their own
+ * length once `setpts` divides. A sped-up range is then put back on the
+ * output's frame rate (`fps`) and cut to the length it plays, as its audio
+ * is: the `trim` of ffmpeg 5.1 and 6.0 (the wasm core, the Apple Silicon
+ * build) ends without a timestamp, which ffmpeg then takes from the last
+ * frame it read past the end, and `fps` filled up to that — a frame or two
+ * too many, which pushed the rest of the render late. The leading frames
+ * start at zero while the range keeps its source time after them, so a range
+ * held before takes the source offset off the rest.
  */
-function videoHoldChain(r: HeldRange, s: string, frameRate: FrameRate | null): string {
+function videoHoldChain(r: HeldRange, s: string, e: string, frameRate: FrameRate | null): string {
   const rate = r.rate ?? 1;
   const padded = (seconds: number) => (seconds * rate).toFixed(3);
   const pads = [
@@ -89,7 +91,9 @@ function videoHoldChain(r: HeldRange, s: string, frameRate: FrameRate | null): s
   ].filter(Boolean);
   const tpad = pads.length > 0 ? `,tpad=${pads.join(":")}` : "";
   const speed = isNormalRate(rate) ? "" : `/${rateText(rate)}`;
-  const regrid = speed && frameRateArgs(frameRate).length > 0 ? `,fps=${frameRate!.num}/${frameRate!.den}` : "";
+  // As long as the range's audio (lib/audio/exportGraph.ts): the trim's length at its speed, and its holds.
+  const played = (r.holdBefore?.seconds ?? 0) + (Number(e) - Number(s)) / rate + (r.holdAfter?.seconds ?? 0);
+  const regrid = speed && frameRateArgs(frameRate).length > 0 ? `,fps=${frameRate!.num}/${frameRate!.den},trim=end=${played.toFixed(6)}` : "";
   if (!r.holdBefore) return `${tpad},setpts=${speed ? `(PTS-STARTPTS)${speed}` : "PTS-STARTPTS"}${regrid}`;
   const lead = padded(r.holdBefore.seconds);
   return `${tpad},setpts='if(gte(T,${lead}),PTS-${s}/TB,PTS)${speed}'${regrid}`;
@@ -511,7 +515,7 @@ export function buildVideoExport(
     const seek = plan.readers[plan.of[i]].seek;
     const s = (r.start - seek).toFixed(3);
     const e = (r.end - seek).toFixed(3);
-    parts.push(`${videoIn(i)}trim=start=${s}:end=${e}${videoHoldChain(r, s, frameRate)}[v${i}]`);
+    parts.push(`${videoIn(i)}trim=start=${s}:end=${e}${videoHoldChain(r, s, e, frameRate)}[v${i}]`);
     labels.push(withAudio ? `[v${i}][a${i}]` : `[v${i}]`);
   });
   if (withAudio) parts.push(...audioSegmentParts(keepRanges, audio, { of: plan.of, inputs: layout.readers }));

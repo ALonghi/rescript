@@ -8,12 +8,13 @@
 import { trackScale } from "../components/timeline/geometry";
 import { targetSpanX, timelineTargetAt, wordChipAt, type TargetScene } from "../components/timeline/targets";
 import { playheadCommand, runTimelineCommand, type TimelineActions, type TimelineCommand } from "../components/timeline/timelineCommands";
-import { applyVolumeChange, type VolumeRegion } from "../lib/audio/regions";
+import { applyVolumeChange, selectionSpans, type VolumeRegion } from "../lib/audio/regions";
 import { timelineMenu, type MenuEntry, type MenuState } from "../components/timeline/timelineMenu";
 import { getClipSegments, getCutRanges, getKeepRanges } from "../lib/edits";
 import { editClock, trackClock } from "../lib/clocks";
-import { placeInsertions } from "../lib/insertions";
+import { copyInsertion, placeInsertions } from "../lib/insertions";
 import { NORMAL_SPEED } from "../lib/speed";
+import { baseRange } from "../lib/trackRange";
 import type { Insertion, SceneBoundary, Word } from "../lib/types";
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -200,7 +201,8 @@ const shortcuts = (entries: MenuEntry[]): Record<string, string> =>
 
 // --- sound on a clip: stepper, mute, bleep ----------------------------------------------
 {
-  const range = { start: 0, end: 4 };
+  // The clip as a range of the track, as ⇧M finds it with the clip selected (its menu selects it).
+  const range = baseRange({ start: 0, end: 4 });
   const muted = timelineMenu({
     ...base,
     regions: [{ id: 1, start: 0, end: 4, gainDb: 0, muted: true }],
@@ -208,26 +210,27 @@ const shortcuts = (entries: MenuEntry[]): Record<string, string> =>
   });
   const mute = muted.find((e) => e.kind === "item" && e.id === "mute");
   assert(mute?.kind === "item" && mute.checked, "mute checked when the clip is muted");
-  eq(mute.command, { type: "range-volume", range, change: { gainDb: 0, muted: false } }, "unmutes");
+  eq(mute.command, { type: "range-sound", range, change: { gainDb: 0, muted: false }, clip: 0 }, "unmutes (the clip stays selected)");
   const vol = timelineMenu({
     ...base,
     regions: [{ id: 1, start: 0, end: 4, gainDb: 12, muted: false }],
     target: { kind: "clip", index: 0, time: 0.5 },
   }).find((e) => e.kind === "volume");
   assert(vol?.kind === "volume" && vol.up === null && vol.down !== null, "louder disabled at the top");
-  eq(vol.down, { type: "range-volume", range, change: { gainDb: 11, muted: false } }, "a decibel down");
+  eq(vol.down, { type: "range-sound", range, change: { gainDb: 11, muted: false }, clip: 0 }, "a decibel down");
 
   // Steps keep the menu open, and each sets a level, not a change of one: the
   // menu is decided again after a step (Timeline's refreshMenu), so the next
   // goes on from the new level. A step from the menu as first decided would
   // set the same level again.
+  type Step = Extract<TimelineCommand, { type: "range-sound" }>;
   const stepper = (regions: VolumeRegion[]) => {
     const v = timelineMenu({ ...base, regions, target: { kind: "clip", index: 0, time: 0.5 } }).find((e) => e.kind === "volume");
-    assert(v?.kind === "volume" && v.down?.type === "range-volume", "a stepper");
-    return v as Extract<MenuEntry, { kind: "volume" }> & { down: Extract<TimelineCommand, { type: "range-volume" }> };
+    assert(v?.kind === "volume" && v.down?.type === "range-sound", "a stepper");
+    return v as Extract<MenuEntry, { kind: "volume" }> & { down: Step };
   };
-  const press = (regions: VolumeRegion[], down: Extract<TimelineCommand, { type: "range-volume" }>) =>
-    applyVolumeChange(regions, [down.range], down.change, 10).regions;
+  // The clip's media (no copies in it here).
+  const press = (regions: VolumeRegion[], down: Step) => applyVolumeChange(regions, [{ start: 0, end: 4 }], down.change, 10).regions;
   const first = stepper([]);
   const once = press([], first.down);
   eq(press(once, first.down), once, "the first menu's step again: no further");
@@ -236,9 +239,43 @@ const shortcuts = (entries: MenuEntry[]): Record<string, string> =>
   assert(press(once, again.down)[0].gainDb === -2, "and the next step goes on from it");
 }
 
+// --- the sound the menu's volume, Mute and Bleep change is the one ⇧M and ⇧B do ----------------------------
+{
+  const MUTE = { gainDb: 0, muted: true };
+  const muteIn = (entries: MenuEntry[]) => {
+    const m = entries.find((e) => e.kind === "item" && e.id === "mute");
+    return m?.kind === "item" ? m : null;
+  };
+  const wordMenu = (regions: VolumeRegion[]) => timelineMenu({ ...base, regions, target: { kind: "word", wordId: 2, time: 1.2 } });
+  // A word: its words, padded into the pauses either side as the transcript's volume does, not the word alone.
+  eq(muteIn(wordMenu([]))?.command, { type: "words-volume", ids: [2], change: MUTE }, "a word: the words' volume");
+  const asWord = selectionSpans(words, [2], DURATION).map((r, i) => ({ id: i + 1, ...r, ...MUTE }));
+  assert(asWord[0].start < 1.1 && asWord[0].end > 1.9, "padded past the word");
+  assert(muteIn(wordMenu(asWord))?.checked, "muted with its edges: checked");
+  assert(!muteIn(wordMenu([{ id: 1, start: 1.1, end: 1.9, ...MUTE }]))?.checked, "the word alone muted: not all of it");
+  // Words selected (a range marked words): their words too; a range dragged on the track: the range.
+  const wordsRange = baseRange({ start: 1.1, end: 3.4 }, true);
+  eq(muteIn(timelineMenu({ ...base, range: wordsRange, target: { kind: "range" } }))?.command, { type: "words-volume", ids: [2, 3], change: MUTE }, "words selected");
+  const dragged = baseRange({ start: 1.1, end: 3.4 });
+  eq(muteIn(timelineMenu({ ...base, range: dragged, target: { kind: "range" } }))?.command, { type: "range-sound", range: dragged, change: MUTE }, "a range");
+  // A clip with a copy in it: what the copy plays is the clip's sound too (from its source, word 8).
+  const withCopy = placeInsertions([pause(1, 2.5, 1), copyInsertion(3, 1, { start: 8.2, end: 9.5 })], cuts, DURATION);
+  const copyIn = { pauses: withCopy, clock: trackClock(withCopy, DURATION), edit: editClock(cuts, withCopy, NORMAL_SPEED) };
+  const clipMute = muteIn(
+    timelineMenu({ ...base, ...copyIn, regions: [{ id: 1, start: 0, end: 4, ...MUTE }], target: { kind: "clip", index: 0, time: 0.5 } })
+  );
+  assert(clipMute && !clipMute.checked, "its own media muted, the copy's not: not all of it");
+  eq(clipMute.command, { type: "range-sound", range: baseRange({ start: 0, end: 4 }), change: MUTE, clip: 0 }, "the clip's range, copies and all");
+}
+
 // --- the playhead shortcuts ---------------------------------------------------------------
 {
-  const s = { words, clips, pauses, currentTime: 1.5, insertPlayhead: null };
+  const s = { words, clips, pauses, cuts, sceneBoundaries, duration: DURATION, currentTime: 1.5, insertPlayhead: null };
+  eq(playheadCommand("s", s), { type: "split", at: 1.5 }, "S at the playhead");
+  // Inside a pause, the media's time is its point; inside a copy, the source second it shows: elsewhere in the edit.
+  eq(playheadCommand("s", { ...s, currentTime: 2.5, insertPlayhead: { id: 1 } }), null, "S in a pause or copy: nothing");
+  eq(playheadCommand("s", { ...s, currentTime: 4 }), null, "S on a cut's edge: nothing");
+  eq(playheadCommand("s", { ...s, currentTime: 7 }), null, "S on a split: nothing");
   eq(playheadCommand("p", { ...s, currentTime: 2.2 }), { type: "add-pause", at: 2.2, seconds: 1 }, "P between words");
   eq(playheadCommand("p", { ...s, currentTime: 1.2 }), { type: "add-pause", at: 1.1, seconds: 1 }, "P inside a word: its edge");
   eq(playheadCommand("p", { ...s, insertPlayhead: { id: 1 } }), { type: "add-pause", at: 2.5, seconds: 1 }, "P in a pause lengthens it");
@@ -260,7 +297,7 @@ const shortcuts = (entries: MenuEntry[]): Record<string, string> =>
   const actions = new Proxy({} as TimelineActions, { get: (_, key) => log(String(key)) });
   runTimelineCommand({ type: "delete-clip", index: 2 }, actions);
   runTimelineCommand({ type: "add-pause", at: 3, seconds: 2 }, actions);
-  runTimelineCommand({ type: "word-volume", id: 4, change: { gainDb: 0, muted: true, bleep: true } }, actions);
+  runTimelineCommand({ type: "words-volume", ids: [4], change: { gainDb: 0, muted: true, bleep: true } }, actions);
   runTimelineCommand({ type: "restore-cut", index: 0 }, actions);
   eq(
     calls,

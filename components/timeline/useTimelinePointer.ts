@@ -5,6 +5,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
@@ -12,12 +13,13 @@ import { trimEdgeBounds } from "@/lib/edits";
 import { selectPlayheadTrack } from "@/lib/editPlan";
 import { MIN_PAUSE_S, pauseGapNear, wordIndexAt } from "@/lib/insertions";
 import { markerAnchorAt } from "@/lib/markers";
-import { dropPoint, extendRange, movesTo, selectionSpan, snapToEdges, wordsBetween } from "@/lib/rangeSelection";
+import { dropPoint, extendRange, movesTo, snapToEdges, wordsBetween } from "@/lib/rangeSelection";
 import { useEditorStore } from "@/lib/store";
 import { insertionRange, rangeBetween, rangeTrack, type TrackRange } from "@/lib/trackRange";
 import type { ClipSegment, Word } from "@/lib/types";
-import { laneAt, PAUSE_GRIP_PX, type TrackScale } from "./geometry";
-import { timelineTargetAt, type TargetScene, type TimelineTarget } from "./targets";
+import { laneAt, PAUSE_GRIP_PX } from "./geometry";
+import { timelineTargetAt, type TargetScene } from "./targets";
+import { seekToX, selectedSpan, selectTarget } from "./targetSelection";
 
 /** Pixels-per-second above which edge handles appear on words. */
 export const HANDLE_VIS_PPS = 40;
@@ -90,56 +92,18 @@ export interface MoveGhost {
 
 const NO_HOVER: TimelineHover = { clip: null, cut: null, split: null, pause: null, gap: null, movable: false };
 
-/** What a press on the track's background selects (Finder-style: the thing under it). */
-export function selectTarget(target: TimelineTarget): void {
-  const store = useEditorStore.getState();
-  switch (target.kind) {
-    case "pause":
-      store.selectInsertion(target.id);
-      return;
-    case "copy": {
-      const copy = store.insertions.find((i) => i.id === target.id);
-      if (copy) store.setTimeRange(insertionRange(copy));
-      return;
-    }
-    case "cut":
-      store.setSelectedCutIndex(target.index);
-      return;
-    case "word":
-      store.setSelectedWords([target.wordId]);
-      return;
-    case "marker":
-      store.selectMarker(target.id);
-      return;
-    case "range":
-      return;
-    case "clip":
-    case "split":
-    case "empty":
-      store.setTimeRange(null);
-      store.setSelectedClipIndex(target.kind === "clip" ? target.index : null);
-      store.setSelectedCutIndex(null);
-      store.selectInsertion(null);
-      store.selectMarker(null);
-  }
-}
+/** macOS takes Control-click as the secondary click. */
+const CONTROL_CLICK_IS_SECONDARY = typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
 
-/** Move the playhead to track x: into the pause or copy there, or onto the media. */
-export function seekToX(scale: TrackScale, x: number): void {
-  const at = scale.at(x);
-  const store = useEditorStore.getState();
-  if (at.span) store.seekToInsertion(at.span.insertion.id, at.offset);
-  else store.seekTo(at.t);
-}
-
-/** The selection's span on the track (what a drag on it moves). */
-function selectedSpan(scale: TrackScale, clips: readonly ClipSegment[]) {
-  const s = useEditorStore.getState();
-  return selectionSpan(scale.clock, {
-    timeRange: s.timeRange,
-    insertionId: s.selectedInsertionId,
-    clip: clips.find((c) => c.index === s.selectedClipIndex) ?? null,
-  });
+/**
+ * Whether a press is a context click, which the context menu answers: the
+ * secondary button, or on macOS (`controlIsSecondary`) Control with the
+ * primary one, which the browser reports as a primary press before it opens
+ * the menu. Taken as a press too, it would seek and select what's under it,
+ * and the range the menu is for would shrink to a word.
+ */
+export function contextClick(e: { button: number; ctrlKey: boolean }, controlIsSecondary: boolean): boolean {
+  return e.button === 2 || (controlIsSecondary && e.button === 0 && e.ctrlKey);
 }
 
 /**
@@ -158,8 +122,13 @@ function selectedSpan(scale: TrackScale, clips: readonly ClipSegment[]) {
  *   that doesn't move is a click there); a pause's end resizes it, a press
  *   on it selects it with the playhead there. On a touch screen, a tap near
  *   a gap picks it so its grip shows.
- * Each edit is one undo step. `scene` is what hit-testing reads; `scale`
- * maps the pointer to times.
+ * - A double-click on a marker names it.
+ * Each edit is one undo step. One pointer at a time: while one is down, a
+ *   second finger (or another kind of pointer, while one drags) is left out.
+ *   A press the system calls off (`pointercancel`) does no more: a move
+ *   isn't dropped, a click isn't taken; an edit made live as it dragged
+ *   stays as it shows. `scene` is what hit-testing reads; `scale` maps the
+ *   pointer to times.
  */
 export function useTimelinePointer({
   scrollRef,
@@ -180,6 +149,8 @@ export function useTimelinePointer({
 }) {
   const { scale } = scene;
   const dragRef = useRef<Drag | null>(null);
+  /** The kind of pointer (mouse, pen, touch) the drag under way is by. */
+  const dragPointerRef = useRef<string | null>(null);
   const pressRef = useRef<{ x: number; y: number; timer: ReturnType<typeof setTimeout> | null } | null>(null);
   const [dragging, setDragging] = useState<Drag["type"] | null>(null);
   const [hover, setHover] = useState<TimelineHover>(NO_HOVER);
@@ -227,6 +198,11 @@ export function useTimelinePointer({
     [onLongPress]
   );
 
+  /**
+   * The press is over: let go of (`commit`) or call off the drag. Called off
+   * (Esc, `pointercancel`), a click does nothing and a move isn't dropped; an
+   * edit made live as it dragged keeps what it shows, as one undo step.
+   */
   const finish = useCallback(
     (commit: boolean) => {
       cancelLongPress();
@@ -240,19 +216,20 @@ export function useTimelinePointer({
       switch (drag.type) {
         case "pause-open":
           // A click on the gap: seek there, like anywhere else on the track.
-          if (!drag.moved) store.seekTo(drag.point);
-          else store.endGesture();
+          if (drag.moved) store.endGesture();
+          else if (commit) store.seekTo(drag.point);
           return;
         case "select":
           if (!drag.moved && commit) drag.click();
           return;
         case "move":
+          if (!commit) return;
           if (!drag.moved) seekToX(scale, drag.x0);
-          else if (commit && drag.target !== null) store.moveTimeRange(drag.target, drag.range);
+          else if (drag.target !== null) store.moveTimeRange(drag.target, drag.range);
           return;
         case "marker":
           if (drag.moved) store.endGesture();
-          else seekToX(scale, drag.x0);
+          else if (commit) seekToX(scale, drag.x0);
           return;
         case "seek":
         case "range-edge":
@@ -264,8 +241,34 @@ export function useTimelinePointer({
     [cancelLongPress, holdScale, scale]
   );
 
+  /**
+   * Whether a pointer event is the press's to act on: a primary pointer's
+   * (never a second finger's), and while a drag is under way, of the kind of
+   * pointer making it.
+   */
+  const ours = useCallback(
+    (e: PointerEvent | ReactPointerEvent) => e.isPrimary && (!dragRef.current || e.pointerType === dragPointerRef.current),
+    []
+  );
+
+  /**
+   * Whether a press starts anything: only the primary button of a pointer
+   * that's `ours`, and not a context click (`contextClick`). A drag its
+   * pointer left open (the release never came) ends before another starts.
+   */
+  const takePress = useCallback(
+    (e: ReactPointerEvent): boolean => {
+      if (e.button !== 0 || contextClick(e, CONTROL_CLICK_IS_SECONDARY) || !ours(e)) return false;
+      if (dragRef.current) finish(false);
+      return true;
+    },
+    [ours, finish]
+  );
+
   useEffect(() => {
-    const up = () => finish(true);
+    const up = (e: PointerEvent) => {
+      if (ours(e)) finish(e.type === "pointerup");
+    };
     // Esc lets go of a move without moving anything (before the editor's Esc clears the selection).
     const key = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || dragRef.current?.type !== "move") return;
@@ -281,7 +284,7 @@ export function useTimelinePointer({
       window.removeEventListener("pointercancel", up);
       window.removeEventListener("keydown", key, true);
     };
-  }, [finish]);
+  }, [finish, ours]);
 
   /** The gap a grip can open at track x; `tapped` (a finger's tap) takes narrow ones too, which hover leaves to word edges. */
   const gapNear = useCallback(
@@ -332,6 +335,7 @@ export function useTimelinePointer({
 
   const onPointerMove = useCallback(
     (e: ReactPointerEvent) => {
+      if (!ours(e)) return;
       const { x, y } = pointAt(e.clientX, e.clientY);
       const press = pressRef.current;
       if (press) {
@@ -449,7 +453,7 @@ export function useTimelinePointer({
         }
       }
     },
-    [pointAt, hoverAt, scale, scene, cancelLongPress, edgeScroll]
+    [ours, pointAt, hoverAt, scale, scene, cancelLongPress, edgeScroll]
   );
 
   const onPointerLeave = useCallback(() => {
@@ -461,10 +465,12 @@ export function useTimelinePointer({
    * a handle can unmount mid-drag (the pause grip hides once a drag starts,
    * chips and marks scrolled out of view are culled), and its capture would
    * go with it — moves outside the timeline, and the release, would be lost.
+   * (So clicks and double-clicks land on the scroller: `onDoubleClick`.)
    */
   const begin = useCallback(
     (e: ReactPointerEvent, drag: Drag) => {
       dragRef.current = drag;
+      dragPointerRef.current = e.pointerType;
       setDragging(drag.type);
       setHover(NO_HOVER);
       (scrollRef.current ?? (e.currentTarget as HTMLElement)).setPointerCapture(e.pointerId);
@@ -472,11 +478,20 @@ export function useTimelinePointer({
     [scrollRef]
   );
 
+  /**
+   * A double-click names the marker under it. The scroller has the pointer
+   * through each press (`begin`), so the double-click comes to it, not to
+   * the marker: what's under the pointer says which marker it was.
+   */
+  const onDoubleClick = useCallback((e: ReactMouseEvent) => {
+    const marker = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>("[data-marker]");
+    if (marker) useEditorStore.getState().editMarkerName(Number(marker.dataset.marker));
+  }, []);
+
   const onBackgroundPointerDown = useCallback(
     (e: ReactPointerEvent) => {
-      if (e.button !== 0) return;
       // Handles, chips and marks start their own drags.
-      if ((e.target as HTMLElement).closest("[data-tl-interactive]")) return;
+      if ((e.target as HTMLElement).closest("[data-tl-interactive]") || !takePress(e)) return;
       const { x, y } = pointAt(e.clientX, e.clientY);
       const lane = laneAt(y);
       const u = x / scale.pps;
@@ -516,7 +531,7 @@ export function useTimelinePointer({
       seekToX(scale, x);
       armLongPress(e);
     },
-    [pointAt, scene, scale, begin, armLongPress, gapNear]
+    [takePress, pointAt, scene, scale, begin, armLongPress, gapNear]
   );
 
   /**
@@ -525,7 +540,7 @@ export function useTimelinePointer({
    */
   const startChipPress = useCallback(
     (e: ReactPointerEvent, word: Word) => {
-      if (e.button !== 0) return;
+      if (!takePress(e)) return;
       e.stopPropagation();
       setTappedGap(null);
       const store = useEditorStore.getState();
@@ -552,51 +567,50 @@ export function useTimelinePointer({
       });
       armLongPress(e);
     },
-    [pointAt, scene.words, scale, begin, armLongPress, gapNear]
+    [takePress, pointAt, scene.words, scale, begin, armLongPress, gapNear]
   );
 
   const startRangeEdge = useCallback(
     (e: ReactPointerEvent, edge: "start" | "end") => {
-      if (e.button !== 0) return;
       const range = useEditorStore.getState().timeRange;
       const span = range ? rangeTrack(scale.clock, range) : null;
-      if (!span) return;
+      if (!span || !takePress(e)) return;
       e.stopPropagation();
       e.preventDefault();
       begin(e, { type: "range-edge", fixed: edge === "start" ? span.end : span.start });
     },
-    [begin, scale]
+    [takePress, begin, scale]
   );
 
   /** A press on a marker selects it; a drag moves it, a click puts the playhead there, a long touch opens its menu. */
   const startMarkerDrag = useCallback(
     (e: ReactPointerEvent, id: number) => {
-      if (e.button !== 0) return;
+      if (!takePress(e)) return;
       e.stopPropagation();
       const { x } = pointAt(e.clientX, e.clientY);
       useEditorStore.getState().selectMarker(id);
       begin(e, { type: "marker", id, x0: x, moved: false });
       armLongPress(e, id);
     },
-    [pointAt, begin, armLongPress]
+    [takePress, pointAt, begin, armLongPress]
   );
 
   /** A press on a pause selects it and puts the playhead in it, where pressed; a long touch opens its menu. */
   const startPausePress = useCallback(
     (e: ReactPointerEvent, id: number) => {
-      if (e.button !== 0) return;
+      if (!takePress(e)) return;
       e.stopPropagation();
       setTappedGap(null);
       useEditorStore.getState().selectInsertion(id);
       seekToX(scale, pointAt(e.clientX, e.clientY).x);
       armLongPress(e);
     },
-    [scale, pointAt, armLongPress]
+    [takePress, scale, pointAt, armLongPress]
   );
 
   const startCopyTrim = useCallback(
     (e: ReactPointerEvent, id: number, edge: "start" | "end") => {
-      if (e.button !== 0) return;
+      if (!takePress(e)) return;
       const copy = useEditorStore.getState().insertions.find((i) => i.id === id);
       if (!copy || copy.fill.kind !== "range") return;
       e.stopPropagation();
@@ -608,21 +622,23 @@ export function useTimelinePointer({
       const { x } = pointAt(e.clientX, e.clientY);
       begin(e, { type: "copy-trim", id, edge, x0: x, start0: copy.fill.start, end0: copy.fill.end, rate: copy.fill.rate });
     },
-    [begin, scale, holdScale, pointAt]
+    [takePress, begin, scale, holdScale, pointAt]
   );
 
   const startWordDrag = useCallback(
     (e: ReactPointerEvent, word: Word, edge: "start" | "end") => {
+      if (!takePress(e)) return;
       e.stopPropagation();
       e.preventDefault();
       useEditorStore.getState().beginGesture();
       begin(e, { type: "word", wordId: word.id, edge, origStart: word.start, origEnd: word.end });
     },
-    [begin]
+    [takePress, begin]
   );
 
   const startTrimDrag = useCallback(
     (e: ReactPointerEvent, clip: ClipSegment, edge: "in" | "out") => {
+      if (!takePress(e)) return;
       e.stopPropagation();
       e.preventDefault();
       const store = useEditorStore.getState();
@@ -634,25 +650,24 @@ export function useTimelinePointer({
       const { lo, hi } = trimEdgeBounds(clip, edge, scene.cuts as { start: number; end: number }[]);
       begin(e, { type: "trim", edge, time: edge === "in" ? clip.start : clip.end, lo, hi });
     },
-    [begin, scene.cuts]
+    [takePress, begin, scene.cuts]
   );
 
   const startPauseOpen = useCallback(
     (e: ReactPointerEvent, point: number) => {
-      if (e.button !== 0) return;
+      if (!takePress(e)) return;
       e.stopPropagation();
       e.preventDefault();
       holdScale(scale.clock.length);
       begin(e, { type: "pause-open", point, x0: scale.x(point, "before"), id: null, moved: false });
     },
-    [begin, scale, holdScale]
+    [takePress, begin, scale, holdScale]
   );
 
   const startPauseResize = useCallback(
     (e: ReactPointerEvent, id: number) => {
-      if (e.button !== 0) return;
       const span = scale.clock.span(id);
-      if (!span) return;
+      if (!span || !takePress(e)) return;
       e.stopPropagation();
       e.preventDefault();
       const store = useEditorStore.getState();
@@ -661,7 +676,7 @@ export function useTimelinePointer({
       holdScale(scale.clock.length);
       begin(e, { type: "pause-resize", id, x0: span.start * scale.pps });
     },
-    [begin, scale, holdScale]
+    [takePress, begin, scale, holdScale]
   );
 
   return {
@@ -674,6 +689,7 @@ export function useTimelinePointer({
     tappedGap,
     pointAt,
     onBackgroundPointerDown,
+    onDoubleClick,
     onPointerMove,
     onPointerLeave,
     startChipPress,

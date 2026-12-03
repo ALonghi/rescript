@@ -16,7 +16,8 @@ const PIN_PX = 2;
 /**
  * The edit's markers, on the ruler where they play: a pin and the name,
  * running up to the next marker. A press selects one (and the playhead goes
- * there), a drag moves it, a double-click or Return names it in place; the
+ * there), a drag moves it, a double-click (the timeline's pointer handling:
+ * the press has the pointer captured) or Return names it in place; the
  * selected one draws a line down through the track. Each is a stop for Tab,
  * which selects it and scrolls it into view: all of them are drawn, in view
  * or not, so Tab reaches every one and the focused one never goes away under
@@ -78,7 +79,6 @@ function TimelineMarkers({
               aria-pressed={selected}
               title={m.name || undefined}
               onPointerDown={(e) => onMarkerDown(e, m.id)}
-              onDoubleClick={() => useEditorStore.getState().editMarkerName(m.id)}
               // From the keyboard: Tab reaches it (and selects it), Return names it; ⌫ and ⇧F10 act on the selection.
               onFocus={(e) => {
                 if (useEditorStore.getState().selectedMarkerId !== m.id) useEditorStore.getState().selectMarker(m.id);

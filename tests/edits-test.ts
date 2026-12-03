@@ -296,6 +296,23 @@ function nearly(a: number, b: number, eps = 1e-3) {
   assert(nearly(next![0].end, 0.55), "hello keeps its audio");
 }
 
+// --- A word-edge drag replaces only the words it moves (the rest stay the same objects) ---
+{
+  const words = [word(1, "a", 0, 0.4), word(2, "b", 0.5, 0.9), word(3, "c", 1.0, 1.4), word(4, "d", 1.5, 1.9)];
+  // b's end dragged into c: c's start gives way.
+  const next = applyWordBounds(words, 2, 0.5, 1.2, 2)!;
+  assert(next !== null && next !== words, "a new array");
+  assert(next[0] === words[0] && next[3] === words[3], "the words it leaves alone are the same objects");
+  assert(next[1] !== words[1] && nearly(next[1].end, 1.2), "the dragged word is new");
+  assert(next[2] !== words[2] && nearly(next[2].start, 1.2), "and so is the neighbour it pushed");
+  assert(words[1].end === 0.9 && words[2].start === 1.0, "the words passed in are left as they were");
+  // Its own bounds as they were, a neighbour still overlapping it: only that neighbour changes.
+  const bleed = [word(1, "hello", 0, 0.55), word(2, "uh", 0.45, 0.7), word(3, "x", 0.8, 1)];
+  const tidied = applyWordBounds(bleed, 2, 0.45, 0.7, 2)!;
+  assert(tidied[1] === bleed[1] && tidied[2] === bleed[2], "the dragged word itself unchanged: kept");
+  assert(tidied[0] !== bleed[0] && nearly(tidied[0].end, 0.45), "hello's end given back");
+}
+
 // --- Restoring a cut range undeletes words and shrinks manual cuts ---
 {
   const words = [

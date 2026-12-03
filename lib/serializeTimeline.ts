@@ -18,7 +18,8 @@
  * - Reaper: speed as the item's play rate (pitch kept), pauses as gaps,
  *   markers as project markers.
  * - AAF (Pro Tools): pauses as Filler. No speed: a clip keeps its place and
- *   length, its source playing at 1× (time-stretch it there).
+ *   length, its source playing at 1× (time-stretch it there); where a slowed
+ *   clip's source runs out before its place does, the rest is Filler.
  * - Samplitude EDL, Blender: no speed either, as AAF. Blender holds the frame
  *   through a pause, and where a slowed clip's source runs out before its
  *   place does (lib/blend/writeBlend.ts); Samplitude leaves a gap.
@@ -293,8 +294,18 @@ export function serializeTimelineXml(
   return addFcpxmlExtras(stripFcpxmlModDate(writeFCPXML(timeline)), spine, markers, fps, options.duration);
 }
 
-function escapeRppString(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+/**
+ * A string as one RPP token, quoted the way REAPER writes it (WDL's
+ * `makeEscapedConfigString`). RPP has no escapes: a quoted token runs to the
+ * next of its own quote, and a backslash is just a backslash. So it takes
+ * `"`, or `'` when it holds a `"`, or a backtick when it holds both; holding
+ * all three, it's backticked with its own backticks made `'`. A line break
+ * would end the line, so it's a space.
+ */
+function rppString(value: string): string {
+  const text = value.replace(/[\r\n]+/g, " ");
+  const quote = ['"', "'", "`"].find((q) => !text.includes(q));
+  return quote ? `${quote}${text}${quote}` : `\`${text.replace(/`/g, "'")}\``;
 }
 
 function makeGuid(): string {
@@ -342,7 +353,7 @@ export function serializeReaperRpp(options: TimelineExportOptions): string {
     `  <NOTES 0 0`,
     `  >`,
     `  <TRACK ${trackGuid}`,
-    `    NAME "${escapeRppString(name)}"`,
+    `    NAME ${rppString(name)}`,
     `    PEAKCOL 16576`,
     `    BEAT -1`,
     `    AUTOMODE 0`,
@@ -367,7 +378,7 @@ export function serializeReaperRpp(options: TimelineExportOptions): string {
 
   // Project markers, ahead of the track.
   (options.markers ?? []).forEach((m, i) => {
-    lines.splice(6 + i, 0, `  MARKER ${i + 1} ${m.start} "${escapeRppString(m.name)}" 0 0 1`);
+    lines.splice(6 + i, 0, `  MARKER ${i + 1} ${m.start} ${rppString(m.name)} 0 0 1`);
   });
   let timelinePos = 0;
   keepRanges.forEach((range, index) => {
@@ -389,14 +400,14 @@ export function serializeReaperRpp(options: TimelineExportOptions): string {
       `      SEL 0`,
       `      IGUID ${itemGuid}`,
       `      IID ${index + 1}`,
-      `      NAME "${escapeRppString(itemName)}"`,
+      `      NAME ${rppString(itemName)}`,
       `      VOLPAN 1 0 1 -1`,
       `      SOFFS ${range.start}`,
       `      PLAYRATE ${rate} 1 0 -1 0 0.0025`,
       `      CHANMODE 0`,
       `      GUID ${itemGuid}`,
       `      <SOURCE ${sourceKind}`,
-      `        FILE "${escapeRppString(mediaFileName)}"`,
+      `        FILE ${rppString(mediaFileName)}`,
       `      >`,
       `    >`
     );
@@ -423,6 +434,7 @@ export function serializeSamplitudeEdl(options: TimelineExportOptions): string {
   }
 
   const rate = Math.round(audioRate);
+  const mediaSamples = Math.max(1, Math.round(options.duration * rate));
   const title =
     projectName || mediaFileName.replace(/\.[^.]+$/, "") || "Rescript Edit";
   const lines: string[] = [
@@ -455,9 +467,14 @@ export function serializeSamplitudeEdl(options: TimelineExportOptions): string {
     const { range } = item;
     const index = clipIndex++;
     const lengthSamples = samples[i];
-    const recordIn = Math.round(range.start * rate);
-    const playOut = playIn + lengthSamples;
-    const recordOut = recordIn + lengthSamples;
+    // Its source from its start at 1× (`range.end`, at its timeline length), never past the media's
+    // last sample: where only rounding reaches past it, the clip starts that much earlier; where a
+    // slowed clip's source runs out before its place does, the clip stops there and the rest is a gap.
+    const first = Math.round(range.start * rate);
+    const inside = range.end <= options.duration + 1e-6;
+    const recordIn = Math.max(0, Math.min(first, inside ? mediaSamples - lengthSamples : mediaSamples - 1));
+    const recordOut = Math.min(recordIn + lengthSamples, mediaSamples);
+    const playOut = playIn + (recordOut - recordIn);
     const clipName = `${mediaFileName} ${index + 1}`.replace(/"/g, "'");
     lines.push(
       [
@@ -471,7 +488,7 @@ export function serializeSamplitudeEdl(options: TimelineExportOptions): string {
         `"${clipName}"`,
       ].join(" ")
     );
-    playIn = playOut;
+    playIn += lengthSamples;
   });
 
   return lines.join("\n") + "\n";
@@ -481,7 +498,7 @@ export async function serializeTimelineAaf(
   options: TimelineExportOptions
 ): Promise<Blob> {
   return writeAafComposition({
-    items: aafItems(options.keepRanges),
+    items: aafItems(options.keepRanges, options.duration),
     duration: options.duration,
     mediaFileName: options.mediaFileName,
     frameRate: options.frameRate,
@@ -492,14 +509,26 @@ export async function serializeTimelineAaf(
 
 /**
  * What an AAF composition plays, in order: each range as a clip at its
- * timeline length (AAF carries no speed here), each pause as Filler.
+ * timeline length (AAF carries no speed here), its source at 1× from its
+ * start, and each pause as Filler. A slowed clip's source can run out before
+ * its place does: it plays to the media's end (`mediaSeconds`), and the rest
+ * of its place is Filler — one with the pause after it, if there is one.
  */
-export function aafItems(ranges: readonly HeldRange[]): AafItem[] {
+export function aafItems(ranges: readonly HeldRange[], mediaSeconds: number): AafItem[] {
   const out: AafItem[] = [];
+  const filler = (length: number) => {
+    const last = out[out.length - 1];
+    if (last?.kind === "filler") last.length += length;
+    else out.push({ kind: "filler", length });
+  };
   for (const r of ranges) {
-    if (r.holdBefore) out.push({ kind: "filler", length: r.holdBefore.seconds });
-    out.push({ kind: "clip", start: r.start, length: timelineLength(r) });
-    if (r.holdAfter) out.push({ kind: "filler", length: r.holdAfter.seconds });
+    if (r.holdBefore) filler(r.holdBefore.seconds);
+    const length = timelineLength(r);
+    const played = Math.min(length, Math.max(0, mediaSeconds - r.start));
+    out.push({ kind: "clip", start: r.start, length: played });
+    // Past the media's end by more than a rounding error.
+    if (length - played > 1e-6) filler(length - played);
+    if (r.holdAfter) filler(r.holdAfter.seconds);
   }
   return out;
 }

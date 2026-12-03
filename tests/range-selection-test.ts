@@ -295,7 +295,7 @@ async function throughTheStore() {
 async function wordsAndThePlayhead() {
   const { useEditorStore } = await import("../lib/store");
   const { actionRange, deleteSelection, playAroundWindow, runClipAction } = await import("../components/timeline/clipActions");
-  const { selectTarget } = await import("../components/timeline/useTimelinePointer");
+  const { selectTarget } = await import("../components/timeline/targetSelection");
   const { spanX, trackScale } = await import("../components/timeline/geometry");
   const { selectEditClock, selectPlacedInsertions, selectPlayheadEdited, selectPlayheadTrack, selectSequence, selectTrackClock } =
     await import("../lib/editPlan");
@@ -360,8 +360,124 @@ async function wordsAndThePlayhead() {
   console.log("playhead side: ok");
 }
 
+// --- the keys do what the menu shows: S, ⇧M, Shift+F10's ⌫; the skips; Control-click on a Mac --------------------
+async function keysAsShown() {
+  const { useEditorStore } = await import("../lib/store");
+  const { deleteSelection, runClipAction, skipPlayhead } = await import("../components/timeline/clipActions");
+  const { keyboardTarget, selectTarget } = await import("../components/timeline/targetSelection");
+  const { runTimelineCommand } = await import("../components/timeline/timelineCommands");
+  const { contextClick } = await import("../components/timeline/useTimelinePointer");
+  const { trackScale } = await import("../components/timeline/geometry");
+  const { selectCuts, selectEditClock, selectPlacedInsertions, selectPlayheadEdited, selectSequence, selectTrackClock } =
+    await import("../lib/editPlan");
+  type Target = Parameters<typeof selectTarget>[0];
+  const s = () => useEditorStore.getState();
+  const clipsNow = () => getClipSegments(getKeepRanges(selectCuts(s()), s().duration), s().sceneBoundaries);
+  /** The context menu for `target`, as the timeline decides it from the store (Timeline's menuEntries). */
+  const menuFor = (target: Target) => {
+    const st = s();
+    return timelineMenu({
+      target,
+      words: st.words,
+      clips: clipsNow(),
+      cuts: selectCuts(st),
+      sceneBoundaries: st.sceneBoundaries,
+      pauses: selectPlacedInsertions(st),
+      regions: st.volumeRegions,
+      duration: st.duration,
+      playhead: st.insertPlayhead ? null : st.currentTime,
+      range: st.timeRange,
+      markers: st.markers,
+      clock: selectTrackClock(st),
+      edit: selectEditClock(st),
+      editedLength: selectSequence(st).length,
+    });
+  };
+  const item = (entries: MenuEntry[], id: string) => entries.find((e) => e.kind === "item" && e.id === id) as Extract<MenuEntry, { kind: "item" }> | undefined;
+  const regions = () => s().volumeRegions.map((r) => [r.start, r.end, r.muted, !!r.bleep]);
+  s().setWords(words.map((w) => ({ ...w, deleted: false })));
+  useEditorStore.setState({ volumeRegions: [] });
+
+  // S inside a copy (the media's time is the source second it shows) or a pause (its point): no split elsewhere.
+  s().setTimeRange(baseRange({ start: 2.6, end: 3.4 }));
+  assert(runClipAction("duplicate", s()), "a copy of word 3, played after it");
+  const copy = s().insertions.find((i) => i.fill.kind === "range")!;
+  s().seekToInsertion(copy.id, 0.4);
+  near(s().currentTime, 3, "inside the copy: its source second");
+  assert(!runClipAction("split", s()) && s().sceneBoundaries.length === 0, "S in a copy: nothing split at its source");
+  const pauseId = s().addPause(5.1, 1)!;
+  s().seekToInsertion(pauseId, 0.5);
+  assert(!runClipAction("split", s()) && s().sceneBoundaries.length === 0, "S in a pause: nothing split at its point");
+  s().seekTo(1.5);
+  assert(runClipAction("split", s()) && s().sceneBoundaries.some((b) => Math.abs(b.time - 1.5) < 1e-9), "S on the recording: there");
+
+  // Back / Forward 5 s from inside the copy: through the edit, from where the playhead is in it.
+  s().seekToInsertion(copy.id, 0.4);
+  const inCopy = selectPlayheadEdited(s());
+  skipPlayhead(s(), 5);
+  near(selectPlayheadEdited(s()), inCopy + 5, "5 s on in the edit");
+  skipPlayhead(s(), -5);
+  near(selectPlayheadEdited(s()), inCopy, "and 5 s back: in the copy again");
+  eq(s().insertPlayhead?.id, copy.id, "at the same spot in it");
+  skipPlayhead(s(), -60);
+  near(selectPlayheadEdited(s()), 0, "no further back than the start");
+
+  // Shift+F10 with nothing selected: the menu's on what's at the playhead, selected (as a right-click selects), so ⌫ does
+  // what its entry shows ⌫ for: the pause the playhead is in; the clip under it.
+  s().setTimeRange(null);
+  const scene = () => ({ scale: trackScale(selectTrackClock(s()), 100), words: s().words, clips: clipsNow(), cuts: selectCuts(s()), splits: [] });
+  s().seekToInsertion(pauseId, 0.5);
+  const onPause = keyboardTarget(s(), scene());
+  eq(onPause, { kind: "pause", id: pauseId }, "the pause the playhead is in");
+  eq(item(menuFor(onPause), "delete-pause")?.shortcut, "⌫", "its menu shows ⌫ on Delete Pause");
+  selectTarget(onPause);
+  assert(deleteSelection(s()) && !s().insertions.some((i) => i.id === pauseId), "⌫: the pause goes");
+  s().seekTo(6);
+  const onClip = keyboardTarget(s(), scene());
+  assert(onClip.kind === "clip", "the clip under the playhead");
+  selectTarget(onClip);
+  const clipCount = clipsNow().length;
+  assert(deleteSelection(s()) && clipsNow().length === clipCount - 1, "⌫: the clip goes, as Delete Clip shows");
+  s().undo();
+
+  // A word muted from its menu, then ⇧M: back on in full, the edges the menu muted with it; and the other way round.
+  const word4: Target = { kind: "word", wordId: 4, time: 3.6 };
+  selectTarget(word4);
+  const mute = item(menuFor(word4), "mute")!;
+  eq(mute.shortcut, "⇧M", "Mute shows ⇧M");
+  runTimelineCommand(mute.command, s());
+  assert(regions().length > 0, "muted from the menu");
+  assert(runClipAction("mute", s()) && !s().volumeRegions.some((r) => r.muted), "⇧M: back on, no slivers either side");
+  assert(runClipAction("mute", s()) && item(menuFor(word4), "mute")?.checked, "⇧M, then the menu: muted, all of it");
+  runTimelineCommand(item(menuFor(word4), "mute")!.command, s());
+  eq(regions().filter((r) => r[2]), [], "and the menu brings it all back");
+
+  // A clip with a copy in it (word 8, played between words 1 and 2 in the clip up to the split at 1.5): the menu's
+  // Mute and ⇧M both take the copy's source too.
+  const id = s().nextInsertionId;
+  useEditorStore.setState({ volumeRegions: [], insertions: [...s().insertions, copyInsertion(id, 1, { start: 8.2, end: 9.5 })], nextInsertionId: id + 1 });
+  const clip: Target = { kind: "clip", index: 0, time: 0.5 };
+  selectTarget(clip);
+  runTimelineCommand(item(menuFor(clip), "mute")!.command, s());
+  const viaMenu = regions();
+  eq(viaMenu, [[0, 1.5, true, false], [8.2, 9.5, true, false]], "the clip and the copy's source (word 8) muted");
+  eq(s().selectedClipIndex, 0, "the clip still selected");
+  s().seekTo(6);
+  assert(runClipAction("mute", s()) && !s().volumeRegions.some((r) => r.muted), "⇧M: back on, copy's source and all");
+  eq(s().selectedClipIndex, 0, "and still selected");
+  assert(runClipAction("mute", s()), "⇧M again");
+  eq(regions(), viaMenu, "⇧M: the same as the menu's Mute");
+
+  // On a Mac, Control-click is the context click: the press itself doesn't seek or select.
+  assert(contextClick({ button: 0, ctrlKey: true }, true), "Control-click on a Mac: a context click");
+  assert(!contextClick({ button: 0, ctrlKey: true }, false), "elsewhere: a click");
+  assert(!contextClick({ button: 0, ctrlKey: false }, true) && contextClick({ button: 2, ctrlKey: false }, false), "the buttons");
+  console.log("keys as shown: ok");
+}
+
 void throughTheStore()
   .then(wordsAndThePlayhead)
+  .then(keysAsShown)
   .then(() => console.log("ALL RANGE SELECTION TESTS PASSED"))
   .catch((err) => {
     console.error(err);

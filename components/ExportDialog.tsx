@@ -23,7 +23,15 @@ import {
 import { AUDIO_FORMATS, VIDEO_FORMATS, VIDEO_RESOLUTIONS } from "./exportDialog/options";
 import CaptionOptions, { useClearRenderOnCaptionChange } from "./exportDialog/CaptionOptions";
 import AudioOptions, { useClearRenderOnAudioChange } from "./exportDialog/AudioOptions";
-import { exportBaseName, exportView, mediaExportFileName, resolveExportTab, type ExportTab } from "./exportDialog/exportRules";
+import {
+  exportBaseName,
+  exportView,
+  mediaExportFileName,
+  resolveExportTab,
+  writesChapters,
+  type ExportTab,
+} from "./exportDialog/exportRules";
+import type { TimelineExportFormat } from "@/lib/serializeTimeline";
 import OptionGroup from "./exportDialog/OptionGroup";
 import ChaptersTab from "./exportDialog/ChaptersTab";
 import TimelineTab from "./exportDialog/TimelineTab";
@@ -81,6 +89,8 @@ export default function ExportDialog() {
     pickedResolution ??
     defaultExportResolution(sourceVideo?.videoWidth ?? 0, sourceVideo?.videoHeight ?? 0);
   const [audioFormat, setAudioFormat] = useState<AudioExportFormat>("m4a");
+  // The timeline tab's format: here, as whether it writes markers decides the Chapters count above the tabs.
+  const [timelineFormat, setTimelineFormat] = useState<TimelineExportFormat>("resolve");
   const [timelineBusy, setTimelineBusy] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -296,9 +306,7 @@ export default function ExportDialog() {
       {localizeRuntimeMessage(error, t)}
     </p>
   );
-  // Chapters go into rendered media (not WAV, which has nowhere to put them) and interchange files.
-  const carriesChapters =
-    hasChapters && (activeTab === "video" || activeTab === "timeline" || (activeTab === "audio" && audioFormat !== "wav"));
+  const carriesChapters = hasChapters && writesChapters(activeTab, { audio: audioFormat, timeline: timelineFormat });
 
   return (
     <ModalDialog
@@ -402,6 +410,8 @@ export default function ExportDialog() {
               sourceFrameRate,
               chapters,
             }}
+            format={timelineFormat}
+            onFormat={setTimelineFormat}
             errorLine={errorLine}
             onError={setError}
             onBusy={setTimelineBusy}

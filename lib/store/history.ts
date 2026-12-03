@@ -3,19 +3,22 @@
  * returns the update to apply (or null for "nothing to do"), so the store's
  * actions stay one line and this bookkeeping is tested without zustand.
  * Hides the snapshot cap, gesture coalescing (one undo step per drag),
- * dropping an edit or a gesture that changed nothing, clearing the
- * selection, keeping the playhead out of a pause or copy that's gone (and
- * within one that got shorter) and the markers out of one too (every edit
- * and every undo goes through here), and each step's name ("Split Clip",
- * "Add Pause"), which the undo and redo buttons and the desktop Edit menu
- * show.
+ * dropping an edit or a gesture that changed nothing (a drag that changes
+ * nothing leaves redo as it was), clearing the selection, carrying what's
+ * inside a pause or copy an edit changes — the markers and the playhead
+ * together, where the edit's carry takes them (lib/insertionCarry.ts): out of
+ * one that's gone, within one that got shorter, on the second a copy plays
+ * (every edit and every undo goes through here) — and each step's name
+ * ("Split Clip", "Add Pause"), which the undo and redo buttons and the
+ * desktop Edit menu show.
  *
  * Names: an edit names itself (`commitEdit`'s label), unless it runs inside
  * {@link labelled}, whose name wins — "Remove Silences" is many cuts, but one
  * step called that. A drag's step takes the name of the first edit it makes.
  */
 import type { MessageKey } from "../i18n/messages/en";
-import { anchoredMarkers } from "../markers";
+import { editCarry, type Carry } from "../insertionCarry";
+import { anchoredMarkers, carryMarkers } from "../markers";
 import { playheadAfterEdit, type Playhead } from "../sequencePlayback";
 import type { EditSnapshot, Insertion } from "../types";
 
@@ -25,6 +28,11 @@ export type EditLabel = Extract<MessageKey, `history.${string}`>;
 /** What an undo step needs: the state to go back to, and what it's called. */
 export interface HistoryEntry extends EditSnapshot {
   label: EditLabel;
+  /**
+   * A drag's entry, once its first change took the redo steps away: those
+   * steps, back should the drag end where it began.
+   */
+  heldRedo?: HistoryEntry[];
 }
 
 /**
@@ -75,10 +83,14 @@ export function labelled<T>(label: EditLabel, edit: () => T): T {
   }
 }
 
+/** The undo stack within the cap: the oldest entries past it dropped. */
+function capped(past: HistoryEntry[]): HistoryEntry[] {
+  return past.length > MAX_UNDO_STEPS ? past.slice(past.length - MAX_UNDO_STEPS) : past;
+}
+
 /** Append to the undo stack, dropping the oldest entries past the cap. */
 export function pushHistory(past: HistoryEntry[], entry: HistoryEntry): HistoryEntry[] {
-  const next = [...past, entry];
-  return next.length > MAX_UNDO_STEPS ? next.slice(next.length - MAX_UNDO_STEPS) : next;
+  return capped([...past, entry]);
 }
 
 export function snapshotOf(s: EditSnapshot): EditSnapshot {
@@ -122,14 +134,16 @@ export function gestureOrigin(s: Pick<HistoryState, "gestureActive" | "past">): 
 /**
  * Whether two snapshot values say the same thing: arrays and plain objects
  * member by member (an absent member and an undefined one alike), anything
- * else by identity. Shared members are skipped at the cost of a comparison.
+ * else by identity. Identity first: an edit keeps the members it leaves alone
+ * (a word-edge drag replaces one word of thousands), so only the members that
+ * aren't the same object are compared further.
  */
 export function sameValue(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
   if (Array.isArray(a) || Array.isArray(b)) {
     if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) if (!sameValue(a[i], b[i])) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i] && !sameValue(a[i], b[i])) return false;
     return true;
   }
   const x = a as Record<string, unknown>;
@@ -165,19 +179,32 @@ function settle<T extends object>(s: HistoryState, next: T): { edit: Partial<T>;
   return { edit: edit as Partial<T>, changed };
 }
 
-/** `next` with the markers inside a pause or copy it takes away back on the recording (lib/markers.ts). */
-function keepMarkers<T extends object>(s: HistoryState, next: T): T {
-  const { insertions, markers = s.markers } = next as Partial<EditSnapshot>;
-  if (!insertions || insertions === s.insertions) return next;
-  const kept = anchoredMarkers(markers, insertions);
-  return kept === markers ? next : { ...next, markers: kept };
+/**
+ * Where the points inside the pauses and copies go when the insertions change
+ * from the state's to `next`: where the edit's own `carry` says, else by the
+ * rules every edit follows (lib/insertionCarry.ts `editCarry`). Null when they
+ * don't change.
+ */
+function movesOf(s: HistoryState, next: readonly Insertion[] | undefined, carry?: Carry): Carry | null {
+  return next && next !== s.insertions ? editCarry(s.insertions, next, carry) : null;
 }
 
-/** The playhead update for insertions changing to `next` (none when it stands). */
-function keepPlayhead(s: HistoryState, next: readonly Insertion[] | undefined): Partial<Playhead> {
-  if (!next || !s.insertPlayhead) return {};
+/**
+ * `next` with the markers inside the pauses and copies it changes where
+ * `moves` takes them (lib/markers.ts). Markers the edit sets itself are where
+ * it put them, unless that's inside one that's gone.
+ */
+function keepMarkers<T extends object>(s: HistoryState, next: T, moves: Carry): T {
+  const { insertions = s.insertions, markers } = next as Partial<EditSnapshot>;
+  const kept = markers ? anchoredMarkers(markers, insertions) : carryMarkers(s.markers, moves, insertions);
+  return kept === (markers ?? s.markers) ? next : { ...next, markers: kept };
+}
+
+/** The playhead update for insertions changing to `next`: where `moves` takes it, as it takes the markers (none when it stands). */
+function keepPlayhead(s: HistoryState, next: readonly Insertion[] | undefined, moves: Carry | null): Partial<Playhead> {
+  if (!next || !moves || !s.insertPlayhead) return {};
   const head = { currentTime: s.currentTime ?? 0, insertPlayhead: s.insertPlayhead };
-  return playheadAfterEdit(head, s.insertions, next) ?? {};
+  return playheadAfterEdit(head, s.insertions, next, moves) ?? {};
 }
 
 /** What an edit sets: what it changes, the stacks, and the markers and playhead it keeps valid. */
@@ -188,47 +215,63 @@ export type CommittedEdit<T> = Partial<T> &
 
 /**
  * An edit called `label`: `next` plus the undo entry for the state before it.
- * During a gesture the entry `beginGesture` pushed already covers it; the
- * gesture's first edit names that entry. One that changes nothing an undo
- * would take back (the same content, if not the same arrays) makes no step,
- * and leaves redo as it was; the rest of it (a selection) still applies.
+ * `carry` says where what was inside the pauses and copies it splits, trims,
+ * re-speeds or moves went (lib/insertionCarry.ts); the markers and the
+ * playhead go there together. During a gesture the entry `beginGesture`
+ * pushed already covers it; the gesture's first change names that entry and
+ * takes the redo steps away, held with it in case the gesture ends where it
+ * began. One that changes nothing an undo would take back (the same content,
+ * if not the same arrays) makes no step, and leaves redo as it was; the rest
+ * of it (a selection) still applies.
  */
-export function commitEdit<T extends object>(s: HistoryState, next: T, label: EditLabel): CommittedEdit<T> {
+export function commitEdit<T extends object>(
+  s: HistoryState,
+  next: T,
+  label: EditLabel,
+  carry?: Carry
+): CommittedEdit<T> {
   const name = outerLabel ?? label;
-  const { edit, changed } = settle(s, keepMarkers(s, next));
-  const update = { ...edit, ...keepPlayhead(s, (edit as Partial<EditSnapshot>).insertions) };
+  const moves = movesOf(s, (next as Partial<EditSnapshot>).insertions, carry);
+  const { edit, changed } = settle(s, moves ? keepMarkers(s, next, moves) : next);
+  const update = { ...edit, ...keepPlayhead(s, (edit as Partial<EditSnapshot>).insertions, moves) };
   if (!changed) return update;
   if (!s.gestureActive) return { past: pushHistory(s.past, entryOf(s, name)), future: [], ...update };
   const top = s.past[s.past.length - 1];
-  if (top && top.label === UNNAMED && name !== UNNAMED) {
-    return { past: [...s.past.slice(0, -1), { ...top, label: name }], future: [], ...update };
-  }
-  return { future: [], ...update };
+  if (!top) return { future: [], ...update };
+  const named = top.label === UNNAMED ? name : top.label;
+  if (named === top.label && s.future.length === 0) return update;
+  const held = s.future.length > 0 ? { heldRedo: s.future } : {};
+  return { past: [...s.past.slice(0, -1), { ...top, label: named, ...held }], future: [], ...update };
 }
 
+/** Back to the state before the last step. A drag under way is over first, as its end would close it. */
 export function undoEdit(s: HistoryState) {
-  if (s.past.length === 0) return null;
-  const entry = s.past[s.past.length - 1];
-  const { label, ...snapshot } = entry;
+  const { past, future } = s.gestureActive ? closedGesture(s) : s;
+  const entry = past[past.length - 1];
+  if (!entry) return null;
+  const snapshot = snapshotOf(entry);
   return {
     ...snapshot,
-    past: s.past.slice(0, -1),
-    future: [entryOf(s, label), ...s.future],
+    past: past.slice(0, -1),
+    future: [entryOf(s, entry.label), ...future],
     ...CLEARED_SELECTION,
-    ...keepPlayhead(s, snapshot.insertions),
+    ...keepPlayhead(s, snapshot.insertions, movesOf(s, snapshot.insertions)),
     gestureActive: false,
   };
 }
 
+/** The step undo took back, again. A drag under way is over first, as its end would close it. */
 export function redoEdit(s: HistoryState) {
-  if (s.future.length === 0) return null;
-  const { label, ...snapshot } = s.future[0];
+  const { past, future } = s.gestureActive ? closedGesture(s) : s;
+  const entry = future[0];
+  if (!entry) return null;
+  const snapshot = snapshotOf(entry);
   return {
     ...snapshot,
-    future: s.future.slice(1),
-    past: pushHistory(s.past, entryOf(s, label)),
+    future: future.slice(1),
+    past: pushHistory(past, entryOf(s, entry.label)),
     ...CLEARED_SELECTION,
-    ...keepPlayhead(s, snapshot.insertions),
+    ...keepPlayhead(s, snapshot.insertions, movesOf(s, snapshot.insertions)),
     gestureActive: false,
   };
 }
@@ -243,22 +286,39 @@ export function historyLabels(s: Pick<HistoryState, "past" | "future">): {
 
 /**
  * Start a drag: one undo entry now, which the drag's edits then coalesce into
- * (named by the first of them, unless `label` names it now).
+ * (named by the first of them, unless `label` names it now). Redo stays as it
+ * is until the drag changes something, and the stack may run one over the cap
+ * until it ends: a press that changes nothing takes nothing away.
  */
 export function beginGestureEdit(s: HistoryState, label: EditLabel = UNNAMED) {
   if (s.gestureActive) return null;
-  return { gestureActive: true, past: pushHistory(s.past, entryOf(s, outerLabel ?? label)), future: [] };
+  return { gestureActive: true, past: [...s.past, entryOf(s, outerLabel ?? label)] };
+}
+
+/**
+ * The stacks once the drag under way is over. One that ended where it began
+ * leaves no step: its entry goes, and the redo steps its first change took
+ * away come back. Otherwise its entry is the step, those redo steps are gone
+ * for good, and the stack is back within the cap. `changed`: whether it made
+ * a step.
+ */
+function closedGesture(s: HistoryState): { past: HistoryEntry[]; future: HistoryEntry[]; changed: boolean } {
+  const last = s.past[s.past.length - 1];
+  if (!last) return { past: s.past, future: s.future, changed: false };
+  const { heldRedo, ...entry } = last;
+  if (snapshotsEqual(last, snapshotOf(s))) {
+    return { past: s.past.slice(0, -1), future: heldRedo ?? s.future, changed: false };
+  }
+  return { past: capped(heldRedo ? [...s.past.slice(0, -1), entry] : s.past), future: s.future, changed: true };
 }
 
 /**
  * End a drag. `changed` is false when it ended where it started; its undo
- * entry is dropped then, and there's nothing to save.
+ * entry is dropped then, redo is as it was before it, and there's nothing to
+ * save.
  */
 export function endGestureEdit(s: HistoryState) {
   if (!s.gestureActive) return null;
-  const last = s.past[s.past.length - 1];
-  if (last && snapshotsEqual(last, snapshotOf(s))) {
-    return { update: { gestureActive: false, past: s.past.slice(0, -1) }, changed: false };
-  }
-  return { update: { gestureActive: false }, changed: true };
+  const { past, future, changed } = closedGesture(s);
+  return { update: { gestureActive: false, past, future }, changed };
 }

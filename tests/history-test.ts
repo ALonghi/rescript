@@ -6,9 +6,13 @@
  * show them. Every edit, undo and redo also keeps the playhead out of a pause
  * or copy that's gone, and within one that got shorter; every edit keeps the
  * markers out of one that's gone too. An edit that changes nothing is no
- * step, and a drag back where it began ends on the arrays it began with.
+ * step, and a drag back where it began ends on the arrays it began with,
+ * and leaves redo as it was. A word-edge drag compares only the words it
+ * moves.
  * Run: bun tests/history-test.ts
  */
+import { applyWordBounds } from "../lib/edits";
+import { copyInsertion } from "../lib/insertions";
 import {
   beginGestureEdit,
   commitEdit,
@@ -138,6 +142,113 @@ const empty: HistoryState = {
   console.log("history no-ops and markers: ok");
 }
 
+// --- the markers and the playhead go one way: the edit's carry, else the rules every edit follows -----
+{
+  // Copy 1 plays [4, 8]; the playhead and a marker 3 s into it, on second 7.
+  const copy = copyInsertion(1, 8, { start: 4, end: 8 });
+  const s: HistoryState = {
+    ...empty,
+    insertions: [copy],
+    markers: [{ id: 1, name: "", at: 8, insertion: 1, offset: 3 }],
+    currentTime: 7,
+    insertPlayhead: { id: 1, offset: 3 },
+  };
+  const both = (st: HistoryState) => [st.insertPlayhead, { id: st.markers[0].insertion, offset: st.markers[0].offset }];
+  // Split by an edit that says where second 7 went: both there.
+  const pieces = [copyInsertion(1, 8, { start: 4, end: 6 }, 2), copyInsertion(2, 8, { start: 6, end: 8 })];
+  const split = { ...s, ...commitEdit(s, { insertions: pieces }, "history.speed", (id, offset) => (id === 1 ? { id: 2, offset: offset - 2 } : undefined)) };
+  assert(JSON.stringify(both(split)) === JSON.stringify([{ id: 2, offset: 1 }, { id: 2, offset: 1 }]), `split: both where it said (${JSON.stringify(both(split))})`);
+  // Re-sped with no word on it: both stay on the second they marked.
+  const sped = { ...s, ...commitEdit(s, { insertions: [copyInsertion(1, 8, { start: 4, end: 8 }, 2)] }, "history.speed") };
+  assert(JSON.stringify(both(sped)) === JSON.stringify([{ id: 1, offset: 1.5 }, { id: 1, offset: 1.5 }]) && sped.currentTime === 7, "re-sped: both on second 7");
+  // Undone, the playhead goes back onto that second too (the markers come back from the step).
+  const undone = { ...sped, ...undoEdit(sped)! };
+  assert(undone.insertPlayhead?.offset === 3 && undone.currentTime === 7 && undone.markers === s.markers, "undone: back on second 7");
+  console.log("history carries markers and playhead together: ok");
+}
+
+// --- a drag that changes nothing leaves redo as it was ---------------------------------------------
+{
+  const cut = [{ id: 1, start: 1, end: 2 }];
+  let s: HistoryState = { ...empty };
+  s = { ...s, ...commitEdit(s, { manualCuts: cut }, "history.deleteRange") };
+  s = { ...s, ...undoEdit(s)! };
+  assert(historyLabels(s).redo === "history.deleteRange", "something to redo");
+  // Pressed and let go without moving (a pause's or a copy's grip).
+  s = { ...s, ...beginGestureEdit(s)! };
+  assert(historyLabels(s).redo === "history.deleteRange", "pressed: redo still there");
+  let ended = endGestureEdit(s)!;
+  s = { ...s, ...ended.update };
+  assert(!ended.changed && s.past.length === 0 && historyLabels(s).redo === "history.deleteRange", "let go: no step, redo as it was");
+  // Moved and back where it began: its first change takes redo away, its end gives it back.
+  s = { ...s, ...beginGestureEdit(s)! };
+  s = { ...s, ...commitEdit(s, { sceneBoundaries: [{ id: 1, time: 3 }] }, "history.splitClip") };
+  assert(historyLabels(s).redo === null, "a change takes redo away while it stands");
+  s = { ...s, ...commitEdit(s, { sceneBoundaries: [] }, "history.splitClip") };
+  ended = endGestureEdit(s)!;
+  s = { ...s, ...ended.update };
+  assert(!ended.changed && s.past.length === 0 && historyLabels(s).redo === "history.deleteRange", "back where it began: redo back too");
+  s = { ...s, ...redoEdit(s)! };
+  assert(s.manualCuts === cut, "and it redoes");
+  // One that changes something: redo is gone for good, and its step holds none of it.
+  s = { ...s, ...undoEdit(s)! };
+  s = { ...s, ...beginGestureEdit(s)! };
+  s = { ...s, ...commitEdit(s, { sceneBoundaries: [{ id: 1, time: 3 }] }, "history.splitClip") };
+  ended = endGestureEdit(s)!;
+  s = { ...s, ...ended.update };
+  assert(ended.changed && historyLabels(s).redo === null && historyLabels(s).undo === "history.splitClip", "a step: redo gone");
+  assert(s.past.every((e) => e.heldRedo === undefined), "nothing held back in the step");
+
+  // Redo or undo pressed mid-press: the press closes first, as letting go would — no empty step.
+  let m: HistoryState = { ...empty };
+  m = { ...m, ...commitEdit(m, { manualCuts: cut }, "history.deleteRange") };
+  m = { ...m, ...commitEdit(m, { sceneBoundaries: [{ id: 1, time: 3 }] }, "history.splitClip") };
+  m = { ...m, ...undoEdit(m)! };
+  m = { ...m, ...beginGestureEdit(m)! };
+  m = { ...m, ...redoEdit(m)! };
+  assert(m.past.length === 2 && !m.gestureActive && m.sceneBoundaries.length === 1, "redo mid-press: redone, the press no step");
+  m = { ...m, ...beginGestureEdit(m)! };
+  m = { ...m, ...undoEdit(m)! };
+  assert(m.past.length === 1 && m.sceneBoundaries.length === 0 && historyLabels(m).redo === "history.splitClip", "undo mid-press: the step before it undone");
+
+  // At the cap, a press that changes nothing takes no step off the far end either.
+  let full: HistoryState = { ...empty };
+  for (let i = 0; i < MAX_UNDO_STEPS; i++) full = { ...full, ...commitEdit(full, { sceneBoundaries: [{ id: i, time: i }] }, "history.splitClip") };
+  const oldest = full.past[0];
+  full = { ...full, ...beginGestureEdit(full)! };
+  full = { ...full, ...endGestureEdit(full)!.update };
+  assert(full.past.length === MAX_UNDO_STEPS && full.past[0] === oldest, "a press at the cap: the oldest step kept");
+  full = { ...full, ...beginGestureEdit(full)! };
+  full = { ...full, ...commitEdit(full, { manualCuts: cut }, "history.trimClip") };
+  full = { ...full, ...endGestureEdit(full)!.update };
+  assert(full.past.length === MAX_UNDO_STEPS && full.past[0] !== oldest, "a drag that makes a step: back within the cap");
+  console.log("history redo across drags: ok");
+}
+
+// --- a word-edge drag on a long transcript compares only the words it moves -------------------------
+{
+  let reads = 0;
+  // A word that counts reads of its fields: comparing it field by field reads them.
+  const watched = (w: Word): Word =>
+    new Proxy(w, {
+      get: (target, key, receiver) => {
+        reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+  const words = Array.from({ length: 5000 }, (_, i) => watched({ id: i + 1, text: `w${i}`, start: i, end: i + 0.5, speaker: 0, deleted: false }));
+  let s: HistoryState = { ...empty, words };
+  s = { ...s, ...beginGestureEdit(s)! };
+  for (const end of [2500.6, 2500.7, 2500.5]) {
+    const next = applyWordBounds(s.words, 2501, 2500, end, 5001)!;
+    reads = 0;
+    s = { ...s, ...commitEdit(s, { words: next }, "history.adjustTiming") };
+    assert(reads < 30, `one word moved: that one compared, not all 5000 (${reads} field reads)`);
+  }
+  assert(s.words === words && endGestureEdit(s)?.changed === false, "dragged back: the array it began with, no step");
+  console.log("word drag compares what moved: ok");
+}
+
 // --- one press, one step: the page and the desktop menu both see ⌘Z -----------
 {
   const { samePress, SAME_PRESS_MS } = await import("../lib/editMenu");
@@ -188,6 +299,14 @@ async function main() {
   assert(undoName() === "history.bleep", "bleep");
   store.getState().setRangeVolume({ start: 0, end: 1 }, { gainDb: 3, muted: false });
   assert(undoName() === "history.volume", "volume");
+  // A range of the timeline is named as words are: taking a mute off is Unmute.
+  const { baseRange } = await import("../lib/trackRange");
+  const range = baseRange({ start: 4, end: 5.5 });
+  assert(store.getState().setTimeRangeVolume({ gainDb: 0, muted: true }, range) && undoName() === "history.mute", "mute a range");
+  assert(store.getState().setTimeRangeVolume({ gainDb: 0, muted: false }, range), "unmuted");
+  assert(undoName() === "history.unmute", `unmute a range: ${undoName()}`);
+  store.getState().setTimeRangeVolume({ gainDb: 4, muted: false }, range);
+  assert(undoName() === "history.volume", "volume on a range");
   store.getState().renameSpeaker(0, "Ada");
   assert(undoName() === "history.renameSpeaker", "rename speaker (the speakers slice)");
   store.getState().setSelectedClipIndex(0);

@@ -7,10 +7,11 @@ import type { MessageKey } from "@/lib/i18n/messages/en";
 import { useEditorStore } from "@/lib/store";
 import type { ClipSegment, TimeRange } from "@/lib/types";
 import { useI18n } from "../I18nProvider";
-import { deleteSelection } from "./clipActions";
+import { deleteSelection, runClipAction } from "./clipActions";
 
 /**
- * The timeline header's edit buttons: Split at the playhead (S), Delete the
+ * The timeline header's edit buttons: Split at the playhead (S: not inside a
+ * pause or a copy, where there's no clip to split), Delete the
  * selected marker, pause or clip (⌫, and what ⌫ does to it) and Restore the
  * selected cut or cut words (⌫), each disabled until there's something for
  * it to act on.
@@ -70,7 +71,8 @@ export default function TimelineEditButtons({
         title={splitOk ? "timeline.splitTitle" : "timeline.splitDisabled"}
         kbd="S"
         enabled={ready && splitOk}
-        onPress={() => useEditorStore.getState().splitAtPlayhead()}
+        // As S.
+        onPress={() => runClipAction("split", useEditorStore.getState())}
       />
       <EditButton
         icon={Trash2}

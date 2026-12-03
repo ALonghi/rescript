@@ -1,11 +1,13 @@
 /**
  * The edits the keyboard and the desktop's Clip menu make without a pointer:
- * - at the playhead: Split, Add Pause, Trim Start / End to Playhead, Add Marker;
+ * - at the playhead: Split, Add Pause, Trim Start / End to Playhead, Add
+ *   Marker (inside a pause or a copy, P and M only: there's no clip there);
  * - the selection itself: I and O set a range's ends at the playhead, X
  *   takes the clip under it, Esc lets go of whatever's selected;
  * - on the selection, or what's under the playhead when nothing is: Delete,
- *   Duplicate, Move or Copy to Start, Speed;
- * - playing it: Play Range (round and round) and Play Around.
+ *   Duplicate, Move or Copy to Start, Speed, Mute and Bleep;
+ * - playing it: Play Range (round and round) and Play Around; and the
+ *   transport's 5-second skips.
  * One place, so the shortcut, the menu bar and the timeline's context menu
  * (./timelineMenu.ts, which shows the same keys) always do the same thing.
  */
@@ -24,17 +26,9 @@ import { markIn, markOut, rangeAt } from "@/lib/rangeSelection";
 import { aroundSpanWindow, aroundWindow, rangeWindow, type PlayWindow } from "@/lib/sequencePlayback";
 import type { EditorState } from "@/lib/store";
 import { volumeOfSpans } from "@/lib/audio/regions";
-import {
-  anchorEdited,
-  baseRange,
-  insertionRange,
-  rangeParts,
-  rangeSoundSpans,
-  rangeTrack,
-  type TrackRange,
-} from "@/lib/trackRange";
+import { anchorEdited, baseRange, insertionRange, rangeParts, rangeTrack, type TrackRange } from "@/lib/trackRange";
 import type { ClipSegment } from "@/lib/types";
-import { playheadCommand, runTimelineCommand } from "./timelineCommands";
+import { playheadCommand, runTimelineCommand, soundTarget, soundToggle } from "./timelineCommands";
 
 /** The Clip menu's speed items, by the speed they set. */
 export const SPEED_ACTIONS = {
@@ -188,20 +182,39 @@ export function clearSelection(s: EditorState): boolean {
   return true;
 }
 
-/**
- * ⇧M / ⇧B: mute or bleep the range (the selection, or what's under the
- * playhead); one that's muted (bleeped) already comes back on.
- */
-export function toggleRangeSound(s: EditorState, range: TrackRange, bleep: boolean): boolean {
-  const clock = selectTrackClock(s);
-  const span = rangeTrack(clock, range);
-  if (!span) return false;
-  const level = volumeOfSpans(s.volumeRegions, rangeSoundSpans(rangeParts(clock, span.start, span.end)));
-  const on = level.muted && !level.mixed && !!level.bleep === bleep;
-  return s.setTimeRangeVolume(on ? { gainDb: 0, muted: false } : { gainDb: 0, muted: true, ...(bleep ? { bleep: true } : {}) }, range);
+/** The selected clip, when `range` is the whole of it (as `actionRange` gives it). */
+function selectedClipOf(s: EditorState, range: TrackRange): number | null {
+  const clip = s.selectedClipIndex != null ? clipsOf(s).find((c) => c.index === s.selectedClipIndex) : undefined;
+  const { from, to } = range;
+  const whole = !!clip && from.kind === "base" && to.kind === "base" && from.t === clip.start && to.t === clip.end;
+  return whole && !range.words ? clip.index : null;
 }
 
-const PLAYHEAD_KEYS = { "add-pause": "p", "trim-start": "q", "trim-end": "w" } as const;
+/**
+ * ⇧M / ⇧B: mute or bleep the range (the selection, or what's under the
+ * playhead); one that's muted (bleeped) already comes back on. The same
+ * sound, toggled the same way, as the context menu's Mute and Bleep
+ * (`soundTarget`, `soundToggle`): words selected are their words; a clip
+ * selected stays selected.
+ */
+export function toggleRangeSound(s: EditorState, range: TrackRange, bleep: boolean): boolean {
+  const sound = soundTarget({ words: s.words, duration: s.duration, clock: selectTrackClock(s) }, range, selectedClipOf(s, range));
+  if (!sound) return false;
+  runTimelineCommand(sound.set(soundToggle(volumeOfSpans(s.volumeRegions, sound.spans), bleep).change), s);
+  return true;
+}
+
+/**
+ * Back / Forward 5 s: `seconds` on from where the playhead is in the edit
+ * (inside a copy, `currentTime` is its source, somewhere else), and no
+ * further than the edit's ends.
+ */
+export function skipPlayhead(s: EditorState, seconds: number): void {
+  const length = selectSequence(s).length;
+  s.seekToEdited(Math.min(Math.max(0, selectPlayheadEdited(s) + seconds), length));
+}
+
+const PLAYHEAD_KEYS = { split: "s", "add-pause": "p", "trim-start": "q", "trim-end": "w" } as const;
 
 /** Carry out `action` on the editor as it stands; returns whether it applied. */
 export function runClipAction(action: ClipAction, s: EditorState): boolean {
@@ -214,7 +227,6 @@ export function runClipAction(action: ClipAction, s: EditorState): boolean {
     case "delete":
       return deleteSelection(s);
     case "split":
-      return s.splitAtPlayhead();
     case "add-pause":
     case "trim-start":
     case "trim-end": {
@@ -222,6 +234,9 @@ export function runClipAction(action: ClipAction, s: EditorState): boolean {
         words: s.words,
         clips: clipsOf(s),
         pauses: selectPlacedInsertions(s),
+        cuts: selectCuts(s),
+        sceneBoundaries: s.sceneBoundaries,
+        duration: s.duration,
         currentTime: s.currentTime,
         insertPlayhead: s.insertPlayhead,
       });

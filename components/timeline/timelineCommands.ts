@@ -2,16 +2,18 @@
  * What the timeline's context menu and shortcuts do, as commands: plain data
  * a menu entry carries, carried out through the store's actions by
  * `runTimelineCommand`. And the edit a playhead shortcut makes
- * (`playheadCommand`). ./timelineMenu.ts decides which commands a target
- * offers; components/timeline/clipActions.ts runs the keyboard's.
+ * (`playheadCommand`), and what a change to a range's sound acts on
+ * (`soundTarget`). ./timelineMenu.ts decides which commands a target offers;
+ * components/timeline/clipActions.ts runs the keyboard's.
  */
-import type { VolumeChange } from "@/lib/audio/regions";
-import { MIN_CLIP_DURATION } from "@/lib/edits";
+import { selectionSpans, type VolumeChange } from "@/lib/audio/regions";
+import type { TrackClock } from "@/lib/clocks";
+import { canSplitAt, MIN_CLIP_DURATION } from "@/lib/edits";
 import { DEFAULT_PAUSE_S, pausePointNear, type PlacedInsertion } from "@/lib/insertions";
 import type { PlayWindow } from "@/lib/sequencePlayback";
 import type { MarkerAnchor } from "@/lib/store/markersSlice";
-import type { TrackRange } from "@/lib/trackRange";
-import type { ClipSegment, TimeRange, Word } from "@/lib/types";
+import { rangeParts, rangeSoundSpans, rangeTrack, wordsCovered, type TrackRange } from "@/lib/trackRange";
+import type { ClipSegment, SceneBoundary, TimeRange, Word } from "@/lib/types";
 
 export type TimelineCommand =
   | { type: "split"; at: number }
@@ -24,12 +26,13 @@ export type TimelineCommand =
   | { type: "join"; id: number }
   | { type: "delete-word"; id: number }
   | { type: "restore-word"; id: number }
-  | { type: "range-volume"; range: TimeRange; change: VolumeChange }
-  | { type: "word-volume"; id: number; change: VolumeChange }
+  /** Selected words' volume, padded into the pauses around them (`setWordsVolume`). */
+  | { type: "words-volume"; ids: number[]; change: VolumeChange }
   /** A range of the track (the selection, a clip, a copy): lib/rangeOps.ts. */
   | { type: "range-delete"; range: TrackRange }
   | { type: "range-restore"; range: TrackRange }
-  | { type: "range-sound"; range: TrackRange; change: VolumeChange }
+  /** `clip`: the selected clip the range is, which stays selected (a volume change changes no clip). */
+  | { type: "range-sound"; range: TrackRange; change: VolumeChange; clip?: number }
   | { type: "range-pause"; range: TrackRange; seconds: number }
   | { type: "duplicate"; range: TrackRange }
   | { type: "copy-to-start"; range: TrackRange }
@@ -57,7 +60,6 @@ export interface TimelineActions {
   deleteWords: (ids: number[]) => void;
   restoreWords: (ids: number[]) => void;
   setSelectedWords: (ids: number[]) => void;
-  setRangeVolume: (range: TimeRange, change: VolumeChange) => void;
   setWordsVolume: (ids: number[], change: VolumeChange) => void;
   deleteTimeRange: (range?: TrackRange) => boolean;
   restoreTimeRange: (range?: TrackRange) => boolean;
@@ -110,11 +112,8 @@ export function runTimelineCommand(command: TimelineCommand, actions: TimelineAc
       actions.restoreWords([command.id]);
       actions.setSelectedWords([]);
       return;
-    case "range-volume":
-      actions.setRangeVolume(command.range, command.change);
-      return;
-    case "word-volume":
-      actions.setWordsVolume([command.id], command.change);
+    case "words-volume":
+      actions.setWordsVolume(command.ids, command.change);
       return;
     case "range-delete":
       actions.deleteTimeRange(command.range);
@@ -124,6 +123,8 @@ export function runTimelineCommand(command: TimelineCommand, actions: TimelineAc
       return;
     case "range-sound":
       actions.setTimeRangeVolume(command.change, command.range);
+      // A range's commands let go of the selection; a clip whose sound changed is still that clip.
+      if (command.clip !== undefined) actions.setSelectedClipIndex(command.clip);
       return;
     case "range-pause":
       actions.addPauseAfterRange(command.seconds, command.range);
@@ -160,17 +161,25 @@ export interface PlayheadState {
   words: readonly Word[];
   clips: readonly ClipSegment[];
   pauses: readonly PlacedInsertion[];
+  /** Cut ranges and splits, which S doesn't split on, and the media's length. */
+  cuts: readonly TimeRange[];
+  sceneBoundaries: readonly SceneBoundary[];
+  duration: number;
+  /** The media's time; inside a pause, its point, inside a copy, the source second it shows. */
   currentTime: number;
-  /** The pause the playhead is in, if any. */
+  /** The pause or copy the playhead is in, if any. */
   insertPlayhead: { id: number } | null;
 }
 
 /**
- * The edit a playhead shortcut makes: P adds a pause at the playhead (between
- * words; inside a pause, it lengthens that one), Q and W trim the clip under
- * the playhead's start or end to it. Null when it has nothing to act on.
+ * The edit a playhead shortcut makes: S splits the clip at the playhead, P
+ * adds a pause there (between words; inside a pause, it lengthens that
+ * one), Q and W trim the clip under the playhead's start or end to it. Null
+ * when it has nothing to act on. Inside a pause or a copy there's no clip to
+ * split or trim: `currentTime` is then the pause's point or the copy's
+ * source, which is somewhere else in the edit.
  */
-export function playheadCommand(key: "p" | "q" | "w", s: PlayheadState): TimelineCommand | null {
+export function playheadCommand(key: "s" | "p" | "q" | "w", s: PlayheadState): TimelineCommand | null {
   if (key === "p") {
     const inside = s.insertPlayhead ? s.pauses.find((p) => p.id === s.insertPlayhead!.id) : undefined;
     const at = inside ? inside.at : pausePointNear(s.currentTime, s.words);
@@ -178,9 +187,58 @@ export function playheadCommand(key: "p" | "q" | "w", s: PlayheadState): Timelin
   }
   if (s.insertPlayhead) return null;
   const t = s.currentTime;
+  if (key === "s") {
+    return canSplitAt(t, s.duration, s.cuts as TimeRange[], s.sceneBoundaries as SceneBoundary[]) ? { type: "split", at: t } : null;
+  }
   const clip = s.clips.find((c) => t > c.start + MIN_CLIP_DURATION && t < c.end - MIN_CLIP_DURATION);
   if (!clip) return null;
   return key === "q"
     ? { type: "trim", edge: "in", from: clip.start, to: t }
     : { type: "trim", edge: "out", from: clip.end, to: t };
+}
+
+/** What a change to a range's sound acts on: the stretches of the recording it covers (what its level reads), and the command that sets a level there. */
+export interface SoundTarget {
+  spans: TimeRange[];
+  set: (change: VolumeChange) => TimelineCommand;
+}
+
+/**
+ * The sound of `range`, as ⇧M / ⇧B and the context menu's volume, Mute and
+ * Bleep change it, so the keys the menu shows do what its entries do:
+ * - words selected (a range marked `words`: in the transcript, or on the
+ *   timeline's word lane) are their words, padded into the pauses around
+ *   them as the transcript's own volume does (`selectionSpans`), so a word
+ *   muted either way comes back in full either way, its breath with it;
+ * - any other range (a clip, a copy, a stretch of the track) is its media
+ *   and what the copies in it play, each from its source (`rangeSoundSpans`);
+ *   the range of clip `clip`, selected, stays selected.
+ * Null when it holds no sound (only pauses).
+ */
+export function soundTarget(
+  s: { words: readonly Word[]; duration: number; clock: TrackClock },
+  range: TrackRange,
+  clip: number | null = null
+): SoundTarget | null {
+  const span = rangeTrack(s.clock, range);
+  if (!span) return null;
+  const parts = rangeParts(s.clock, span.start, span.end);
+  if (range.words) {
+    const ids = wordsCovered(s.words, parts.base);
+    const spans = selectionSpans(s.words, ids, s.duration);
+    if (spans.length > 0) return { spans, set: (change) => ({ type: "words-volume", ids, change }) };
+  }
+  const spans = rangeSoundSpans(parts);
+  const kept = clip !== null ? { clip } : {};
+  return spans.length > 0 ? { spans, set: (change) => ({ type: "range-sound", range, change, ...kept }) } : null;
+}
+
+/**
+ * Mute, or Bleep (`bleep`), as a toggle: `on` when the sound is muted (or
+ * bleeped) through and through, and then `change` brings it back; else
+ * `change` mutes (bleeps) all of it.
+ */
+export function soundToggle(level: VolumeChange & { mixed: boolean }, bleep: boolean): { on: boolean; change: VolumeChange } {
+  const on = level.muted && !level.mixed && !!level.bleep === bleep;
+  return { on, change: on ? { gainDb: 0, muted: false } : { gainDb: 0, muted: true, ...(bleep ? { bleep: true } : {}) } };
 }

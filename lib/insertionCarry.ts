@@ -1,17 +1,18 @@
 /**
  * Where a point inside a pause or a copy goes when an edit splits, trims,
  * re-speeds, moves or removes that insertion: what keeps a marker inside one
- * on what it marks (lib/markers.ts `carryMarkers`), whatever ids the pieces
- * end up with. A copy's points go by source time: the piece that plays the
- * same second of the recording takes them, wherever it ends up and at
- * whatever speed. A pause's go by how far into it they are.
+ * on what it marks (lib/markers.ts `carryMarkers`), and the playhead with it
+ * (lib/sequencePlayback.ts `playheadAfterEdit`), whatever ids the pieces end
+ * up with. A copy's points go by source time: the piece that plays the same
+ * second of the recording takes them, wherever it ends up and at whatever
+ * speed. A pause's go by how far into it they are.
  *
  * An edit says this with a {@link Carry}. The range commands (lib/rangeOps.ts)
- * and the insertions slice build theirs from the helpers here, and the
- * history (lib/store/history.ts) adds {@link goneCarry} to every edit, so
- * nothing is ever left inside an insertion that's gone: ids aren't kept from
- * one session to the next, and a new pause given that one's id would
- * otherwise take it in.
+ * build theirs from the helpers here; the history (lib/store/history.ts)
+ * completes every edit's with {@link editCarry} and sends the markers and the
+ * playhead through the one result, so the two never part. Nothing is ever
+ * left inside an insertion that's gone: ids aren't kept from one session to
+ * the next, and a new pause given that one's id would otherwise take it in.
  */
 import { isCopy } from "./insertions";
 import type { EditSequence } from "./sequence";
@@ -46,6 +47,29 @@ export function carryEither(first: Carry, then: Carry): Carry {
 export function goneCarry(insertions: readonly Insertion[]): Carry {
   const ids = new Set(insertions.map((i) => i.id));
   return (id) => (ids.has(id) ? undefined : null);
+}
+
+/**
+ * Where an edit that took the insertions from `before` to `after` put the
+ * points inside them: where its own `carry` says; else, in a copy that's
+ * still there but plays something else now (re-trimmed, re-sped, put back by
+ * an undo), on the second of the recording they mark ({@link intoPieces});
+ * and inside one that's gone, back on the recording ({@link goneCarry}).
+ * Undefined for a point it left where it was: in a pause that's longer or
+ * shorter, it's as far in as before.
+ */
+export function editCarry(before: readonly Insertion[], after: readonly Insertion[], carry?: Carry): Carry {
+  const was = new Map(before.map((i) => [i.id, i]));
+  const now = new Map(after.map((i) => [i.id, i]));
+  const rules: Carry = (id, offset) => {
+    const b = now.get(id);
+    if (!b) return null;
+    const a = was.get(id);
+    if (!a || a === b || !isCopy(a) || !isCopy(b)) return undefined;
+    const same = a.fill.start === b.fill.start && a.fill.end === b.fill.end && a.fill.rate === b.fill.rate;
+    return same ? undefined : intoPieces(a, [b])(offset);
+  };
+  return carry ? carryEither(carry, rules) : rules;
 }
 
 const clamp = (x: number, max: number) => Math.min(Math.max(0, x), Math.max(0, max));

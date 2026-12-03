@@ -1,9 +1,11 @@
 /**
  * The Export dialog's decisions, as plain functions (see "ExportDialog" in
  * docs/file-length-split-plan.md): which tab a project can show, what the
- * rendered file is called, and which view a render shows.
+ * rendered file is called, whether it writes the chapters, and which view a
+ * render shows.
  */
 import type { AudioExportFormat, VideoExportFormat } from "@/lib/exportArgs";
+import type { TimelineExportFormat } from "@/lib/serializeTimeline";
 
 export type ExportTab = "video" | "audio" | "transcript" | "timeline" | "chapters";
 
@@ -46,6 +48,28 @@ export function mediaExportFileName(
 ): string {
   const ext = tab === "audio" ? formats.audio : formats.video === "webm" ? "webm" : "mp4";
   return `${baseName}.edited.${ext}`;
+}
+
+/** The timeline formats that write the edit's markers (lib/serializeTimeline.ts); the others' help says "No markers". */
+const TIMELINE_MARKERS: Record<TimelineExportFormat, boolean> = {
+  resolve: true,
+  premiere: true,
+  fcpx: true,
+  reaper: true,
+  aaf: false,
+  samplitude: false,
+  blender: false,
+};
+
+/**
+ * Whether an export on `tab` writes the edit's chapters (its markers), so
+ * the dialog counts them: rendered video, and audio but WAV (which has
+ * nowhere to put them); and the timeline formats that carry markers.
+ */
+export function writesChapters(tab: ExportTab, formats: { audio: AudioExportFormat; timeline: TimelineExportFormat }): boolean {
+  if (tab === "video") return true;
+  if (tab === "audio") return formats.audio !== "wav";
+  return tab === "timeline" && TIMELINE_MARKERS[formats.timeline];
 }
 
 /** What a media export shows: its options, the render's progress, or the rendered file's actions. */

@@ -6,14 +6,16 @@
  * should wake, the stretch Play Around plays and when a played stretch is
  * over (a jump right after it, the edit's end), a pause's clock when the
  * speed changes under it, whose room tone plays (a pause's, not a copy's;
- * one element's), and where the playhead goes when an edit or an undo
- * changes the pause or copy it's in.
+ * one element's), at what level and until when, faded in and out as the
+ * export fades it (lib/audio/previewCleanup.ts), and where the playhead goes
+ * when an edit or an undo changes the pause or copy it's in.
  * Run: bun tests/sequence-playback-test.ts
  */
+import { fillLevels, HOLD_RAMP_S, holdEnd } from "../lib/audio/previewCleanup";
 import { editClock } from "../lib/clocks";
 import { getKeepRanges } from "../lib/edits";
 import { copyInsertion, placeInsertions } from "../lib/insertions";
-import { editSequence } from "../lib/sequence";
+import { editSequence, exportRanges } from "../lib/sequence";
 import {
   aroundWindow,
   continues,
@@ -21,6 +23,7 @@ import {
   holdAtRate,
   holdFrame,
   holdOffset,
+  holdTone,
   locate,
   nextJump,
   playheadAfterEdit,
@@ -28,6 +31,7 @@ import {
   rangeWindow,
   spotAtEdited,
   spotEdited,
+  startsShowing,
   stepAfter,
   wakeIn,
   windowEnd,
@@ -171,34 +175,99 @@ eq(
   eq(heldPause(PLACED, { ...playingIn(1), playing: false }, "shown"), null, "stopped: none");
   eq(heldPause(PLACED, { playing: true, insertPlayhead: null, videoEl: "shown" }, "shown"), null, "on the recording: none");
   eq(heldPause(PLACED, playingIn(99), "shown"), null, "one that's gone: none");
+  // Where the preview's audio starts: wherever playback starts, a pause included (no `play` event there).
+  const stopped = { playing: false, videoEl: "shown" };
+  const playing = { playing: true, videoEl: "shown" };
+  assert(startsShowing(playing, stopped, "shown"), "playback starting (in a pause too): the shown element's audio starts");
+  assert(!startsShowing(playing, stopped, "standby"), "not the standby's");
+  assert(!startsShowing(playing, playing, "shown") && !startsShowing(stopped, playing, "shown"), "playing on, or stopping: nothing starts");
+  assert(startsShowing({ playing: true, videoEl: "standby" }, playing, "standby"), "handed over at a jump: the standby's starts");
   console.log("pause room tone: ok");
+}
+
+// --- a pause's room tone: as the export plays it, faded in and out, never a step -------------------
+{
+  const toneAt = (point: number) => point / 10;
+  eq(holdTone(SEQ, { index: 1, offset: 0.25 }, toneAt), { level: 0.2, left: 0.75 }, "the rest of the pause, at the level of its frame");
+  eq(holdTone(SEQ, { index: 1, offset: 0.25 }, () => null).level, 0, "pauses without room tone: silence");
+  // A pause either side of a cut: one run, held on one frame, played (and faded) as one.
+  const cut = [{ start: 2, end: 4 }];
+  const run = editSequence(getKeepRanges(cut, 10), placeInsertions([pause(1, 2, 1), pause(2, 4, 0.5)], cut, 10), rateMap([]));
+  const [held] = exportRanges(run, toneAt);
+  eq(holdTone(run, { index: 1, offset: 0.25 }, toneAt), { level: held.holdAfter!.tone, left: held.holdAfter!.seconds - 0.25 }, "no fade between them: the run's end");
+  eq(holdTone(run, { index: 2, offset: 0.25 }, toneAt), { level: held.holdAfter!.tone, left: 0.25 }, "the second: the same level");
+  // A pause after a copy holds the copy's last frame: its level, not the anchor's.
+  const afterCopy = editSequence(getKeepRanges([], 10), placeInsertions([copyInsertion(2, 8, { start: 6, end: 7 }), pause(3, 8, 1)], [], 10), rateMap([]));
+  const copyRange = exportRanges(afterCopy, toneAt)[1];
+  eq(holdTone(afterCopy, { index: 2, offset: 0 }, toneAt).level, copyRange.holdAfter!.tone, "the export's level: the frame it holds");
+  near(copyRange.holdAfter!.tone!, 0.7, "the copy's end, 7");
+
+  // Its levels from now (audio clock): up over the fade, held, down over the last fade, ending with it.
+  const levels = fillLevels(10, { tone: 0.5, end: 11 });
+  eq(levels.map((p) => p.level), [0.5, 0.5, 0], "up, held, down");
+  near(levels[0].at, 10 + HOLD_RAMP_S, "faded in");
+  near(levels[1].at, 11 - HOLD_RAMP_S, "faded out from its last fade…");
+  near(levels[2].at, 11, "…to silence as it ends (scheduled ahead: no late tick to wait for)");
+  // Nearer its end than a fade: down by its end, from wherever the level is.
+  const ending = fillLevels(10, { tone: 0.5, end: 10.004 });
+  eq(ending.map((p) => p.level), [0], "inside the last fade: down");
+  near(ending[0].at, 10.004, "by the end");
+  assert(fillLevels(10, { tone: 0.5, end: 9.99 })[0].at > 10, "over (by the store, not yet by the audio clock): still a ramp");
+  // Out of a pause (stopped in one, or it's over): silence, ramped to. A step clicks.
+  const off = fillLevels(10, null);
+  eq(off.map((p) => p.level), [0], "silence");
+  near(off[0].at, 10 + HOLD_RAMP_S, "over a fade, not at once");
+
+  // Its end on the audio clock: pinned. The clock moves a callback (~21 ms) at a time, the player's runs on:
+  // a second tick between two steps sees less time left at the same audio time.
+  const pinned = holdEnd(null, 10, 1, 5000);
+  near(pinned.at, 11, "first seen: now + what's left");
+  assert(holdEnd(pinned, 10, 0.984, 5000) === pinned, "the next tick, same audio time, same end: kept (worked out afresh, 16 ms early, the fade is cut short)");
+  assert(holdEnd(pinned, 10.0213, 0.968, 5000) === pinned, "and on the next step, earlier again: kept");
+  near(holdEnd(pinned, 10.0213, 0.984, 5000).at, 11.0053, "a step that puts it later: moved later (the latest is a step behind the least)");
+  near(fillLevels(10.99, { tone: 0.5, end: holdEnd(pinned, 10.99, 0.003, 5000).at })[0].at, 11, "in its last fade: still down to the pinned end, a full fade");
+  assert(holdEnd(pinned, 10.995, 0.02, 5000) === pinned, "nor later once its fade has begun: no fade back up");
+  near(holdEnd(pinned, 10.2, 0.3, 5300).at, 10.5, "the end moved (a seek, the speed): pinned again");
+  near(holdEnd(pinned, 12, 0.6, 5000).at, 12.6, "the audio clock stood still (suspended), then went on: pinned again");
+  console.log("pause room tone levels: ok");
 }
 
 // --- the playhead after an edit changes the pause or copy it's in ---------------------------------
 {
+  // Carried as the history carries it, the markers with it: the edit's own word first (lib/insertionCarry.ts).
+  const { carryEach, editCarry, intoPieces } = await import("../lib/insertionCarry");
+  type Head = ReturnType<typeof at>;
   const p1 = pause(1, 2, 1);
   const c2 = copyInsertion(2, 8, { start: 6, end: 7 });
   const list = [p1, c2];
-  assert(playheadAfterEdit(at(3), list, []) === null, "on the recording: stands");
-  assert(playheadAfterEdit(at(2, { id: 1, offset: 0.4 }), list, list) === null, "nothing changed: stands");
-  assert(playheadAfterEdit(at(2, { id: 1, offset: 0.4 }), list, [p1, { ...c2, at: 9 }]) === null, "another one changed: stands");
-  eq(playheadAfterEdit(at(2, { id: 1, offset: 0.4 }), list, [c2]), at(2), "its pause gone (undone, deleted): on the frame it held");
-  eq(playheadAfterEdit(at(6.5, { id: 2, offset: 0.5 }), list, [p1]), at(8), "its copy gone: at the copy's anchor, not in its source");
-  eq(
-    playheadAfterEdit(at(2, { id: 1, offset: 0.8 }), list, [{ ...p1, duration: 0.5 }, c2]),
-    at(2, { id: 1, offset: 0.5 }),
-    "its pause shortened: kept inside it"
-  );
-  eq(
-    playheadAfterEdit(at(6.5, { id: 2, offset: 0.5 }), list, [p1, copyInsertion(2, 8, { start: 6.2, end: 7 })]),
-    at(6.7, { id: 2, offset: 0.5 }),
-    "its copy re-trimmed: the copy's own frame at that offset"
-  );
-  eq(
-    playheadAfterEdit(at(6.9, { id: 2, offset: 0.9 }), list, [p1, copyInsertion(2, 8, { start: 6, end: 7 }, 2)]),
-    at(7, { id: 2, offset: 0.5 }),
-    "its copy sped up: within its new length, on its last frame"
-  );
+  const after = (head: Head, next: Insertion[], carry?: ReturnType<typeof carryEach>) =>
+    playheadAfterEdit(head, list, next, editCarry(list, next, carry));
+  /** The playhead is `want`, give or take a float's last digits. */
+  const lands = (got: Head | null, want: Head, msg: string) => {
+    assert(got, `${msg}: it stood`);
+    eq(got.insertPlayhead?.id ?? null, want.insertPlayhead?.id ?? null, `${msg} (inside)`);
+    near(got.insertPlayhead?.offset ?? 0, want.insertPlayhead?.offset ?? 0, `${msg} (offset)`);
+    near(got.currentTime, want.currentTime, `${msg} (frame)`);
+  };
+  assert(after(at(3), []) === null, "on the recording: stands");
+  assert(playheadAfterEdit(at(2, { id: 1, offset: 0.4 }), list, list, editCarry(list, list)) === null, "nothing changed: stands");
+  assert(after(at(2, { id: 1, offset: 0.4 }), [p1, { ...c2, at: 9 }]) === null, "another one changed: stands");
+  eq(after(at(2, { id: 1, offset: 0.4 }), [c2]), at(2), "its pause gone (undone, deleted): on the frame it held");
+  eq(after(at(6.5, { id: 2, offset: 0.5 }), [p1]), at(8), "its copy gone: at the copy's anchor, not in its source");
+  eq(after(at(2, { id: 1, offset: 0.8 }), [{ ...p1, duration: 0.5 }, c2]), at(2, { id: 1, offset: 0.5 }), "its pause shortened: kept inside it");
+  // A copy that plays something else now (re-trimmed, re-sped, an undo): on the second it showed, as a marker there is.
+  lands(after(at(6.5, { id: 2, offset: 0.5 }), [p1, copyInsertion(2, 8, { start: 6.2, end: 7 })]), at(6.5, { id: 2, offset: 0.3 }), "its copy re-trimmed: still on second 6.5");
+  lands(after(at(6.9, { id: 2, offset: 0.9 }), [p1, copyInsertion(2, 8, { start: 6, end: 7 }, 2)]), at(6.9, { id: 2, offset: 0.45 }), "its copy sped up: on second 6.9, sooner");
+  eq(after(at(6.5, { id: 2, offset: 0.5 }), [p1, copyInsertion(2, 8, { start: 6.6, end: 7 })]), at(6.6, { id: 2, offset: 0 }), "trimmed past it: at the edge");
+  // Split (its head at 2×): on the piece that plays its second, a new id, where the edit's carry puts it.
+  const head = copyInsertion(2, 8, { start: 6, end: 6.5 }, 2);
+  const tail = copyInsertion(3, 8, { start: 6.5, end: 7 });
+  const split = carryEach(new Map([[2, intoPieces(c2, [head, tail])]]));
+  lands(after(at(6.7, { id: 2, offset: 0.7 }), [p1, head, tail], split), at(6.7, { id: 3, offset: 0.2 }), "split: on the piece playing second 6.7");
+  // Moved into another pause: in that one, on its frame.
+  const moved = pause(5, 4.5, 1);
+  const into5 = carryEach(new Map([[1, (offset: number) => ({ id: 5, offset })]]));
+  eq(after(at(2, { id: 1, offset: 0.4 }), [moved, c2], into5), at(4.5, { id: 5, offset: 0.4 }), "moved: in the pause that plays it now");
   console.log("playhead after an edit: ok");
 }
 

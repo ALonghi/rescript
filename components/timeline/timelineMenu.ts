@@ -11,7 +11,6 @@
  */
 import {
   clampVolumeDb,
-  selectionSpans,
   volumeOfSpans,
   VOLUME_MAX_DB,
   VOLUME_MIN_DB,
@@ -36,7 +35,7 @@ import {
 } from "@/lib/trackRange";
 import type { ClipSegment, Marker, SceneBoundary, TimeRange, Word } from "@/lib/types";
 import type { TimelineTarget } from "./targets";
-import { playheadCommand, type TimelineCommand } from "./timelineCommands";
+import { playheadCommand, soundTarget, soundToggle, type SoundTarget, type TimelineCommand } from "./timelineCommands";
 
 export type MenuItemId =
   | "split"
@@ -154,9 +153,6 @@ export const MENU_SPEEDS: readonly number[] = [...SPEED_PRESETS.slice(0, 2), 1, 
 const EPS = 1e-6;
 /** Seconds within which a point counts as the playhead's. */
 const PLAYHEAD_EPS = 1e-4;
-const MUTE: VolumeChange = { gainDb: 0, muted: true };
-const BLEEP: VolumeChange = { gainDb: 0, muted: true, bleep: true };
-const UNMUTE: VolumeChange = { gainDb: 0, muted: false };
 const SEP: MenuEntry = { kind: "separator" };
 
 function lengths(make: (seconds: number) => TimelineCommand, shortcut?: string): MenuEntry {
@@ -168,18 +164,20 @@ function lengths(make: (seconds: number) => TimelineCommand, shortcut?: string):
   };
 }
 
-/** Volume stepper, Mute and Bleep for a level, with `apply` making each change's command. */
-function soundEntries(
-  level: VolumeChange & { mixed: boolean },
-  apply: (change: VolumeChange) => TimelineCommand
-): MenuEntry[] {
+/**
+ * Volume stepper, Mute and Bleep for a sound (`soundTarget`, which ⇧M and ⇧B
+ * change too, and toggle the same way: `soundToggle`), at its level in
+ * `regions`.
+ */
+function soundEntries(regions: readonly VolumeRegion[], sound: SoundTarget): MenuEntry[] {
+  const level = volumeOfSpans(regions, sound.spans);
   const db = level.muted || level.mixed ? 0 : level.gainDb;
   const step = (dir: -1 | 1) => {
     const next = clampVolumeDb(db + dir * VOLUME_STEP_DB);
-    return next === db && !level.muted ? null : apply({ gainDb: level.muted ? db : next, muted: false });
+    return next === db && !level.muted ? null : sound.set({ gainDb: level.muted ? db : next, muted: false });
   };
-  const muted = level.muted && !level.mixed && !level.bleep;
-  const bleeped = level.muted && !level.mixed && !!level.bleep;
+  const mute = soundToggle(level, false);
+  const bleep = soundToggle(level, true);
   return [
     {
       kind: "volume",
@@ -187,8 +185,8 @@ function soundEntries(
       down: db <= VOLUME_MIN_DB && !level.muted ? null : step(-1),
       up: db >= VOLUME_MAX_DB && !level.muted ? null : step(1),
     },
-    { kind: "item", id: "mute", shortcut: SHORTCUTS.mute, checked: muted, command: apply(muted ? UNMUTE : MUTE) },
-    { kind: "item", id: "bleep", shortcut: SHORTCUTS.bleep, checked: bleeped, command: apply(bleeped ? UNMUTE : BLEEP) },
+    { kind: "item", id: "mute", shortcut: SHORTCUTS.mute, checked: mute.on, command: sound.set(mute.change) },
+    { kind: "item", id: "bleep", shortcut: SHORTCUTS.bleep, checked: bleep.on, command: sound.set(bleep.change) },
   ];
 }
 
@@ -277,8 +275,8 @@ function rangeEntries(state: MenuState, range: TrackRange): MenuEntry[] {
   const base = parts.base;
   const anyCut = !!base && cuts.some((c) => c.end > base.start + EPS && c.start < base.end - EPS);
   const plays = end - start > 1e-3;
-  const sound = rangeSoundSpans(parts);
-  const media = sound.length > 0;
+  const media = rangeSoundSpans(parts).length > 0;
+  const sound = plays && media ? soundTarget(state, range) : null;
   return tidy([
     ...(plays
       ? [
@@ -299,7 +297,7 @@ function rangeEntries(state: MenuState, range: TrackRange): MenuEntry[] {
       : []),
     SEP,
     ...(plays && media ? [speedEntry(range, rangeRate(clock, parts))] : []),
-    ...(plays && media ? soundEntries(volumeOfSpans(state.regions, sound), (change) => ({ type: "range-sound", range, change })) : []),
+    ...(sound ? soundEntries(state.regions, sound) : []),
     SEP,
     ...(anyCut
       ? [{ kind: "item" as const, id: "restore" as const, command: { type: "range-restore" as const, range }, preview: { kind: "restore" as const, ranges: [base!] } }]
@@ -420,12 +418,13 @@ export function timelineMenu(state: MenuState): MenuEntry[] {
       }
       // Between words, on the side of the word nearer the pointer.
       const edge = target.time - word.start < word.end - target.time ? word.start : word.end;
-      const level = volumeOfSpans(regions, selectionSpans(words, [word.id], duration));
+      // Selected as its menu opens: the word's range, as ⇧M finds it.
+      const sound = soundTarget(state, baseRange({ start: word.start, end: word.end }, true));
       return tidy([
         ...splitAt(edge),
         pauseAt(edge),
         SEP,
-        ...soundEntries(level, (change) => ({ type: "word-volume", id: word.id, change })),
+        ...(sound ? soundEntries(regions, sound) : []),
         SEP,
         {
           kind: "item",
@@ -467,6 +466,8 @@ export function timelineMenu(state: MenuState): MenuEntry[] {
       const at = pausePointNear(target.time, words);
       const u = state.clock.toTrack(target.time, "after");
       const parts = rangeParts(state.clock, state.clock.toTrack(clip.start, "after"), state.clock.toTrack(clip.end, "before"));
+      // Its media and what the copies in it play, as ⇧M finds it (the clip is selected as its menu opens, and stays so).
+      const sound = soundTarget(state, asRange, clip.index);
       return tidy([
         playAround(state, edit.toEdited(target.time, "after"), undefined, atPlayhead(state, target.time)),
         SEP,
@@ -481,7 +482,7 @@ export function timelineMenu(state: MenuState): MenuEntry[] {
         { kind: "item", id: "copy-to-start", command: { type: "copy-to-start", range: asRange } },
         SEP,
         speedEntry(asRange, rangeRate(state.clock, parts)),
-        ...soundEntries(volumeOfSpans(regions, [range]), (change) => ({ type: "range-volume", range, change })),
+        ...(sound ? soundEntries(regions, sound) : []),
         SEP,
         {
           kind: "item",

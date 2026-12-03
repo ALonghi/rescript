@@ -118,7 +118,16 @@ const FAST = ranges([{ start: 0, end: 8 }], [], [], rateMap([{ id: 1, start: 2, 
   // Speed: frames retimed, audio tempo with its pitch.
   const fast = buildVideoExport(FAST.ranges, { withAudio: true });
   assert(fast.filter.includes("[0:v]trim=start=2.000:end=4.000,setpts=(PTS-STARTPTS)/2[v1]"), `video at 2×:\n${fast.filter}`);
-  assert(fast.filter.includes("atempo=2,apad=whole_dur=1.0000,atrim=duration=1.0000"), "audio at 2×, held to its length");
+  assert(fast.filter.includes("atempo=2,apad=whole_dur=1.0000,asetpts=N/SR/TB,atrim=duration=1.0000"), "audio at 2×, held to its length");
+  // Video at the output's rate, cut to that length too: ffmpeg 5.1 (the wasm core) ran it a frame or two long.
+  const regridded = buildVideoExport(FAST.ranges, { withAudio: true, frameRate: { num: 25, den: 1 } });
+  assert(regridded.filter.includes("trim=start=2.000:end=4.000,setpts=(PTS-STARTPTS)/2,fps=25/1,trim=end=1.000000[v1]"), `2× on the frame grid, cut to 1 s:\n${regridded.filter}`);
+  const slowHeld = buildVideoExport([{ start: 1, end: 2, rate: 0.5, holdAfter: { seconds: 0.5 } }], { withAudio: false, frameRate: { num: 25, den: 1 } });
+  assert(slowHeld.filter.includes("tpad=stop_mode=clone:stop_duration=0.250,setpts=(PTS-STARTPTS)/0.5,fps=25/1,trim=end=2.500000[v0]"), `a held, slowed range cut to its length and its hold:\n${slowHeld.filter}`);
+  // A sped range too short for atempo to give any sound (or past the audio's end) is padded with
+  // silence that has no timestamps of its own: stamped from its samples, or concat pads without end.
+  const sliver = buildVideoExport([{ start: 0, end: 1 }, { start: 1.01, end: 1.03, rate: 2 }, { start: 2, end: 3 }], { withAudio: true });
+  assert(sliver.filter.includes("atempo=2,apad=whole_dur=0.0100,asetpts=N/SR/TB,atrim=duration=0.0100"), `a sliver's padding stamped:\n${sliver.filter}`);
   eq(atempoChain(0.25), ["atempo=0.5", "atempo=0.5"], "below atempo's range: chained");
   eq(atempoChain(3), ["atempo=2", "atempo=1.5"], "above 2: chained");
   eq(atempoChain(1), [], "1×: nothing");
@@ -243,10 +252,9 @@ function fcpSeconds(time: string): number {
  * media's end) and a slowed copy of the source's end opening the edit,
  * rendered: the Premiere / Resolve and Final Cut files and the Blender plan
  * put every clip where the render plays it — the rendered frame there is the
- * clip's first source frame — with sound and without. `audioSlack`: frames
- * the render may run late after a retimed segment when it has sound.
+ * clip's first source frame — with sound and without, frame for frame.
  */
-async function slowedLate(bin: string, render: Render, src: string, source: string[], label: (what: string) => string, audioSlack: number) {
+async function slowedLate(bin: string, render: Render, src: string, source: string[], label: (what: string) => string) {
   const edits: Array<[string, HeldRange[]]> = [
     ["slowed late", [{ start: 0, end: 5 }, { start: 5, end: 7, rate: 0.5 }, { start: 7, end: 8 }]],
     ["slowed copy of the end", [{ start: 6, end: 8, rate: 0.5 }, { start: 0, end: 6 }]],
@@ -266,10 +274,9 @@ async function slowedLate(bin: string, render: Render, src: string, source: stri
         editedDuration: edited,
       });
       const rendered = frameHashes(bin, out.file);
-      const slack = withAudio ? audioSlack : 0;
-      assert(Math.abs(rendered.length - edited * FPS) <= slack, what(`${rendered.length} frames, expected ${edited * FPS}`));
-      /** Whether the render plays source frame `from` at frame `at` (or up to `slack` frames later). */
-      const plays = (at: number, from: number) => rendered.slice(at, at + slack + 1).includes(source[from]);
+      assert(rendered.length === edited * FPS, what(`${rendered.length} frames, expected ${edited * FPS}`));
+      /** Whether the render plays source frame `from` at frame `at`. */
+      const plays = (at: number, from: number) => rendered[at] === source[from];
       const options = { keepRanges: keeps, duration: 8, mediaFileName: "talk.mkv", frameRate: "25" as const, withVideo: true, withAudio };
       const xml = serializeTimelineXml(options, "premiere");
       const items = [...xml.matchAll(/<clipitem id="clipitem-video-\d+">([\s\S]*?)<\/clipitem>/g)];
@@ -293,7 +300,7 @@ async function slowedLate(bin: string, render: Render, src: string, source: stri
         const at = clip.timelineStart - 1;
         assert(plays(at, clip.sourceIn), what(`Blender: frame ${at} is source frame ${clip.sourceIn}`));
       }
-      assert(Math.abs(blend.frames - rendered.length) <= slack, what(`Blender's timeline ${blend.frames} frames, the render ${rendered.length}`));
+      assert(blend.frames === rendered.length, what(`Blender's timeline ${blend.frames} frames, the render ${rendered.length}`));
     }
   }
 }
@@ -407,9 +414,7 @@ async function renders() {
       near(audioSeconds(bin, pitched.file), 1.5, label("a 3 s tone at 2×: 1.5 s"), 0.03);
       const hz = pitch(samples(bin, pitched.file, 0.2, 1.3));
       assert(Math.abs(hz - 440) < 10, label(`pitch kept at 2× (${hz.toFixed(1)} Hz)`));
-      // ffmpeg 5.1 (the wasm core) runs a retimed segment's video a frame or two past its length when
-      // the export has sound, and the rest of the render with it; native is frame-exact.
-      await slowedLate(bin, render, src, source, label, name === "wasm" ? 2 : 0);
+      await slowedLate(bin, render, src, source, label);
 
       // Chapters, in MP4, WebM and M4A.
       const chapters = ffmetadata([{ start: 0, title: "Teaser" }, { start: 1, title: "Intro" }, { start: 6, title: "Ending" }], MOVE.length);

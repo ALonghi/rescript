@@ -4,6 +4,7 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
+  Menu,
   protocol,
   screen,
   shell,
@@ -17,6 +18,7 @@ import { registerBundleIpc } from "./bundle";
 import { clearCachesIfUpdated, registerAppProtocol } from "./appProtocol";
 import {
   buildAppMenu,
+  opensWindow,
   parseEditLabels,
   setRecentProjects,
   type EditLabels,
@@ -170,6 +172,15 @@ function focusedEditLabels(): EditLabels {
   return (win && editLabels.get(win.webContents)) ?? { undo: null, redo: null };
 }
 
+/** Windows whose editor has a project ready to edit, saved or not (menu:editor-ready). */
+const editorReady = new WeakSet<WebContents>();
+
+/** Whether the focused window's editor has a project ready, for the Clip menu. */
+function focusedEditorReady(): boolean {
+  const win = preferredWindow();
+  return win !== undefined && editorReady.has(win.webContents);
+}
+
 function preferredWindow(): BrowserWindow | undefined {
   const focused = BrowserWindow.getFocusedWindow();
   if (focused && !focused.isDestroyed()) return focused;
@@ -300,8 +311,9 @@ function sendCommand(win: BrowserWindow, command: MenuCommand): void {
   pendingCommands.set(contents, queued);
 }
 
-/** Deliver a File-menu command, launching a window if the app is running
- *  window-less (macOS keeps the menu bar after the last window closes). A
+/** Deliver a menu command, launching a window for a File command if the app
+ *  is running window-less (macOS keeps the menu bar after the last window
+ *  closes); one for a window's open project (Edit, Clip) is dropped then. A
  *  project that is already open somewhere is brought forward instead. */
 function dispatchMenuCommand(command: MenuCommand): void {
   if (command.type === "open-project") {
@@ -311,7 +323,8 @@ function dispatchMenuCommand(command: MenuCommand): void {
       return;
     }
   }
-  const win = preferredWindow() ?? createWindow();
+  const win = preferredWindow() ?? (opensWindow(command) ? createWindow() : undefined);
+  if (!win) return;
   // Every command acts on (or asks to confirm in) the window it lands in.
   if (!win.isFocused()) focusWindow(win);
   sendCommand(win, command);
@@ -465,15 +478,16 @@ function createWindow(cascadeFrom?: BrowserWindow): BrowserWindow {
   win.on("page-title-updated", (event) => event.preventDefault());
 
   // A reload tears down the listener the renderer registered; make it re-announce,
-  // and forget the project (and the undo history Edit › Undo / Redo name) until
-  // the new page reports them. Commands still queued for a page that never got
-  // to run them are kept for the next one.
+  // and forget the project (with the undo history Edit › Undo / Redo name, and
+  // the editor the Clip menu acts on) until the new page reports them. Commands
+  // still queued for a page that never got to run them are kept for the next one.
   contents.on("did-start-navigation", (event) => {
     if (event.isSameDocument || !event.isMainFrame) return;
     readyRenderers.delete(contents);
     flushReadyRenderers.delete(contents);
     activeProjects.delete(contents);
     editLabels.delete(contents);
+    editorReady.delete(contents);
     refreshProjectMenu();
     if (!win.isDestroyed()) win.setTitle(APP_TITLE);
   });
@@ -555,6 +569,14 @@ if (!gotLock) {
     const labels = parseEditLabels(value);
     if (!labels) return;
     editLabels.set(event.sender, labels);
+    if (preferredWindow()?.webContents === event.sender) buildAppMenu();
+  });
+  // Whether a window's editor has a project ready to edit (saved or not: a
+  // first save can fail), for the Clip menu.
+  ipcMain.on("menu:editor-ready", (event, value: unknown) => {
+    if (typeof value !== "boolean") return;
+    if (value) editorReady.add(event.sender);
+    else editorReady.delete(event.sender);
     if (preferredWindow()?.webContents === event.sender) buildAppMenu();
   });
   // The saved projects live in the renderer's IndexedDB; it pushes a snapshot
@@ -651,9 +673,13 @@ if (!gotLock) {
       registerAppProtocol();
     }
     buildAppMenu({
+      install: (template) => Menu.setApplicationMenu(Menu.buildFromTemplate(template)),
+      appName: app.name,
       dispatch: dispatchMenuCommand,
       newWindow: () => openWindow(null),
+      hasWindow: () => preferredWindow() !== undefined,
       canExportProject: focusedWindowHasProject,
+      canEditClips: focusedEditorReady,
       editLabels: focusedEditLabels,
     });
     app.on("browser-window-focus", refreshProjectMenu);

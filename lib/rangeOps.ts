@@ -10,8 +10,9 @@
  * a range of the original (lib/insertions.ts): duplicating plays what the
  * range plays again right after it — media at its speed, pauses — and
  * moving does the same at the target, then takes the range out where it was.
- * A marker inside a pause or copy that a command splits, trims, re-speeds or
- * moves goes with what it marks (lib/insertionCarry.ts).
+ * A command that splits, trims, re-speeds or moves a pause or copy says where
+ * what was inside it went (its `carry`, lib/insertionCarry.ts); the history
+ * takes the markers and the playhead there together.
  */
 import { applyVolumeChange, type VolumeChange, type VolumeRegion } from "./audio/regions";
 import { addManualCut, deleteWordsCoveredBy, restoreRangesResult } from "./edits";
@@ -34,13 +35,13 @@ import {
   pausePointNear,
   sameInsertions,
 } from "./insertions";
-import { carryMarkers } from "./markers";
 import { clampRate, setSpeed } from "./speed";
 import {
   anchorEdited,
   playedBetween,
   rangeParts,
   rangeScene,
+  rangeSoundSpans,
   rangeTrack,
   type PlayedPart,
   type Placement,
@@ -48,7 +49,7 @@ import {
   type RangeScene,
   type TrackRange,
 } from "./trackRange";
-import type { Insertion, ManualCut, Marker, SceneBoundary, SpeedRegion, TimeRange, Word } from "./types";
+import type { Insertion, ManualCut, SceneBoundary, SpeedRegion, TimeRange, Word } from "./types";
 
 const EPS = 1e-6;
 
@@ -60,7 +61,6 @@ export interface RangeEditState {
   insertions: Insertion[];
   speedRegions: SpeedRegion[];
   volumeRegions: VolumeRegion[];
-  markers: Marker[];
   duration: number;
   nextManualCutId: number;
   nextInsertionId: number;
@@ -68,8 +68,13 @@ export interface RangeEditState {
   nextVolumeRegionId: number;
 }
 
-/** A command's result: the changed fields, and the range to select afterwards (null: none). */
-export type RangeEdit = Partial<RangeEditState> & { select?: TrackRange | null };
+/**
+ * A command's result: the changed fields, the range to select afterwards
+ * (null: none), and, when it splits, trims, re-speeds or moves a pause or
+ * copy, where what was inside it went (lib/store/history.ts `commitEdit`
+ * takes the markers and the playhead there).
+ */
+export type RangeEdit = Partial<RangeEditState> & { select?: TrackRange | null; carry?: Carry };
 
 /** A range resolved against the edit. */
 interface Resolved {
@@ -207,7 +212,7 @@ export function deleteRange(s: RangeEditState, range: TrackRange): RangeEdit | n
   const { insertions, nextInsertionId, carry } = withoutCovered(s, r.parts);
   const changed = base.manualCuts !== s.manualCuts || base.words !== s.words || !sameInsertions(insertions, s.insertions);
   if (!changed) return null;
-  return { ...base, insertions, nextInsertionId, markers: carryMarkers(s.markers, carry, insertions), select: null };
+  return { ...base, insertions, nextInsertionId, carry, select: null };
 }
 
 /** Restore: whatever's cut inside the range comes back. */
@@ -222,20 +227,22 @@ export function restoreRange(s: RangeEditState, range: TrackRange): RangeEdit | 
 }
 
 /**
+ * What the range sounds like: the stretches of the recording a volume change
+ * over it changes — its own, and what the copies in it play (lib/trackRange.ts
+ * `rangeSoundSpans`). None for a range whose ends are gone.
+ */
+export function rangeSound(s: RangeEditState, range: TrackRange): TimeRange[] {
+  const r = resolve(s, range);
+  return r ? rangeSoundSpans(r.parts) : [];
+}
+
+/**
  * Volume, mute or bleep over the range: on the recording's stretch, and on
  * what the copies in it play — a copy sounds like its source (a section
  * bleeped stays bleeped wherever it plays).
  */
 export function rangeVolume(s: RangeEditState, range: TrackRange, change: VolumeChange): RangeEdit | null {
-  const r = resolve(s, range);
-  if (!r) return null;
-  const spans: TimeRange[] = [];
-  if (r.parts.base) spans.push(r.parts.base);
-  for (const c of r.parts.inserts) {
-    const i = c.span.insertion;
-    if (!isCopy(i)) continue;
-    spans.push({ start: i.fill.start + c.from * i.fill.rate, end: i.fill.start + c.to * i.fill.rate });
-  }
+  const spans = rangeSound(s, range);
   if (spans.length === 0) return null;
   const next = applyVolumeChange(s.volumeRegions, spans, change, s.nextVolumeRegionId);
   // Already at that level (a muted range muted again): nothing to undo.
@@ -312,13 +319,12 @@ function moveTo(s: RangeEditState, r: Resolved, place: Placement): RangeEdit | n
       ? { ...place, beforeId: null }
       : place;
   const insertions = insertAll(removed.insertions, copies.items, target);
-  // What's inside the moved section goes with it; what's left of a pause or copy either side of it stays.
-  const carry = carryEither(movedCarry(r.scene.sequence, r.e0, r.e1, parts, copies.byPart), removed.carry);
   return {
     ...base,
     insertions,
     nextInsertionId: removed.nextInsertionId,
-    markers: carryMarkers(s.markers, carry, insertions),
+    // What's inside the moved section goes with it; what's left of a pause or copy either side of it stays.
+    carry: carryEither(movedCarry(r.scene.sequence, r.e0, r.e1, parts, copies.byPart), removed.carry),
     select: selection(copies.items),
   };
 }
@@ -405,8 +411,7 @@ export function rangeSpeed(s: RangeEditState, range: TrackRange, rate: number): 
   const select: TrackRange = forward
     ? { ...range, from: end(range.from, false), to: end(range.to, true) }
     : { ...range, from: end(range.from, true), to: end(range.to, false) };
-  const markers = carryMarkers(s.markers, carryEach(carried), insertions);
-  return { speedRegions, nextSpeedRegionId, insertions, nextInsertionId, markers, select };
+  return { speedRegions, nextSpeedRegionId, insertions, nextInsertionId, carry: carryEach(carried), select };
 }
 
 /** Track seconds of one of a resolved range's anchors. */

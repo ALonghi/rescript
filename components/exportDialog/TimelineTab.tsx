@@ -39,29 +39,35 @@ const SELECT_ARROW =
 /**
  * The Export dialog's timeline tab: the editing app to hand the edit to, the
  * frame rate when its format needs one, and the download — the edit's clips
- * at their speed, its pauses as gaps and its markers. Reports whether a
- * download is being prepared (`onBusy`), so the dialog stays open for it.
+ * at their speed, its pauses as gaps and its markers. The format is the
+ * dialog's (`format`, `onFormat`): whether it writes markers decides the
+ * chapters count it shows. Reports whether a download is being prepared
+ * (`onBusy`), so the dialog stays open for it.
  */
 export default function TimelineTab({
   project,
+  format,
+  onFormat,
   errorLine,
   onError,
   onBusy,
 }: {
   project: TimelineTabProject;
+  format: TimelineExportFormat;
+  onFormat: (format: TimelineExportFormat) => void;
   errorLine: ReactNode;
   onError: (message: string | null) => void;
   onBusy: (busy: boolean) => void;
 }) {
   const { t } = useI18n();
   const { videoFile, baseName, keeps, duration, isAudioProject, hasAudioTrack, sourceFrameRate, chapters } = project;
-  const [format, setFormat] = useState<TimelineExportFormat>("resolve");
   const [frameRate, setFrameRate] = useState<TimelineFrameRate>("30");
   const [busy, setBusy] = useState(false);
   useEffect(() => onBusy(busy), [busy, onBusy]);
   const meta = TIMELINE_FORMATS.find((f) => f.value === format);
-  // What the AAF writer would make of the edit (the same `aafItems`): a clip per range, a Filler per run of pauses.
-  const aaf = useMemo(() => (format === "aaf" ? aafComponents(aafItems(keeps)) : null), [format, keeps]);
+  // What the AAF writer would make of the edit (the same `aafItems`): a clip per range, a Filler per run of
+  // pauses, and one where a slowed clip's source runs out before its place does.
+  const aaf = useMemo(() => (format === "aaf" ? aafComponents(aafItems(keeps, duration)) : null), [format, keeps, duration]);
   const aafOverCap = !!aaf && (aaf.overClips || aaf.overFillers);
   const showFrameRate = (meta?.needsFrameRate ?? true) || (format === "blender" && !isAudioProject && !sourceFrameRate);
 
@@ -100,7 +106,7 @@ export default function TimelineTab({
           <select
             value={format}
             disabled={busy}
-            onChange={(e) => setFormat(e.target.value as TimelineExportFormat)}
+            onChange={(e) => onFormat(e.target.value as TimelineExportFormat)}
             aria-label={t("export.nle")}
             className="h-10 w-full appearance-none rounded-lg border border-zinc-200 bg-white bg-[length:12px] bg-[right_0.75rem_center] bg-no-repeat px-3 pr-9 text-sm text-zinc-900 outline-none transition focus:border-zinc-400 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-50 dark:focus:border-zinc-500"
             style={{ backgroundImage: SELECT_ARROW }}

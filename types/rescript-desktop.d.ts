@@ -182,6 +182,8 @@ export interface RescriptDesktop {
   setRecentProjects: (projects: Array<{ id: string; name: string }>) => void;
   /** Name Edit › Undo and Redo after the steps they'd take (null: nothing to name). Older shells lack it. */
   setEditLabels?: (labels: { undo: string | null; redo: string | null }) => void;
+  /** Whether the editor has a project ready to edit, saved or not, for the Clip menu. Older shells lack it. */
+  setEditorReady?: (ready: boolean) => void;
   /**
    * Tell the main process which project this window is editing (null on the
    * home screen). Used to title the window, list it in the Window menu, and

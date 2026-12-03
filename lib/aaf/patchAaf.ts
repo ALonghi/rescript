@@ -119,21 +119,27 @@ export function secondsToFrames(seconds: number, frameRate: AafFrameRate): numbe
 }
 
 /**
- * The composition's components in frames: each clip's source start, and
- * every component's length on the frame grid where it plays
- * (lib/interchange/recordGrid.ts), at least one frame each.
+ * The composition's components in frames, one for each item: every
+ * component's length on the frame grid where it plays
+ * (lib/interchange/recordGrid.ts) — a clip at least one frame, a Filler none
+ * when it rounds to nothing (the writer leaves it out) — and each clip's
+ * source start, inside the media's `sourceFrames`: where a rounded edge would
+ * reach past its last frame, the clip starts that much earlier (as
+ * lib/interchange/nleExtras.ts `frameSpine` does), and no clip is longer
+ * than the media.
  */
 export function aafPlacement(
   items: readonly AafItem[],
-  frameRate: AafFrameRate
+  frameRate: AafFrameRate,
+  sourceFrames: number
 ): Array<{ kind: "clip"; start: number; length: number } | { kind: "filler"; length: number }> {
   const { num, den } = FRAME_RATE_RATIONAL[frameRate];
-  const lengths = gridLengths(items.map((item) => ({ seconds: item.length, min: 1 })), num / den);
-  return items.map((item, i) =>
-    item.kind === "clip"
-      ? { kind: "clip", start: secondsToFrames(item.start, frameRate), length: lengths[i] }
-      : { kind: "filler", length: lengths[i] }
-  );
+  const lengths = gridLengths(items.map((item) => ({ seconds: item.length, min: item.kind === "clip" ? 1 : 0 })), num / den);
+  return items.map((item, i) => {
+    if (item.kind === "filler") return { kind: "filler", length: lengths[i] };
+    const length = Math.min(lengths[i], sourceFrames);
+    return { kind: "clip", start: Math.max(0, Math.min(secondsToFrames(item.start, frameRate), sourceFrames - length)), length };
+  });
 }
 
 function replaceUtf16InPlace(buf: Uint8Array, from: string, to: string): number {
@@ -344,12 +350,12 @@ export async function writeAafComposition(input: AafExportInput): Promise<Blob> 
   const keys: number[] = [];
   const clipAt = new Map<number, { start: number; length: number }>();
   const fillerAt = new Map<number, number>();
-  for (const placed of aafPlacement(items, frameRate)) {
+  for (const placed of aafPlacement(items, frameRate, sourceFrames)) {
     if (placed.kind === "clip") {
       const key = clipAt.size;
       clipAt.set(key, { start: placed.start, length: placed.length });
       keys.push(key);
-    } else {
+    } else if (placed.length > 0) {
       const key = AAF_MAX_CLIPS + fillerAt.size;
       fillerAt.set(key, placed.length);
       keys.push(key);
