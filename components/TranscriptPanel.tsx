@@ -54,8 +54,13 @@ import { RETAKE_KEEP_UNDERLINE, retakeWordClass, underlinesOwnText } from "./ret
 import { useRetakeTranscriptMarks } from "@/hooks/useRetakeTranscriptMarks";
 import { useAudioTranscriptMarks } from "@/hooks/useAudioTranscriptMarks";
 import { selectPlacedInsertions } from "@/lib/editPlan";
-import { mapPausesToWords } from "@/lib/insertions";
+import { END_OF_TRANSCRIPT, mapPausesToWords, type PlacedInsertion } from "@/lib/insertions";
+import TranscriptCopyMark from "./TranscriptCopyMark";
 import TranscriptPauseMark from "./TranscriptPauseMark";
+
+/** A pause or a copy the edit plays, where it plays in the transcript. */
+const insertionMark = (p: PlacedInsertion) =>
+  p.fill.kind === "range" ? <TranscriptCopyMark key={`copy-${p.id}`} copy={p} /> : <TranscriptPauseMark key={`pause-${p.id}`} pause={p} />;
 
 const WordSpan = memo(function WordSpan({
   word,
@@ -540,7 +545,7 @@ export default function TranscriptPanel() {
                         const mark = retakeMarks?.get(w.id);
                         return (
                           <React.Fragment key={w.id}>
-                            {pausesBeforeWordId.get(w.id)?.map((p) => <TranscriptPauseMark key={`pause-${p.id}`} pause={p} />)}
+                            {pausesBeforeWordId.get(w.id)?.map(insertionMark)}
                             {split && (
                               <SplitMarker boundaryId={split.id} onJoin={removeSceneBoundary} />
                             )}
@@ -562,6 +567,9 @@ export default function TranscriptPanel() {
                   </div>
                 );
               })}
+              {pausesBeforeWordId.has(END_OF_TRANSCRIPT) && (
+                <p className="text-[15px] leading-8">{pausesBeforeWordId.get(END_OF_TRANSCRIPT)!.map(insertionMark)}</p>
+              )}
             </div>
           )}
 
