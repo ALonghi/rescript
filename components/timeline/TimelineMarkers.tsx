@@ -15,7 +15,8 @@ const NAME_MAX_PX = 168;
  * The edit's markers, on the ruler where they play: a pin and the name,
  * running up to the next marker. A press selects one (and the playhead goes
  * there), a drag moves it, a double-click or Return names it in place; the
- * selected one draws a line down through the track.
+ * selected one draws a line down through the track. Each is a stop for Tab,
+ * which selects it.
  */
 function TimelineMarkers({
   scale,
@@ -59,11 +60,24 @@ function TimelineMarkers({
             <div
               data-tl-interactive
               data-marker={m.id}
+              role="button"
+              tabIndex={0}
               aria-label={m.name || t("timeline.marker")}
+              aria-pressed={selected}
               title={m.name || undefined}
               onPointerDown={(e) => onMarkerDown(e, m.id)}
               onDoubleClick={() => useEditorStore.getState().editMarkerName(m.id)}
-              className="group absolute top-0 z-[14] flex cursor-grab items-center touch-none active:cursor-grabbing"
+              // From the keyboard: Tab reaches it (and selects it), Return names it; ⌫ and ⇧F10 act on the selection.
+              onFocus={() => {
+                if (useEditorStore.getState().selectedMarkerId !== m.id) useEditorStore.getState().selectMarker(m.id);
+              }}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter" || editingId === m.id) return;
+                e.preventDefault();
+                e.stopPropagation();
+                useEditorStore.getState().editMarkerName(m.id);
+              }}
+              className="group absolute top-0 z-[14] flex cursor-grab items-center rounded-sm touch-none outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-1 active:cursor-grabbing dark:focus-visible:ring-offset-zinc-900"
               style={{ left: x, height: RULER_H }}
             >
               <span
