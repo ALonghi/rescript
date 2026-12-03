@@ -3,36 +3,25 @@
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
-  ChevronLeft,
-  ChevronRight,
-  Maximize2,
   Merge,
-  Pause,
-  Play,
   RotateCcw,
   SquareSplitHorizontal,
   Trash2,
-  ZoomIn,
-  ZoomOut,
 } from "lucide-react";
 import { useEditorStore } from "@/lib/store";
 import {
   canSplitAt,
   cutRangeAt,
-  formatTime,
   getActiveSceneBoundaries,
   getClipSegments,
-  getEditedDuration,
   getKeepRanges,
   isWordCutOut,
-  originalToEdited,
   trimEdgeBounds,
 } from "@/lib/edits";
 import type { ClipSegment, Word } from "@/lib/types";
@@ -40,19 +29,18 @@ import { isDisfluencyPlaceholder } from "@/lib/disfluencies";
 import { useCutRanges } from "@/hooks/useCutRanges";
 import { useIsDark } from "@/hooks/useIsDark";
 import { useI18n } from "./I18nProvider";
-import PlaybackSpeedControl from "./PlaybackSpeedControl";
 import { RULER_H, SELECTION_INSET, WORDBAR_H } from "./timeline/geometry";
 import { paintTimeline } from "./timeline/paintTimeline";
+import AudioChangesControl from "./timeline/audio/AudioChangesControl";
+import { useHeardGain } from "./timeline/audio/audioView";
+import ChangeMarks from "./timeline/audio/ChangeMarks";
 import TimelineRetakeMarkers from "./timeline/TimelineRetakeMarkers";
+import TimelineTransport, { TimelineTime } from "./timeline/TimelineTransport";
+import TimelineZoom, { ZoomHint } from "./timeline/TimelineZoom";
+import { useTimelineViewport } from "./timeline/useTimelineViewport";
 
-/** Pixels-per-second below which the timeline is considered "small". */
-const SMALL_PPS = 22;
 /** Pixels-per-second above which edge handles appear on words. */
 const HANDLE_VIS_PPS = 40;
-const MIN_ZOOM = 1;
-const MAX_ZOOM = 256;
-/** Wheel-zoom sensitivity (higher = faster zoom per scroll tick). */
-const ZOOM_SPEED = 0.0028;
 /** How close (px) the pointer must be to a split marker to reveal its join button. */
 const SPLIT_HOVER_PX = 10;
 
@@ -95,26 +83,18 @@ export default function Timeline() {
     [sceneBoundaries, keeps]
   );
 
-  const outerRef = useRef<HTMLDivElement>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const { outerRef, scrollRef, width, height, scrollLeft, zoom, setZoom, pps, totalWidth, onScroll, reveal } =
+    useTimelineViewport({ duration, currentTime, playing });
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dragRef = useRef<DragKind | null>(null);
   const [dragging, setDragging] = useState(false);
-
-  const [width, setWidth] = useState(0);
-  const [height, setHeight] = useState(0);
-  const [scrollLeft, setScrollLeft] = useState(0);
-  const [zoom, setZoom] = useState(1);
   const [hoveredWordId, setHoveredWordId] = useState<number | null>(null);
   const [hoveredClipIndex, setHoveredClipIndex] = useState<number | null>(null);
   const [hoveredCutIndex, setHoveredCutIndex] = useState<number | null>(null);
   /** Id of the split marker under the pointer, if any. */
   const [hoveredSplitId, setHoveredSplitId] = useState<number | null>(null);
   const dark = useIsDark();
-
-  const fitPps = duration > 0 && width > 0 ? width / duration : 50;
-  const pps = fitPps * zoom;
-  const totalWidth = Math.max(width, duration * pps);
+  const gain = useHeardGain();
   const ready = status === "ready" && duration > 0;
   // Clip delete is for a clip-body click (no word selection). Clicking a word
   // also selects its clip for trim handles — don't treat that as "delete clip".
@@ -136,32 +116,6 @@ export default function Timeline() {
   const restoreOk =
     (selectedCutIndex != null && cuts[selectedCutIndex] != null) ||
     selectedWordsAllCutOut;
-
-  // Live mirrors for imperative wheel/drag handlers (avoid stale closures).
-  const ppsRef = useRef(pps);
-  const zoomRef = useRef(zoom);
-  const widthRef = useRef(width);
-  const durationRef = useRef(duration);
-  useEffect(() => {
-    ppsRef.current = pps;
-    zoomRef.current = zoom;
-    widthRef.current = width;
-    durationRef.current = duration;
-  });
-
-  // Scroll position to apply after a wheel-zoom re-renders the track width.
-  const pendingScrollRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    const el = outerRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver(() => {
-      setWidth(el.clientWidth);
-      setHeight(el.clientHeight);
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
 
   // Draw ruler + waveform + cut overlay + clip tint for the visible window.
   useEffect(() => {
@@ -187,6 +141,7 @@ export default function Timeline() {
       selectedCutIndex,
       hoveredCutIndex,
       dark,
+      gain,
     });
   }, [
     waveform,
@@ -202,70 +157,8 @@ export default function Timeline() {
     selectedCutIndex,
     hoveredCutIndex,
     dark,
+    gain,
   ]);
-
-  // Panning or zooming during playback hands the window to the user until the
-  // next play/pause: `scrollLeft` the follow effect did not write is theirs.
-  const userScrolledRef = useRef(false);
-  const autoScrollRef = useRef<number | null>(null);
-  useEffect(() => {
-    userScrolledRef.current = false;
-  }, [playing]);
-
-  // Keep the playhead visible while playing.
-  useEffect(() => {
-    if (!playing || userScrolledRef.current) return;
-    const el = scrollRef.current;
-    if (!el) return;
-    const px = currentTime * pps;
-    if (px < el.scrollLeft + 24 || px > el.scrollLeft + width - 96) {
-      el.scrollLeft = Math.max(0, px - 96);
-      autoScrollRef.current = el.scrollLeft;
-    }
-  }, [currentTime, playing, pps, width]);
-
-  // Vertical wheel / pinch zooms (anchored at the pointer); horizontal
-  // trackpad side-scroll pans via native overflow-x. Non-passive so zoom
-  // can preventDefault.
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const onWheel = (e: WheelEvent) => {
-      if (durationRef.current <= 0) return;
-      // Horizontal intent → pan: don't preventDefault, let native scroll run.
-      if (!e.ctrlKey && Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-      e.preventDefault();
-      const curZoom = zoomRef.current;
-      const curPps = ppsRef.current;
-      if (curPps <= 0) return;
-      const rect = el.getBoundingClientRect();
-      const pointerX = e.clientX - rect.left;
-      const tAnchor = (el.scrollLeft + pointerX) / curPps;
-      const nextZoom = Math.min(
-        MAX_ZOOM,
-        Math.max(MIN_ZOOM, curZoom * Math.exp(-e.deltaY * ZOOM_SPEED))
-      );
-      if (nextZoom === curZoom) return;
-      const fit =
-        widthRef.current > 0 && durationRef.current > 0
-          ? widthRef.current / durationRef.current
-          : 50;
-      const nextPps = fit * nextZoom;
-      pendingScrollRef.current = Math.max(0, tAnchor * nextPps - pointerX);
-      setZoom(nextZoom);
-    };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, []);
-
-  // Apply the anchor-preserving scroll once wheel-zoom has re-rendered.
-  useLayoutEffect(() => {
-    const el = scrollRef.current;
-    if (!el || pendingScrollRef.current == null) return;
-    el.scrollLeft = pendingScrollRef.current;
-    pendingScrollRef.current = null;
-    setScrollLeft(el.scrollLeft);
-  }, [zoom]);
 
   const timeFromClientX = useCallback(
     (clientX: number) => {
@@ -277,7 +170,7 @@ export default function Timeline() {
         duration
       );
     },
-    [pps, duration]
+    [pps, duration, scrollRef]
   );
 
   const seekTo = useCallback((t: number) => {
@@ -427,24 +320,6 @@ export default function Timeline() {
     [cuts]
   );
 
-  const editedDuration = useMemo(
-    () => getEditedDuration(cuts, duration),
-    [cuts, duration]
-  );
-  const trimmed = duration - editedDuration;
-
-  const togglePlay = useCallback(() => {
-    useEditorStore.getState().togglePlayback();
-  }, []);
-
-  const skip = useCallback((delta: number) => {
-    const { videoEl, setCurrentTime } = useEditorStore.getState();
-    if (!videoEl) return;
-    const t = Math.min(Math.max(0, videoEl.currentTime + delta), videoEl.duration);
-    videoEl.currentTime = t;
-    setCurrentTime(t);
-  }, []);
-
   // Word labels for the visible window
   const visibleWords = useMemo(() => {
     const t0 = scrollLeft / pps - 1;
@@ -461,62 +336,13 @@ export default function Timeline() {
           absolutely centred so it stays put as the side groups change width. */}
       <div className="relative flex shrink-0 flex-wrap items-center gap-x-2 border-b border-zinc-100 px-2.5 sm:h-10 sm:flex-nowrap dark:border-zinc-800">
         <div className="order-1 flex h-9 min-w-0 flex-1 items-center gap-2 sm:h-auto">
-          <span className="shrink-0 text-[11px] font-mono tabular-nums leading-none text-zinc-900 dark:text-zinc-100">
-            {formatTime(originalToEdited(currentTime, cuts))}
-            <span className="text-zinc-400 dark:text-zinc-500"> / {formatTime(editedDuration)}</span>
-          </span>
-          {trimmed > 0.01 && (
-            <span
-              title={t("timeline.removed", {
-                trimmed: formatTime(trimmed),
-                duration: formatTime(duration),
-              })}
-              className="hidden sm:inline-block shrink-0 font-mono rounded-sm bg-red-50 px-1.5 py-0.5 text-[10px] font-medium tabular-nums leading-none text-red-600 dark:bg-red-950/40 dark:text-red-400"
-            >
-              −{formatTime(trimmed)}
-            </span>
-          )}
+          <TimelineTime currentTime={currentTime} cuts={cuts} duration={duration} />
+          <AudioChangesControl reveal={reveal} />
+          <ZoomHint pps={pps} ready={ready} />
         </div>
 
         <div className="order-3 -mx-2.5 flex h-9 w-[calc(100%+1.25rem)] items-center justify-center border-t border-zinc-100 sm:absolute sm:left-1/2 sm:top-1/2 sm:order-2 sm:mx-0 sm:h-auto sm:w-auto sm:-translate-x-1/2 sm:-translate-y-1/2 sm:border-t-0 dark:border-zinc-800">
-          {/* Speed hangs off the cluster's left edge, the way podcast players
-              seat it, so Play stays dead centre whatever the chip says. */}
-          <div className="relative flex items-center gap-1.5">
-            <div className="absolute right-full top-1/2 mr-2 -translate-y-1/2">
-              <PlaybackSpeedControl disabled={!ready} />
-            </div>
-            <button
-              type="button"
-              disabled={!ready}
-              onClick={() => skip(-5)}
-              title={t("timeline.back5")}
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-transparent dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 dark:disabled:text-zinc-600"
-            >
-              <ChevronLeft size={14} />
-            </button>
-            <button
-              type="button"
-              disabled={!ready}
-              onClick={togglePlay}
-              title={t("timeline.playPause")}
-              className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-zinc-900 transition hover:bg-zinc-100 active:scale-95 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-transparent dark:text-zinc-100 dark:hover:bg-zinc-800 dark:disabled:text-zinc-600"
-            >
-              {playing ? (
-                <Pause size={15} />
-              ) : (
-                <Play size={15} className="ml-px" />
-              )}
-            </button>
-            <button
-              type="button"
-              disabled={!ready}
-              onClick={() => skip(5)}
-              title={t("timeline.forward5")}
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-transparent dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 dark:disabled:text-zinc-600"
-            >
-              <ChevronRight size={14} />
-            </button>
-          </div>
+          <TimelineTransport ready={ready} />
         </div>
 
         <div className="order-2 flex h-9 items-center justify-end gap-1 sm:order-3 sm:h-auto sm:flex-1">
@@ -616,37 +442,7 @@ export default function Timeline() {
             </kbd>
           </button>
 
-          <div className="mx-0.5 h-4 w-px bg-zinc-200 dark:bg-zinc-700" />
-
-          <div className="flex items-center gap-0.5">
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.max(MIN_ZOOM, z / 1.5))}
-              disabled={zoom <= MIN_ZOOM}
-              title={t("timeline.zoomOut")}
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-transparent dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 dark:disabled:text-zinc-600"
-            >
-              <ZoomOut size={14} />
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom(1)}
-              disabled={zoom === 1}
-              title={t("timeline.fit")}
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-transparent dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 dark:disabled:text-zinc-600"
-            >
-              <Maximize2 size={13} />
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.min(MAX_ZOOM, z * 1.5))}
-              disabled={zoom >= MAX_ZOOM}
-              title={t("timeline.zoomIn")}
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-transparent dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 dark:disabled:text-zinc-600"
-            >
-              <ZoomIn size={14} />
-            </button>
-          </div>
+          <TimelineZoom zoom={zoom} setZoom={setZoom} />
         </div>
       </div>
 
@@ -658,13 +454,7 @@ export default function Timeline() {
 
         <div
           ref={scrollRef}
-          onScroll={(e) => {
-            const next = e.currentTarget.scrollLeft;
-            if (autoScrollRef.current == null || Math.abs(next - autoScrollRef.current) > 1)
-              userScrolledRef.current = true;
-            autoScrollRef.current = null;
-            setScrollLeft(next);
-          }}
+          onScroll={onScroll}
           onPointerDown={onBackgroundPointerDown}
           onPointerMove={onPointerMove}
           onPointerLeave={onPointerLeave}
@@ -679,6 +469,7 @@ export default function Timeline() {
               playing={playing}
               scrollRef={scrollRef}
             />
+            <ChangeMarks pps={pps} scrollLeft={scrollLeft} width={width} />
             {/* Split markers between touching clips — hover to reveal "join" */}
             {splits.map((b) => {
               const hovered = hoveredSplitId === b.id;
@@ -914,12 +705,6 @@ export default function Timeline() {
             style={{ transform: `translateX(${playheadX}px)` }}
           >
             <div className="absolute -top-px left-1/2 h-2.5 w-2.5 -translate-x-1/2 rounded-sm bg-zinc-900 shadow-sm shadow-zinc-900/30 [clip-path:polygon(0_0,100%_0,100%_55%,50%_100%,0_55%)] dark:bg-zinc-100 dark:shadow-black/40" />
-          </div>
-        )}
-
-        {pps < SMALL_PPS && ready && (
-          <div className="pointer-events-none absolute bottom-2 left-1/2 z-10 -translate-x-1/2 rounded-full bg-zinc-900/70 px-2.5 py-1 text-[10px] text-white/90 backdrop-blur-sm transition-opacity dark:bg-zinc-100/80 dark:text-zinc-900">
-            {t("timeline.scrollZoom")}
           </div>
         )}
       </div>

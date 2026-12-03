@@ -40,35 +40,31 @@ import {
 import { basename, dirname, extname, isAbsolute, join } from "node:path";
 import {
   AUDIO_STREAM_RE,
-  buildAudioExport,
-  buildVideoExport,
   extractAudioArgs,
   parseExportRequest,
   parseVideoFrameRate,
   progressRatio,
-  VIDEOTOOLBOX_QUALITY,
-  type CaptionFiles,
-  type ExportPlan,
-  type ExportRequest,
   type FrameRate,
 } from "../lib/exportArgs";
+import { renderProgress } from "../lib/audio/exportJob";
+import { UNPROCESSED_AUDIO } from "../lib/audio/exportGraph";
 import {
   isNoSpace,
   nativeExportArgs,
   prepareCaptionJob,
   probeFFmpeg,
-  probeHardwareEncoder,
   probeVideoStream,
   resolveBinary,
   resolveCaptionFontsDir,
   runAttempts,
   runFFmpeg,
-  wantsHardwareDecode,
   type CaptionJob,
   type RunAttempt,
   type RunOutcome,
   type VideoStreamInfo,
 } from "./ffmpegRunner";
+import { AudioJobError, prepareNativeAudio, type NativeAudioJob } from "./audioJob";
+import { configLabel, renderConfigs } from "./renderConfigs";
 
 /** Failure kinds the renderer distinguishes (see lib/nativeMedia.ts). */
 export type MediaFailure =
@@ -130,83 +126,6 @@ let binary: string | null = null;
 let captionFontsDir: string | null = null;
 let probe: Promise<{ ok: true; version: string } | Fail> | null = null;
 let lastSaveDir: string | null = null;
-let hardwareEncoder: Promise<boolean> | null = null;
-
-/**
- * Hardware decode / encode (VideoToolbox) are macOS-only for now: the Windows
- * build has NVENC/QSV/AMF encoders, but nothing has measured or verified them
- * on real GPUs yet, and the Linux build has none. `RESCRIPT_MEDIA_HW=0` turns
- * them off for support and A/B checks.
- */
-function hardwareAllowed(): boolean {
-  return process.platform === "darwin" && process.env.RESCRIPT_MEDIA_HW !== "0";
-}
-
-function hardwareEncoderAvailable(bin: string): Promise<boolean> {
-  hardwareEncoder ??= probeHardwareEncoder(bin, VIDEOTOOLBOX_QUALITY);
-  return hardwareEncoder;
-}
-
-interface RenderConfig {
-  plan: ExportPlan;
-  hardwareDecode: boolean;
-  hardwareEncode: boolean;
-}
-
-/**
- * The ways to render `request`, fastest first. A Mac gets VideoToolbox
- * (hardware decode for HEVC/ProRes sources, hardware H.264 encode for MP4)
- * followed by the plain software command as the fallback; everything else gets
- * just the software command.
- */
-async function renderConfigs(
-  bin: string,
-  entry: MediaEntry,
-  request: ExportRequest,
-  captions: CaptionFiles | null
-): Promise<RenderConfig[]> {
-  if (request.kind === "audio") {
-    const plan = buildAudioExport(request.keepRanges, request.options);
-    return [{ plan, hardwareDecode: false, hardwareEncode: false }];
-  }
-  const software: RenderConfig = {
-    plan: buildVideoExport(
-      request.keepRanges,
-      request.options,
-      { x264Preset: "veryfast" },
-      captions
-    ),
-    hardwareDecode: false,
-    hardwareEncode: false,
-  };
-  if (!hardwareAllowed()) return [software];
-  entry.video ??= probeVideoStream(bin, entry.path);
-  const hardwareDecode = wantsHardwareDecode(await entry.video);
-  const hardwareEncode =
-    request.options.format === "mp4" && (await hardwareEncoderAvailable(bin));
-  if (!hardwareDecode && !hardwareEncode) return [software];
-  const fast: RenderConfig = {
-    plan: hardwareEncode
-      ? buildVideoExport(
-          request.keepRanges,
-          request.options,
-          { h264Encoder: "h264_videotoolbox" },
-          captions
-        )
-      : software.plan,
-    hardwareDecode,
-    hardwareEncode,
-  };
-  return [fast, software];
-}
-
-function configLabel({ hardwareDecode, hardwareEncode }: RenderConfig): string {
-  return (
-    [hardwareDecode && "hw-decode", hardwareEncode && "hw-encode"]
-      .filter(Boolean)
-      .join("+") || "software"
-  );
-}
 
 const ROOT_NAME = "rescript-media";
 let sessionDir: string | null = null;
@@ -577,29 +496,6 @@ export function registerMediaIpc(): void {
       const available = await ensureAvailable();
       if (!available.ok || !binary) return available;
 
-      // Captions get a directory of their own (script, font, fontconfig),
-      // which ffmpeg runs in.
-      let captionJob: CaptionJob | null = null;
-      if (request.kind === "video" && request.captions && captionFontsDir) {
-        try {
-          captionJob = await prepareCaptionJob(tempPath(""), request.captions, captionFontsDir);
-        } catch (err) {
-          return ioFail(err);
-        }
-      }
-
-      const configs = await renderConfigs(binary, entry, request, captionJob?.files ?? null);
-      // Every config shares the filtergraph; only decode/encode flags differ.
-      const { ext, filter } = configs[0].plan;
-      const out = tempPath(`.${ext}`);
-      const graphPath = tempPath(".txt");
-      try {
-        await writeFile(graphPath, filter, "utf8");
-      } catch (err) {
-        await captionJob?.dispose();
-        return ioFail(err);
-      }
-
       const controller = new AbortController();
       const owner = event.sender;
       jobs.set(jobId, { controller, owner: owner.id });
@@ -608,6 +504,57 @@ export function registerMediaIpc(): void {
         lastSent = ratio;
         if (!owner.isDestroyed()) owner.send("export:progress", { jobId, ratio });
       };
+
+      // Captions get a directory of their own (script, font, fontconfig),
+      // which ffmpeg runs in.
+      let captionJob: CaptionJob | null = null;
+      let audioJob: NativeAudioJob | null = null;
+      const bin = binary;
+      const abandon = async (fail: Fail) => {
+        jobs.delete(jobId);
+        await captionJob?.dispose();
+        await audioJob?.dispose();
+        return fail;
+      };
+      try {
+        if (request.kind === "video" && request.captions && captionFontsDir) {
+          captionJob = await prepareCaptionJob(tempPath(""), request.captions, captionFontsDir);
+        }
+        // Gain envelope and loudness measuring pass (lib/audio/exportJob.ts).
+        if (request.kind === "audio" || request.options.withAudio) {
+          audioJob = await prepareNativeAudio({
+            bin,
+            input: entry.path,
+            keepRanges: request.keepRanges,
+            editedDuration: request.editedDuration,
+            request: request.audio,
+            tempPath,
+            signal: controller.signal,
+            measureShare: request.kind === "video" ? 0.03 : 0.1,
+            onProgress: sendProgress,
+          });
+        }
+      } catch (err) {
+        return abandon(err instanceof AudioJobError ? failFromRun(err.outcome) : ioFail(err));
+      }
+      const progressStart = audioJob?.progressStart ?? 0;
+
+      const configs = await renderConfigs(
+        bin,
+        () => (entry.video ??= probeVideoStream(bin, entry.path)),
+        request,
+        captionJob?.files ?? null,
+        audioJob?.graph ?? UNPROCESSED_AUDIO
+      );
+      // Every config shares the filtergraph; only decode/encode flags differ.
+      const { ext, filter } = configs[0].plan;
+      const out = tempPath(`.${ext}`);
+      const graphPath = tempPath(".txt");
+      try {
+        await writeFile(graphPath, filter, "utf8");
+      } catch (err) {
+        return abandon(ioFail(err));
+      }
       const attempts: RunAttempt[] = configs.map((config) => ({
         label: configLabel(config),
         args: nativeExportArgs(entry.path, graphPath, config.plan, out, {
@@ -618,7 +565,7 @@ export function registerMediaIpc(): void {
         signal: controller.signal,
         ...(captionJob ? { cwd: captionJob.cwd, env: captionJob.env } : {}),
         onProgress: (seconds) => {
-          const ratio = progressRatio(seconds, request.editedDuration);
+          const ratio = renderProgress(progressStart, progressRatio(seconds, request.editedDuration));
           // A few hundred updates per export is plenty for a progress bar.
           if (ratio - lastSent < 0.002 && ratio < 1) return;
           sendProgress(ratio);
@@ -626,12 +573,13 @@ export function registerMediaIpc(): void {
         // The software retry starts the bar over rather than freezing it.
         beforeRetry: async () => {
           await removeQuietly(out);
-          sendProgress(0);
+          sendProgress(progressStart);
         },
       });
       jobs.delete(jobId);
       await removeQuietly(graphPath);
       await captionJob?.dispose();
+      await audioJob?.dispose();
       if (!outcome.ok) {
         await removeQuietly(out);
         return failFromRun(outcome);

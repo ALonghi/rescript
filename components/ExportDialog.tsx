@@ -8,7 +8,6 @@ import {
   Film,
   FolderOpen,
   Music,
-  X,
 } from "lucide-react";
 import { useEditorStore, type ExportResult } from "@/lib/store";
 import { reportError } from "@/lib/sentry";
@@ -29,6 +28,10 @@ import {
   VIDEO_RESOLUTIONS,
 } from "./exportDialog/options";
 import CaptionOptions, { useClearRenderOnCaptionChange } from "./exportDialog/CaptionOptions";
+import AudioOptions, { useClearRenderOnAudioChange } from "./exportDialog/AudioOptions";
+import { exportBaseName, exportView, mediaExportFileName, resolveExportTab, type ExportTab } from "./exportDialog/exportRules";
+import OptionGroup from "./exportDialog/OptionGroup";
+import { exportAudioRequest } from "@/lib/audio/derived";
 import { activeMediaEngine, exportMedia, type MediaEngine } from "@/lib/mediaEngine";
 import { measuredExportCaptions } from "@/lib/captionMeasure";
 import {
@@ -52,10 +55,9 @@ import { AAF_MAX_CLIPS } from "@/lib/aaf/patchAaf";
 import { videoFrameRateFor } from "@/lib/media";
 import { useCutRanges } from "@/hooks/useCutRanges";
 import { useI18n } from "./I18nProvider";
+import ModalDialog from "./ModalDialog";
 import { localizeRuntimeMessage } from "@/lib/i18n";
 import { en } from "@/lib/i18n/messages/en";
-
-type ExportTab = "video" | "audio" | "transcript" | "timeline";
 
 /** "Show in Finder" / "Show in Explorer" / "Show in folder", by desktop OS. */
 export function revealLabelKey():
@@ -131,60 +133,36 @@ export default function ExportDialog() {
   const hasWords = words.length > 0;
 
   // Fall back when the remembered tab isn't valid for this project.
-  const activeTab: ExportTab =
-    tab === "video" && isAudioProject
-      ? "audio"
-      : tab === "audio" && !hasAudioTrack
-        ? isAudioProject
-          ? "timeline"
-          : "video"
-        : tab === "transcript" && !hasWords
-          ? isAudioProject
-            ? hasAudioTrack
-              ? "audio"
-              : "timeline"
-            : "video"
-          : tab;
-
-  const baseName = videoFile
-    ? videoFile.name.replace(/\.[^.]+$/, "")
-    : "edited";
-
-  const mediaExt =
-    activeTab === "audio"
-      ? audioFormat
-      : videoFormat === "webm"
-        ? "webm"
-        : "mp4";
-  const mediaFileName = `${baseName}.edited.${mediaExt}`;
+  const activeTab = resolveExportTab(tab, { isAudioProject, hasAudioTrack, hasWords });
+  const baseName = exportBaseName(videoFile?.name);
+  const mediaFileName = mediaExportFileName(baseName, activeTab, { video: videoFormat, audio: audioFormat });
 
   const clearMediaExport = useCallback(() => {
     setExportResult(null);
     setProgress(0);
   }, [setExportResult]);
   useClearRenderOnCaptionChange(activeTab === "video", clearMediaExport);
+  useClearRenderOnAudioChange(activeTab === "video" || activeTab === "audio", clearMediaExport);
 
+  // Store updates (clearing the render) stay out of state updaters, which
+  // React runs while rendering.
   const selectTab = useCallback(
     (next: ExportTab) => {
-      setTab((prev) => {
-        if (prev === next) return prev;
-        clearMediaExport();
-        setError(null);
-        return next;
-      });
+      if (next === tab) return;
+      clearMediaExport();
+      setError(null);
+      setTab(next);
     },
-    [clearMediaExport]
+    [tab, clearMediaExport]
   );
 
   const setVideoFormatOption = useCallback(
     (value: VideoExportFormat) => {
-      setVideoFormat((prev) => {
-        if (prev === value) return prev;
-        clearMediaExport();
-        return value;
-      });
+      if (value === videoFormat) return;
+      clearMediaExport();
+      setVideoFormat(value);
     },
-    [clearMediaExport]
+    [videoFormat, clearMediaExport]
   );
 
   const setResolutionOption = useCallback(
@@ -198,13 +176,11 @@ export default function ExportDialog() {
 
   const setAudioFormatOption = useCallback(
     (value: AudioExportFormat) => {
-      setAudioFormat((prev) => {
-        if (prev === value) return prev;
-        clearMediaExport();
-        return value;
-      });
+      if (value === audioFormat) return;
+      clearMediaExport();
+      setAudioFormat(value);
     },
-    [clearMediaExport]
+    [audioFormat, clearMediaExport]
   );
 
   const startMediaExport = useCallback(async () => {
@@ -225,20 +201,16 @@ export default function ExportDialog() {
       const keeps = getKeepRanges(cuts, duration);
       const captions =
         activeTab === "video" ? await measuredExportCaptions(useEditorStore.getState(), cuts, sourceVideo) : null;
+      // Leveling, selection volume and the loudness target, as the preview plays them.
+      const audio = exportAudioRequest(useEditorStore.getState());
       const result = await exportMedia(
         videoFile,
         keeps,
         editedDuration,
         setProgress,
         activeTab === "audio"
-          ? { kind: "audio", format: audioFormat }
-          : {
-              kind: "video",
-              withAudio: hasAudioTrack,
-              format: videoFormat,
-              resolution,
-              captions,
-            }
+          ? { kind: "audio", format: audioFormat, audio }
+          : { kind: "video", withAudio: hasAudioTrack, format: videoFormat, resolution, captions, audio }
       );
       setRenderEngine(result.engine);
       if (!stillCurrent()) {
@@ -418,30 +390,14 @@ export default function ExportDialog() {
     },
   ];
 
-  // app-no-drag: the backdrop covers the draggable top bar, so it needs to take
-  // clicks (dismiss) rather than letting them move the window.
   return (
-    <div
-      className="app-no-drag fixed inset-0 z-50 flex items-center justify-center bg-zinc-900/40 p-4 backdrop-blur-sm dark:bg-black/60"
-      onClick={() => !dialogBusy && setOpen(false)}
+    <ModalDialog
+      title={t("export.title")}
+      onDismiss={() => setOpen(false)}
+      dismissible={!dialogBusy}
+      focusKey={exportView({ exporting, hasResult: exportResult != null })}
+      size="lg"
     >
-      <div
-        className="scrollbar-thin max-h-[calc(100dvh-2rem)] w-full max-w-lg overflow-y-auto overscroll-contain rounded-2xl bg-white p-6 shadow-2xl dark:bg-zinc-900 dark:shadow-black/50"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
-            {t("export.title")}
-          </h2>
-          <button
-            onClick={() => setOpen(false)}
-            disabled={dialogBusy}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-30 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-          >
-            <X size={16} />
-          </button>
-        </div>
-
         <div
           className="mb-5 grid grid-cols-4 gap-0.5 rounded-xl bg-zinc-100 p-0.5 dark:bg-zinc-800"
           role="tablist"
@@ -502,11 +458,12 @@ export default function ExportDialog() {
               onChange={setResolutionOption}
             />
             <CaptionOptions disabled={exporting} />
+            {hasAudioTrack && <AudioOptions disabled={exporting} />}
           </div>
         )}
 
         {activeTab === "audio" && (
-          <div className="mb-5">
+          <div className="mb-5 space-y-4">
             <OptionGroup
               label={t("export.format")}
               value={audioFormat}
@@ -514,6 +471,7 @@ export default function ExportDialog() {
               disabled={exporting}
               onChange={setAudioFormatOption}
             />
+            <AudioOptions disabled={exporting} />
           </div>
         )}
 
@@ -687,6 +645,7 @@ export default function ExportDialog() {
           ) : exportResult?.kind === "blob" ? (
             <div className="flex flex-col gap-2">
               <a
+                data-autofocus
                 href={exportResult.url}
                 download={mediaFileName}
                 className="flex h-10 items-center justify-center gap-2 rounded-xl bg-neutral-600 px-4 text-sm font-medium text-white transition hover:bg-neutral-500 dark:bg-neutral-500 dark:hover:bg-neutral-400"
@@ -709,6 +668,7 @@ export default function ExportDialog() {
                     {t("export.savedAs", { name: exportResult.savedName })}
                   </p>
                   <button
+                    data-autofocus
                     onClick={() => void revealNativeExport(exportResult.outputId)}
                     className="flex h-10 items-center justify-center gap-2 rounded-xl bg-neutral-600 px-4 text-sm font-medium text-white transition hover:bg-neutral-500 dark:bg-neutral-500 dark:hover:bg-neutral-400"
                   >
@@ -727,6 +687,7 @@ export default function ExportDialog() {
                 </>
               ) : (
                 <button
+                  data-autofocus
                   onClick={saveFileExport}
                   disabled={saving}
                   className="flex h-10 items-center justify-center gap-2 rounded-xl bg-neutral-600 px-4 text-sm font-medium text-white transition hover:bg-neutral-500 disabled:opacity-60 dark:bg-neutral-500 dark:hover:bg-neutral-400"
@@ -787,8 +748,7 @@ export default function ExportDialog() {
                 })}
           </button>
         )}
-      </div>
-    </div>
+    </ModalDialog>
   );
 }
 
@@ -827,70 +787,6 @@ function Stat({
       >
         {value}
       </p>
-    </div>
-  );
-}
-
-function OptionGroup<T extends string>({
-  label,
-  value,
-  options,
-  columns,
-  disabled,
-  onChange,
-}: {
-  label: string;
-  value: T;
-  options: { value: T; label: string; hint?: string }[];
-  /** Cap columns so longer lists wrap instead of crushing labels. */
-  columns?: number;
-  disabled?: boolean;
-  onChange: (value: T) => void;
-}) {
-  const cols = Math.min(columns ?? options.length, options.length);
-  return (
-    <div>
-      <p className="mb-2 text-[11px] font-medium tracking-wide text-zinc-400 dark:text-zinc-500">
-        {label}
-      </p>
-      <div
-        className="grid gap-0.5 rounded-lg bg-zinc-100 p-0.5 dark:bg-zinc-800"
-        style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
-        role="radiogroup"
-        aria-label={label}
-      >
-        {options.map((opt) => {
-          const selected = value === opt.value;
-          return (
-            <button
-              key={opt.value}
-              type="button"
-              role="radio"
-              aria-checked={selected}
-              disabled={disabled}
-              onClick={() => onChange(opt.value)}
-              className={`flex min-h-8 flex-col items-center justify-center rounded-md px-1 py-1.5 text-xs font-medium transition disabled:opacity-40 ${
-                selected
-                  ? "bg-white text-zinc-900 shadow-sm dark:bg-zinc-700 dark:text-zinc-50"
-                  : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
-              }`}
-            >
-              <span className="leading-tight">{opt.label}</span>
-              {opt.hint && (
-                <span
-                  className={`text-[10px] font-normal leading-tight ${
-                    selected
-                      ? "text-zinc-400 dark:text-zinc-300"
-                      : "text-zinc-400 dark:text-zinc-500"
-                  }`}
-                >
-                  {opt.hint}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
     </div>
   );
 }

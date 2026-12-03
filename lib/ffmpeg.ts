@@ -21,6 +21,9 @@ import { setVideoFrameRate } from "./media";
 import { buildCaptionAss, captionFontFiles, type CaptionBurnIn } from "./captionAss";
 import { FALLBACK_FONTS, type FallbackKey } from "./captionFonts";
 import { CAPTION_FONT_URL_BASE } from "./captionStyle";
+import { UNPROCESSED_AUDIO, type AudioRequest } from "./audio/exportGraph";
+import { prepareAudioGraph, renderProgress, type PreparedAudio } from "./audio/exportJob";
+import { encodeFloatWav } from "./audio/wav";
 
 export type {
   AudioExportFormat,
@@ -507,7 +510,8 @@ export async function exportVideo(
     resolution = "original",
     frameRate = null,
   }: VideoExportOptions = {},
-  captions: CaptionBurnIn | null = null
+  captions: CaptionBurnIn | null = null,
+  audio?: AudioRequest
 ): Promise<Blob> {
   if (keepRanges.length === 0) {
     throw new Error(en["error.nothingToExport"]);
@@ -517,18 +521,26 @@ export async function exportVideo(
   const ffmpeg = await getFFmpeg(exportCoreKind());
   const input = await ensureInput(ffmpeg, file);
   const captionFiles = captions ? await writeCaptionFiles(ffmpeg, captions) : [];
-  const plan = buildVideoExport(
-    keepRanges,
-    { withAudio, format, resolution, frameRate },
-    WASM_ENCODER_TUNING,
-    captions
-      ? { assPath: CAPTION_ASS_PATH, fontsDir: CAPTION_FONTS_DIR, displaySize: captions.track.frame }
-      : null
-  );
   try {
-    return await renderPlan(ffmpeg, input, plan, editedDuration, onProgress, "error.videoExport");
+    const prepared = withAudio
+      ? await prepareWasmAudio(ffmpeg, input, keepRanges, editedDuration, audio, onProgress, {
+          measureShare: VIDEO_MEASURE_SHARE,
+          failureKey: "error.videoExport",
+        })
+      : { graph: UNPROCESSED_AUDIO, progressStart: 0 };
+    const plan = buildVideoExport(
+      keepRanges,
+      { withAudio, format, resolution, frameRate },
+      WASM_ENCODER_TUNING,
+      captions
+        ? { assPath: CAPTION_ASS_PATH, fontsDir: CAPTION_FONTS_DIR, displaySize: captions.track.frame }
+        : null,
+      prepared.graph
+    );
+    return await renderPlan(ffmpeg, input, plan, editedDuration, (r) =>
+      onProgress(renderProgress(prepared.progressStart, r)), "error.videoExport");
   } finally {
-    await removeFiles(ffmpeg, captionFiles);
+    await removeFiles(ffmpeg, [...captionFiles, ENVELOPE_PATH]);
   }
 }
 
@@ -541,15 +553,93 @@ export async function exportAudio(
   keepRanges: TimeRange[],
   editedDuration: number,
   onProgress: (ratio: number) => void,
-  { format = "m4a" }: AudioExportOptions = {}
+  { format = "m4a" }: AudioExportOptions = {},
+  audio?: AudioRequest
 ): Promise<Blob> {
   if (keepRanges.length === 0) {
     throw new Error(en["error.nothingToExport"]);
   }
   const ffmpeg = await getFFmpeg(exportCoreKind());
   const input = await ensureInput(ffmpeg, file);
-  const plan = buildAudioExport(keepRanges, { format });
-  return renderPlan(ffmpeg, input, plan, editedDuration, onProgress, "error.audioExport");
+  try {
+    const prepared = await prepareWasmAudio(ffmpeg, input, keepRanges, editedDuration, audio, onProgress, {
+      measureShare: AUDIO_MEASURE_SHARE,
+      failureKey: "error.audioExport",
+    });
+    const plan = buildAudioExport(keepRanges, { format }, prepared.graph);
+    return await renderPlan(ffmpeg, input, plan, editedDuration, (r) =>
+      onProgress(renderProgress(prepared.progressStart, r)), "error.audioExport");
+  } finally {
+    await removeFiles(ffmpeg, [ENVELOPE_PATH]);
+  }
+}
+
+const ENVELOPE_PATH = "/gain_envelope.wav";
+
+/**
+ * Share of the progress bar the loudness measuring pass takes: an ebur128
+ * pass runs ~73× real time in this core, an AAC encode ~20× and a video
+ * encode a few times real time.
+ */
+const VIDEO_MEASURE_SHARE = 0.05;
+const AUDIO_MEASURE_SHARE = 0.2;
+
+/** Run `args` to the end, collecting its log; resolves the exit code and the log. */
+async function execCollecting(
+  ffmpeg: FFmpeg,
+  args: string[],
+  onTime?: (seconds: number) => void
+): Promise<{ code: number; log: string }> {
+  const lines: string[] = [];
+  const logHandler = ({ message }: { type: string; message: string }) => lines.push(message);
+  const progressHandler = ({ time }: { progress: number; time: number }) => onTime?.(time / 1e6);
+  ffmpeg.on("log", logHandler);
+  ffmpeg.on("progress", progressHandler);
+  try {
+    const code = await execWithWatchdog(ffmpeg, args);
+    return { code, log: lines.join("\n") };
+  } finally {
+    ffmpeg.off("log", logHandler);
+    ffmpeg.off("progress", progressHandler);
+  }
+}
+
+/**
+ * The export's audio graph (lib/audio/exportJob.ts) with this core doing the
+ * I/O: the source's format from its input dump, the envelope into MEMFS, the
+ * loudness measuring pass to the null muxer.
+ */
+async function prepareWasmAudio(
+  ffmpeg: FFmpeg,
+  input: string,
+  keepRanges: TimeRange[],
+  editedDuration: number,
+  request: AudioRequest | undefined,
+  onProgress: (ratio: number) => void,
+  { measureShare, failureKey }: { measureShare: number; failureKey: "error.videoExport" | "error.audioExport" }
+): Promise<PreparedAudio> {
+  return prepareAudioGraph(
+    request,
+    keepRanges,
+    {
+      // No output: ffmpeg prints the input dump and exits non-zero, which is fine.
+      probeSource: async () => (await execCollecting(ffmpeg, ["-i", input])).log,
+      writeEnvelope: async (samples, rate) => {
+        await ffmpeg.writeFile(ENVELOPE_PATH, encodeFloatWav(samples, rate));
+        return ENVELOPE_PATH;
+      },
+      measure: async (plan, onRatio) => {
+        const { code, log } = await execCollecting(
+          ffmpeg,
+          ["-i", input, ...plan.inputArgs, "-filter_complex", plan.filter, ...plan.streamArgs, ...plan.codecArgs, "-"],
+          (seconds) => onRatio(progressRatio(seconds, editedDuration))
+        );
+        if (code !== 0) throw new Error(en[failureKey]);
+        return log;
+      },
+    },
+    { measureShare, onProgress }
+  );
 }
 
 /** Run an export plan to completion and read the result back out of MEMFS. */
@@ -570,6 +660,7 @@ async function renderPlan(
   try {
     const code = await execWithWatchdog(ffmpeg, [
       "-i", input,
+      ...plan.inputArgs,
       "-filter_complex", plan.filter,
       ...plan.streamArgs,
       ...plan.codecArgs,

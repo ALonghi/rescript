@@ -488,7 +488,11 @@ export default function Editor() {
             </button>
             <div className="mx-1 h-5 w-px bg-zinc-200 dark:bg-zinc-700" />
             <button
-              onClick={() => setExportOpen(true)}
+              // Focused first (Safari doesn't focus a pressed button), so the dialog hands focus back here.
+              onClick={(e) => {
+                e.currentTarget.focus();
+                setExportOpen(true);
+              }}
               disabled={status !== "ready" && status !== "exporting"}
               aria-label={t("editor.export")}
               className="flex ml-1 h-8 items-center gap-1.5 rounded-full bg-zinc-900 px-2.5 text-[13px] font-medium text-white transition hover:bg-zinc-700 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 sm:px-4 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"

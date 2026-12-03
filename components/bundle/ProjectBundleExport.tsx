@@ -3,9 +3,9 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { CircleCheck, Download, FileBox, FolderOpen, Info, Loader2, TriangleAlert } from "lucide-react";
 import { useI18n } from "../I18nProvider";
+import ModalDialog from "../ModalDialog";
 import { revealLabelKey } from "../ExportDialog";
 import {
-  BundleDialog,
   BundleNote,
   BundleOutcome,
   BundleProgress,
@@ -236,7 +236,7 @@ export default function ProjectBundleExport({
     step.kind === "running" ? phaseLabel : step.kind === "done" ? t("bundle.exported") : "";
 
   return (
-    <BundleDialog
+    <ModalDialog
       title={t("bundle.exportTitle")}
       subtitle={name || "\u00a0"}
       onDismiss={dismiss}
@@ -367,7 +367,7 @@ export default function ProjectBundleExport({
           </div>
         </>
       )}
-    </BundleDialog>
+    </ModalDialog>
   );
 }
 

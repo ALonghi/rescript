@@ -129,6 +129,32 @@ body {
   }
 }
 
+/*
+ * Selection volume: filled from 0 dB to the thumb, whichever way it went
+ * (--from / --to, set inline), so louder and quieter read at a glance.
+ */
+.caption-range.volume-range::-webkit-slider-runnable-track {
+  background: linear-gradient(
+    to right,
+    var(--range-track) var(--from, 0%),
+    var(--range-fill) var(--from, 0%),
+    var(--range-fill) var(--to, 0%),
+    var(--range-track) var(--to, 0%)
+  );
+}
+.caption-range.volume-range::-moz-range-track {
+  background: linear-gradient(
+    to right,
+    var(--range-track) var(--from, 0%),
+    var(--range-fill) var(--from, 0%),
+    var(--range-fill) var(--to, 0%),
+    var(--range-track) var(--to, 0%)
+  );
+}
+.caption-range.volume-range::-moz-range-progress {
+  background: transparent;
+}
+
 ::selection {
   background: rgba(99, 102, 241, 0.05);
 }

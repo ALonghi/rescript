@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useId, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect } from "react";
 import { Captions } from "lucide-react";
 import { useEditorStore } from "@/lib/store";
+import { useAnchoredPanel } from "@/hooks/useAnchoredPanel";
 import { useCaptionPanel } from "@/hooks/useCaptionPanel";
 import Popover, { PopoverContent, PopoverTrigger } from "../Popover";
 import { useI18n } from "../I18nProvider";
@@ -15,11 +16,13 @@ import { captionPresetName } from "./presetNames";
  * timeline): they leave the panel open, so captions can be watched while
  * they're tuned.
  */
-const PLAYBACK_SURFACES = "[data-playback]";
+export const PLAYBACK_SURFACES = "[data-playback]";
 
-/** Tabbable controls in the panel (radio groups count once: their tab stop). */
-const TABBABLE =
-  'button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), [tabindex="0"]';
+/**
+ * Opening puts focus on the chosen style, so arrow keys browse styles — or,
+ * with captions off, on the switch that turns them on.
+ */
+const FOCUS_ON_OPEN = ['[role="radio"][aria-checked="true"]', '[role="switch"]'];
 
 /**
  * Captions entry point in the transcript bar: a chip, tinted while captions
@@ -34,64 +37,15 @@ export default function CaptionsMenu() {
   const preset = useEditorStore((s) => s.captions.preset);
   const open = useCaptionPanel((s) => s.open);
   const setOpen = useCaptionPanel((s) => s.setOpen);
-  const uid = useId();
-  const triggerId = `${uid}-trigger`;
-  const panelId = `${uid}-panel`;
-  const titleId = `${uid}-title`;
+  const { triggerId, panelId, titleId, onPanelKeyDown } = useAnchoredPanel({
+    open,
+    setOpen,
+    focusSelectors: FOCUS_ON_OPEN,
+  });
 
   // The panel state is shared (the Export dialog can open the panel); leaving
   // this project's editor closes it and forgets its remembered tweaks.
   useEffect(() => () => useCaptionPanel.getState().reset(), []);
-
-  // Opening puts focus on the chosen style, so arrow keys browse styles —
-  // or, with captions off, on the switch that turns them on.
-  useEffect(() => {
-    if (!open) return;
-    const panel = document.getElementById(panelId);
-    const target =
-      panel?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]') ??
-      panel?.querySelector<HTMLElement>('[role="switch"]');
-    target?.focus({ preventScroll: true });
-  }, [open, panelId]);
-
-  // The panel has no click-catching backdrop (the preview behind it stays
-  // live), and in the desktop app a press on the title bar's drag strip never
-  // reaches the page — so that press couldn't close it. While it's open, the
-  // strip stops being a drag handle (globals.css); one click closes the panel
-  // and the window drags again.
-  useEffect(() => {
-    if (!open) return;
-    const root = document.documentElement;
-    root.setAttribute("data-drag-paused", "");
-    return () => root.removeAttribute("data-drag-paused");
-  }, [open]);
-
-  // PopoverTrigger owns the button's ref; reach it by id for focus return.
-  const close = useCallback(() => {
-    setOpen(false);
-    document.getElementById(triggerId)?.focus();
-  }, [setOpen, triggerId]);
-
-  const onPanelKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (e.key === "Escape") {
-      // Here rather than only in Popover, so focus goes back to the trigger
-      // and the transcript selection behind the panel is left alone.
-      e.stopPropagation();
-      close();
-      return;
-    }
-    if (e.key !== "Tab") return;
-    // The panel is portaled to the end of the page: tabbing off either end
-    // would land somewhere unrelated. Hand focus back to the trigger instead.
-    const tabbable = Array.from(
-      e.currentTarget.querySelectorAll<HTMLElement>(TABBABLE)
-    ).filter((el) => !el.closest("[inert]"));
-    const edge = e.shiftKey ? tabbable[0] : tabbable[tabbable.length - 1];
-    if (edge && document.activeElement === edge) {
-      e.preventDefault();
-      close();
-    }
-  };
 
   if (!isVideo) return null;
 

@@ -200,6 +200,18 @@ being tested the way the project tests do now, through `useEditorStore.getState(
 
 ## `components/Timeline.tsx` (1071 lines)
 
+**Already out:** `components/timeline/` holds `geometry.ts` (lane heights
+only so far), `paintTimeline.ts` with the waveform as heard in
+`heardWaveform.ts`, the retake overlay (`TimelineRetakeMarkers.tsx`), the
+audio tools in `audio/` (each volume change's marks, their popover and the
+toolbar control, with the marks' layout in `audioMarks.ts`),
+`TimelineTransport.tsx` with play/skip, the speed control and the time
+readout, `TimelineZoom.tsx` with the zoom buttons and the scroll-to-zoom
+hint, and `useTimelineViewport.ts` (size, zoom, scroll, wheel/pinch and
+following the playhead; it returns `pps` and `scrollLeft` rather than a
+`timelineScale` for now). That took `Timeline.tsx` under the limit (713
+lines) and off the baseline; the rest of this plan still applies.
+
 **What's tangled:** one component is the canvas painter (lines 197–358), the
 viewport (size, zoom, scroll, wheel, follow-playhead), the pointer drag state
 machine, the transport bar and four DOM overlays. Time↔pixel math and "what's

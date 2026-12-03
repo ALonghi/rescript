@@ -9,6 +9,16 @@
  * running whatever the renderer sends.
  */
 import { parseCaptionBurnIn, type CaptionBurnIn } from "./captionAss";
+import {
+  audioInputArgs,
+  audioMasterChain,
+  audioSegmentParts,
+  parseAudioRequest,
+  UNPROCESSED_AUDIO,
+  type AudioGraph,
+  type AudioRequest,
+} from "./audio/exportGraph";
+import { MEASURE_INSTANCE, trialInstance } from "./audio/loudness";
 
 /** Same shape as `TimeRange` in ./types: [start, end) in original media seconds. */
 export interface TimeRange {
@@ -115,8 +125,10 @@ const VP8_RATE_CONTROL = [
   "-cpu-used", "5",
 ];
 
-/** Everything about an export except where its input and output live. */
+/** Everything about an export except where its source and output live. */
 export interface ExportPlan {
+  /** Inputs after the source (`-i <envelope>`), which the graph reads as `[1:a]`. */
+  inputArgs: string[];
   /** `-filter_complex` graph. */
   filter: string;
   /** `-map` / `-an` arguments selecting the graph's outputs. */
@@ -291,7 +303,8 @@ export function captionFilter({ assPath, fontsDir, displaySize }: CaptionFiles):
  * Re-encodes so cuts land exactly on word boundaries rather than keyframes.
  * `withAudio: false` renders a silent source, whose missing [0:a] would
  * otherwise fail the whole filtergraph. `captions` burns in a subtitle script
- * (see {@link captionFilter}).
+ * (see {@link captionFilter}). `audio` adds the gain envelope, loudness gain and
+ * limiter (lib/audio/exportGraph.ts); every cut gets a 5 ms fade either way.
  */
 export function buildVideoExport(
   keepRanges: TimeRange[],
@@ -306,7 +319,8 @@ export function buildVideoExport(
     h264Encoder = "libx264",
     webmEncoder = "libvpx-vp9",
   }: EncoderTuning = {},
-  captions: CaptionFiles | null = null
+  captions: CaptionFiles | null = null,
+  audio: AudioGraph = UNPROCESSED_AUDIO
 ): ExportPlan {
   const scale = scaleFilter(resolution);
   const parts: string[] = [];
@@ -323,17 +337,16 @@ export function buildVideoExport(
     const s = r.start.toFixed(3);
     const e = r.end.toFixed(3);
     parts.push(`${videoIn(i)}trim=start=${s}:end=${e},setpts=PTS-STARTPTS[v${i}]`);
-    labels.push(`[v${i}]`);
-    if (withAudio) {
-      parts.push(`[0:a]atrim=start=${s}:end=${e},asetpts=PTS-STARTPTS[a${i}]`);
-      labels[labels.length - 1] += `[a${i}]`;
-    }
+    labels.push(withAudio ? `[v${i}][a${i}]` : `[v${i}]`);
   });
+  if (withAudio) parts.push(...audioSegmentParts(keepRanges, audio));
+  const master = withAudio ? audioMasterChain(audio, "[cat]", "[outa]") : null;
   let filter =
     parts.join(";") +
     `;${labels.join("")}concat=n=${keepRanges.length}:v=1:a=${
       withAudio ? 1 : 0
-    }[outv]${withAudio ? "[outa]" : ""}`;
+    }[outv]${withAudio ? (master ? "[cat]" : "[outa]") : ""}`;
+  if (master) filter += `;${master}`;
   const videoMap = scale ? "[vout]" : "[outv]";
   if (scale) {
     filter += `;[outv]${scale}[vout]`;
@@ -364,6 +377,7 @@ export function buildVideoExport(
         ];
 
   return {
+    inputArgs: withAudio ? audioInputArgs(audio) : [],
     filter,
     streamArgs: ["-map", videoMap, ...(withAudio ? ["-map", "[outa]"] : ["-an"])],
     codecArgs,
@@ -372,25 +386,29 @@ export function buildVideoExport(
   };
 }
 
+/** The audio of `keepRanges`, processed as `audio` says, concatenated into `[out]`. */
+function audioOnlyGraph(keepRanges: TimeRange[], audio: AudioGraph, out: string): string {
+  const parts = audioSegmentParts(keepRanges, audio);
+  const labels = keepRanges.map((_, i) => `[a${i}]`).join("");
+  const master = audioMasterChain(audio, "[cat]", out);
+  return (
+    parts.join(";") +
+    `;${labels}concat=n=${keepRanges.length}:v=0:a=1${master ? "[cat]" : out}` +
+    (master ? `;${master}` : "")
+  );
+}
+
 /**
  * Keep only `keepRanges` of the audio track and concatenate them. Works for
- * both audio projects and the audio track of a video file.
+ * both audio projects and the audio track of a video file. `audio` as for
+ * {@link buildVideoExport}.
  */
 export function buildAudioExport(
   keepRanges: TimeRange[],
-  { format = "m4a" }: AudioExportOptions = {}
+  { format = "m4a" }: AudioExportOptions = {},
+  audio: AudioGraph = UNPROCESSED_AUDIO
 ): ExportPlan {
-  const parts: string[] = [];
-  const labels: string[] = [];
-  keepRanges.forEach((r, i) => {
-    const s = r.start.toFixed(3);
-    const e = r.end.toFixed(3);
-    parts.push(`[0:a]atrim=start=${s}:end=${e},asetpts=PTS-STARTPTS[a${i}]`);
-    labels.push(`[a${i}]`);
-  });
-  const filter =
-    parts.join(";") +
-    `;${labels.join("")}concat=n=${keepRanges.length}:v=0:a=1[outa]`;
+  const filter = audioOnlyGraph(keepRanges, audio, "[outa]");
 
   const codecArgs =
     format === "mp3"
@@ -400,12 +418,56 @@ export function buildAudioExport(
         : ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"];
 
   return {
+    inputArgs: audioInputArgs(audio),
     filter,
     streamArgs: ["-map", "[outa]"],
     codecArgs,
     ext: format,
     mime:
       format === "mp3" ? "audio/mpeg" : format === "wav" ? "audio/wav" : "audio/mp4",
+  };
+}
+
+/**
+ * A loudness measuring pass, written nowhere: the engine runs it with output
+ * `-` and reads the summaries from the log (`readEbur128`).
+ *
+ * Without `trialGainsDb`: the edit's audio exactly as the render produces it
+ * before the static gain and limiter, into `ebur128@rsmeasure` with its sample peak.
+ * With them: one copy per gain, each through `audio`'s limiter into
+ * `ebur128@rstrial0`, `@rstrial1`, … — the loudness the limiter actually leaves.
+ */
+export function buildLoudnessMeasure(
+  keepRanges: TimeRange[],
+  audio: AudioGraph,
+  trialGainsDb: number[] = []
+): ExportPlan {
+  const unscaled: AudioGraph = { ...audio, gainDb: 0, limit: false };
+  // framelog=verbose keeps the per-frame lines out of the log at the default level.
+  const head = audioOnlyGraph(keepRanges, unscaled, "[cat]");
+  if (trialGainsDb.length === 0) {
+    return {
+      inputArgs: audioInputArgs(unscaled),
+      filter: `${head};[cat]ebur128@${MEASURE_INSTANCE}=framelog=verbose:peak=sample[outa0]`,
+      streamArgs: ["-map", "[outa0]"],
+      codecArgs: ["-f", "null"],
+      ext: "",
+      mime: "",
+    };
+  }
+  const n = trialGainsDb.length;
+  const parts = [`${head};[cat]asplit=${n}${trialGainsDb.map((_, i) => `[m${i}]`).join("")}`];
+  trialGainsDb.forEach((gainDb, i) => {
+    const chain = audioMasterChain({ ...audio, gainDb, limit: true }, `[m${i}]`, `[l${i}]`) ?? `[m${i}]anull[l${i}]`;
+    parts.push(`${chain};[l${i}]ebur128@${trialInstance(i)}=framelog=verbose[outa${i}]`);
+  });
+  return {
+    inputArgs: audioInputArgs(unscaled),
+    filter: parts.join(";"),
+    streamArgs: trialGainsDb.flatMap((_, i) => ["-map", `[outa${i}]`]),
+    codecArgs: ["-f", "null"],
+    ext: "",
+    mime: "",
   };
 }
 
@@ -423,12 +485,15 @@ export type ExportRequest =
       options: Required<VideoExportOptions>;
       /** Captions to burn in; absent for none. */
       captions?: CaptionBurnIn;
+      /** Leveling, selection volume and loudness target; absent for plain cuts. */
+      audio?: AudioRequest;
     }
   | {
       kind: "audio";
       keepRanges: TimeRange[];
       editedDuration: number;
       options: Required<AudioExportOptions>;
+      audio?: AudioRequest;
     };
 
 /**
@@ -480,6 +545,10 @@ export function parseExportRequest(value: unknown): ExportRequest | null {
   }
   if (!options || typeof options !== "object") return null;
   const opts = options as Record<string, unknown>;
+  const rawAudio = (value as Record<string, unknown>).audio;
+  const audio = rawAudio === undefined ? undefined : parseAudioRequest(rawAudio);
+  if (audio === null) return null;
+  const audioField = audio ? { audio } : {};
   if (kind === "video") {
     const { withAudio, format, resolution } = opts;
     if (typeof withAudio !== "boolean") return null;
@@ -501,6 +570,7 @@ export function parseExportRequest(value: unknown): ExportRequest | null {
         frameRate,
       },
       ...(captions ? { captions } : {}),
+      ...audioField,
     };
   }
   if (!AUDIO_FORMATS.includes(opts.format as AudioExportFormat)) return null;
@@ -509,6 +579,7 @@ export function parseExportRequest(value: unknown): ExportRequest | null {
     keepRanges: ranges,
     editedDuration,
     options: { format: opts.format as AudioExportFormat },
+    ...audioField,
   };
 }
 

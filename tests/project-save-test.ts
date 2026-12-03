@@ -380,6 +380,26 @@ async function main() {
   await store().openProject(plain);
   assert(store().captions.preset === "classic", "a save without captions gets the defaults");
 
+  // ── Audio settings and selection volume are saved per project ────────────
+
+  await store().openProject(captioned);
+  useEditorStore.setState({ status: "ready" });
+  store().setLevelingEnabled(true);
+  store().setLevelingAmount(0.4);
+  store().setLoudnessTarget("broadcast");
+  store().setWordsVolume([store().words[0].id], { gainDb: 0, muted: true });
+  assert((await autosave.flushProjectAutosave()) === "saved", "audio changes save");
+  await store().openProject(plain);
+  assert(!store().audioSettings.leveling.enabled && store().volumeRegions.length === 0, "the other project has none");
+  await store().openProject(captioned);
+  const audio = store().audioSettings;
+  assert(audio.leveling.enabled && audio.leveling.amount === 0.4 && audio.loudnessTarget === "broadcast", "audio settings reopen");
+  assert(store().volumeRegions.length === 1 && store().volumeRegions[0].muted, "the mute reopens");
+  assert(store().nextVolumeRegionId > store().volumeRegions[0].id, "new regions get fresh ids");
+  // `plain` is an older save without either field (deleted above with captions).
+  await store().openProject(plain);
+  assert(store().audioSettings.loudnessTarget === "off" && store().volumeRegions.length === 0, "a save without audio settings gets the defaults");
+
   otherTab.close();
   console.log("ALL PROJECT SAVE TESTS PASSED");
 }

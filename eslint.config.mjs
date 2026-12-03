@@ -125,6 +125,12 @@ const eslintConfig = defineConfig([
     rules: { "security/detect-non-literal-fs-filename": "off" },
   },
   {
+    // Export audio preparation: it writes and deletes only paths media.ts
+    // hands it from the session temp dir, and reads only the registered media.
+    files: ["electron/audioJob.ts"],
+    rules: { "security/detect-non-literal-fs-filename": "off" },
+  },
+  {
     // Configured here rather than inline to keep this file untouched while
     // export work is in flight on other branches. Both regexes read ffmpeg's
     // own output one line at a time: the stream-line pattern is bounded by the

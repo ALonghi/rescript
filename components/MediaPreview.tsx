@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useEditorStore, type RetakePreview } from "@/lib/store";
 import { cutRangeAt, PLAYHEAD_EPSILON_S } from "@/lib/edits";
 import { useCutRanges } from "@/hooks/useCutRanges";
+import { usePreviewAudio } from "@/hooks/usePreviewAudio";
 import { PlaybackRateHud } from "./PlaybackSpeedControl";
 import CaptionOverlay from "./CaptionOverlay";
 import type { FrameSize } from "@/lib/captionStyle";
@@ -23,6 +24,8 @@ export default function MediaPreview() {
   const cuts = useCutRanges();
 
   const mediaRef = useRef<HTMLMediaElement | null>(null);
+  // Leveling, selection volume and mutes, applied as the export applies them.
+  usePreviewAudio(mediaRef, mediaUrl);
   const isAudio = mediaKind === "audio";
   /** The video's frame size, once known: the caption overlay's coordinate space. */
   const [frame, setFrame] = useState<FrameSize | null>(null);

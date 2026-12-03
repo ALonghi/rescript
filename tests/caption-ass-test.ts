@@ -243,8 +243,10 @@ function filterGraphTests() {
   eq(
     two.filter,
     "[0:v]ass=filename=captions.ass:fontsdir=fonts:original_size=1920x1080,split=2[cap0][cap1];" +
-      "[cap0]trim=start=0.000:end=1.500,setpts=PTS-STARTPTS[v0];[0:a]atrim=start=0.000:end=1.500,asetpts=PTS-STARTPTS[a0];" +
-      "[cap1]trim=start=2.250:end=4.000,setpts=PTS-STARTPTS[v1];[0:a]atrim=start=2.250:end=4.000,asetpts=PTS-STARTPTS[a1];" +
+      "[cap0]trim=start=0.000:end=1.500,setpts=PTS-STARTPTS[v0];" +
+      "[cap1]trim=start=2.250:end=4.000,setpts=PTS-STARTPTS[v1];" +
+      "[0:a]atrim=start=0.000:end=1.500,asetpts=PTS-STARTPTS,afade=t=in:d=0.0050,afade=t=out:st=1.4950:d=0.0050[a0];" +
+      "[0:a]atrim=start=2.250:end=4.000,asetpts=PTS-STARTPTS,afade=t=in:d=0.0050,afade=t=out:st=1.7450:d=0.0050[a1];" +
       "[v0][a0][v1][a1]concat=n=2:v=1:a=1[outv][outa];" +
       "[outv]scale=w='trunc(iw*min(1,720/min(iw,ih))/2)*2':h='trunc(ih*min(1,720/min(iw,ih))/2)*2'[vout]",
     "several ranges: split the captioned source; scale after concat as before"
@@ -252,7 +254,7 @@ function filterGraphTests() {
   eq(two.streamArgs, ["-map", "[vout]", "-map", "[outa]"], "maps unchanged");
   eq(
     buildVideoExport([{ start: 0, end: 1 }]).filter,
-    "[0:v]trim=start=0.000:end=1.000,setpts=PTS-STARTPTS[v0];[0:a]atrim=start=0.000:end=1.000,asetpts=PTS-STARTPTS[a0];[v0][a0]concat=n=1:v=1:a=1[outv][outa]",
+    "[0:v]trim=start=0.000:end=1.000,setpts=PTS-STARTPTS[v0];[0:a]atrim=start=0.000:end=1.000,asetpts=PTS-STARTPTS,afade=t=in:d=0.0050,afade=t=out:st=0.9950:d=0.0050[a0];[v0][a0]concat=n=1:v=1:a=1[outv][outa]",
     "no captions: graph unchanged"
   );
   eq(escapeFilterValue("C:/x"), "C\\\\:/x", "colon escaped at both levels");

@@ -21,6 +21,8 @@ import {
 import type { MediaKind } from "../media";
 import type { ManualCut, SceneBoundary, SpeakerInfo, Word } from "../types";
 import { normalizeCaptionSettings, type CaptionSettings } from "../captionStyle";
+import { normalizeAudioSettings, type AudioSettings } from "../audio/settings";
+import { normalizeVolumeRegions, type VolumeRegion } from "../audio/regions";
 import { BundleError } from "./errors";
 
 export const BUNDLE_FORMAT = "rescript-project";
@@ -74,6 +76,12 @@ export interface BundleProject {
    * captions, or from a newer build with more caption options, still open.
    */
   captions?: CaptionSettings;
+  /**
+   * Voice leveling and loudness target, and volume set on selections, when
+   * the project has them. Read leniently like captions.
+   */
+  audio?: AudioSettings;
+  volumeRegions?: VolumeRegion[];
   /** Library poster frame (JPEG/PNG data URL), when the project had one. */
   thumbnail?: string;
 }
@@ -336,6 +344,10 @@ function parseProject(value: unknown, notices: ManifestNotice[]): BundleProject 
       p.sceneBoundaries === undefined ? [] : parseSceneBoundaries(p.sceneBoundaries),
     speakers: p.speakers === undefined ? [] : parseSpeakers(p.speakers),
     ...(p.captions !== undefined ? { captions: normalizeCaptionSettings(p.captions) } : {}),
+    ...(p.audio !== undefined ? { audio: normalizeAudioSettings(p.audio) } : {}),
+    ...(p.volumeRegions !== undefined
+      ? { volumeRegions: normalizeVolumeRegions(p.volumeRegions) }
+      : {}),
     ...(thumbnail ? { thumbnail } : {}),
   };
 }
@@ -459,6 +471,8 @@ export interface ManifestSource {
   sceneBoundaries?: SceneBoundary[];
   speakers?: SpeakerInfo[];
   captions?: CaptionSettings;
+  audio?: AudioSettings;
+  volumeRegions?: VolumeRegion[];
   thumbnail?: string;
   media: { type: string; size: number };
 }
@@ -507,6 +521,10 @@ export function buildManifest(
       sceneBoundaries: (project.sceneBoundaries ?? []).map(({ id, time }) => ({ id, time })),
       speakers: (project.speakers ?? []).map(({ id, name }) => ({ id, name })),
       ...(project.captions ? { captions: normalizeCaptionSettings(project.captions) } : {}),
+      ...(project.audio ? { audio: normalizeAudioSettings(project.audio) } : {}),
+      ...(project.volumeRegions && project.volumeRegions.length > 0
+        ? { volumeRegions: normalizeVolumeRegions(project.volumeRegions) }
+        : {}),
       ...(thumbnail ? { thumbnail } : {}),
     },
     media: {
