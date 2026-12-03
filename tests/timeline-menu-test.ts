@@ -169,14 +169,14 @@ const ids = (entries: MenuEntry[]) => entries.map((e) => (e.kind === "separator"
 
 // --- the playhead shortcuts ---------------------------------------------------------------
 {
-  const s = { words, clips, pauses, currentTime: 1.5, pausePlayhead: null };
+  const s = { words, clips, pauses, currentTime: 1.5, insertPlayhead: null };
   eq(playheadCommand("p", { ...s, currentTime: 2.2 }), { type: "add-pause", at: 2.2, seconds: 1 }, "P between words");
   eq(playheadCommand("p", { ...s, currentTime: 1.2 }), { type: "add-pause", at: 1.1, seconds: 1 }, "P inside a word: its edge");
-  eq(playheadCommand("p", { ...s, pausePlayhead: { id: 1 } }), { type: "add-pause", at: 2.5, seconds: 1 }, "P in a pause lengthens it");
+  eq(playheadCommand("p", { ...s, insertPlayhead: { id: 1 } }), { type: "add-pause", at: 2.5, seconds: 1 }, "P in a pause lengthens it");
   eq(playheadCommand("q", s), { type: "trim", edge: "in", from: 0, to: 1.5 }, "Q");
   eq(playheadCommand("w", s), { type: "trim", edge: "out", from: 4, to: 1.5 }, "W");
   eq(playheadCommand("q", { ...s, currentTime: 4.5 }), null, "Q in a cut: nothing");
-  eq(playheadCommand("w", { ...s, pausePlayhead: { id: 1 } }), null, "W in a pause: nothing");
+  eq(playheadCommand("w", { ...s, insertPlayhead: { id: 1 } }), null, "W in a pause: nothing");
 }
 
 // --- carrying a choice out ----------------------------------------------------------------------

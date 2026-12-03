@@ -26,7 +26,7 @@ export default function TimelineEditButtons({
   const sceneBoundaries = useEditorStore((s) => s.sceneBoundaries);
   const duration = useEditorStore((s) => s.duration);
   const currentTime = useEditorStore((s) => s.currentTime);
-  const inPause = useEditorStore((s) => s.pausePlayhead !== null);
+  const inPause = useEditorStore((s) => s.insertPlayhead !== null);
   const selectedClipIndex = useEditorStore((s) => s.selectedClipIndex);
   const selectedCutIndex = useEditorStore((s) => s.selectedCutIndex);
   const selectedWordIds = useEditorStore((s) => s.selectedWordIds);

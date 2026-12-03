@@ -64,11 +64,11 @@ export function createMarkersSlice(onChange: () => void): StateCreator<EditorSta
         const s = get();
         const where: MarkerAnchor =
           anchor ??
-          (s.pausePlayhead
+          (s.insertPlayhead
             ? {
-                at: selectPlacedInsertions(s).find((p) => p.id === s.pausePlayhead!.id)?.point ?? s.currentTime,
-                insertion: s.pausePlayhead.id,
-                offset: s.pausePlayhead.offset,
+                at: selectPlacedInsertions(s).find((p) => p.id === s.insertPlayhead!.id)?.point ?? s.currentTime,
+                insertion: s.insertPlayhead.id,
+                offset: s.insertPlayhead.offset,
               }
             : { at: s.currentTime });
         if (!Number.isFinite(where.at) || where.at < 0) return null;

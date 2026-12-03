@@ -115,7 +115,7 @@ export function selectEditPlan(s: EditPlanView): EditPlan {
 /** The playhead as the store has it (lib/store/playbackSlice.ts). */
 export interface PlayheadView {
   currentTime: number;
-  pausePlayhead: { id: number; offset: number } | null;
+  insertPlayhead: { id: number; offset: number } | null;
 }
 
 /**
@@ -126,7 +126,7 @@ export interface PlayheadView {
  */
 export function selectFrameEdited(s: ClockView & PlayheadView): number {
   const clock = selectEditClock(s);
-  const at = s.pausePlayhead;
+  const at = s.insertPlayhead;
   if (!at) return clock.toEdited(s.currentTime, "after");
   const placed = selectPlacedInsertions(s).find((p) => p.id === at.id);
   if (!placed) return clock.toEdited(s.currentTime, "after");

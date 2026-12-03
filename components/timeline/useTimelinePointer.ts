@@ -79,7 +79,7 @@ export function selectTarget(target: TimelineTarget): void {
 export function seekToX(scale: TrackScale, x: number): void {
   const at = scale.at(x);
   const store = useEditorStore.getState();
-  if (at.span) store.seekToPause(at.span.insertion.id, at.span.insertion.point, at.offset);
+  if (at.span) store.seekToInsertion(at.span.insertion.id, at.offset);
   else store.seekTo(at.t);
 }
 

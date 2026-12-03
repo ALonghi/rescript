@@ -87,10 +87,10 @@ export function TimelineTime({
   const { t } = useI18n();
   const clock = useEditorStore(selectEditClock);
   const total = useEditorStore((s) => selectSequence(s).length);
-  const pausePlayhead = useEditorStore((s) => s.pausePlayhead);
+  const insertPlayhead = useEditorStore((s) => s.insertPlayhead);
   const kept = useMemo(() => getEditedDuration(cuts, duration), [cuts, duration]);
   const trimmed = duration - kept;
-  const now = (pausePlayhead && clock.atInsertion(pausePlayhead.id, pausePlayhead.offset)) ?? clock.toEdited(currentTime);
+  const now = (insertPlayhead && clock.atInsertion(insertPlayhead.id, insertPlayhead.offset)) ?? clock.toEdited(currentTime);
   return (
     <>
       <span className="shrink-0 text-[11px] font-mono tabular-nums leading-none text-zinc-900 dark:text-zinc-100">

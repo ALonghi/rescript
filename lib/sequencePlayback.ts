@@ -1,0 +1,185 @@
+/**
+ * Playing the edit in the preview, as decisions the player
+ * (hooks/useSequencePlayer.ts) acts on: where the playhead is in the edit's
+ * sequence (lib/sequence.ts), what happens when the piece playing ends, which
+ * frame a second media element should be waiting on so a jump plays without
+ * a stall, and when the player next has something to do (a hidden tab has no
+ * animation frames to poll with).
+ *
+ * The store's playhead is a time of the recording (`currentTime`, what the
+ * media element shows) and, inside a pause or a copy, which one and how far
+ * in (`insertPlayhead`). Edited time is where that is on the edit.
+ */
+import type { PlacedInsertion } from "./insertions";
+import type { EditSequence, MediaPiece, Piece } from "./sequence";
+import type { EditClock } from "./clocks";
+
+const EPS = 1e-4;
+
+/** The store's playhead (lib/store/playbackSlice.ts). */
+export interface Playhead {
+  currentTime: number;
+  insertPlayhead: { id: number; offset: number } | null;
+}
+
+/** The playhead's place in the sequence: the piece, and edited seconds into it. */
+export interface SequenceSpot {
+  index: number;
+  offset: number;
+}
+
+/**
+ * Where the playhead is in the sequence: inside its insertion (a pause or a
+ * copy) when it has one, else in the media piece of the recording's own
+ * track at `currentTime` (the next one when that's cut). Null for an empty
+ * edit, or a playhead past the end.
+ */
+export function locate(seq: EditSequence, head: Playhead, edit: EditClock): SequenceSpot | null {
+  const { pieces } = seq;
+  if (pieces.length === 0) return null;
+  if (head.insertPlayhead) {
+    const { id, offset } = head.insertPlayhead;
+    const index = pieces.findIndex((p) => p.insertion?.id === id);
+    if (index >= 0) return { index, offset: Math.min(Math.max(0, offset), pieces[index].length) };
+  }
+  const t = head.currentTime;
+  // The recording's own piece holding `t`.
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i];
+    if (p.kind === "media" && p.insertion === null && t >= p.start - EPS && t < p.end - EPS) {
+      return { index: i, offset: Math.max(0, (t - p.start) / p.rate) };
+    }
+  }
+  // Inside a cut (or at the very end): the first piece playing from there on.
+  const at = edit.toEdited(t, "after");
+  return spotAtEdited(seq, at);
+}
+
+/** The piece and offset at edited second `e` (clamped to the edit). */
+export function spotAtEdited(seq: EditSequence, e: number): SequenceSpot | null {
+  const { pieces } = seq;
+  if (pieces.length === 0) return null;
+  const clamped = Math.min(Math.max(0, e), seq.length);
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i];
+    if (clamped < p.at + p.length - EPS || i === pieces.length - 1) {
+      return { index: i, offset: Math.min(Math.max(0, clamped - p.at), p.length) };
+    }
+  }
+  return null;
+}
+
+/** Edited seconds of a spot. */
+export function spotEdited(seq: EditSequence, spot: SequenceSpot): number {
+  return seq.pieces[spot.index].at + spot.offset;
+}
+
+/** The playhead for a spot: what the store should hold, and the media time the element shows. */
+export function playheadAt(seq: EditSequence, spot: SequenceSpot): Playhead {
+  const p = seq.pieces[spot.index];
+  if (p.kind === "hold") {
+    // A pause shows the frame before it: the element waits on its point.
+    return { currentTime: p.insertion.point, insertPlayhead: { id: p.insertion.id, offset: spot.offset } };
+  }
+  const t = p.start + spot.offset * p.rate;
+  return { currentTime: Math.min(t, p.end), insertPlayhead: p.insertion ? { id: p.insertion.id, offset: spot.offset } : null };
+}
+
+/** Whether `next` plays on from where media piece `piece` ends, with no seek. */
+export function continues(piece: MediaPiece, next: Piece | undefined): boolean {
+  return next?.kind === "media" && Math.abs(next.start - piece.end) < 1e-3;
+}
+
+/**
+ * What a hold at `index` shows: the frame the media before it ends on, or —
+ * a pause opening the edit — the first one after it.
+ */
+export function holdFrame(seq: EditSequence, index: number): number {
+  const { pieces } = seq;
+  for (let i = index - 1; i >= 0; i--) {
+    const p = pieces[i];
+    if (p.kind === "media") return p.end;
+  }
+  for (let i = index + 1; i < pieces.length; i++) {
+    const p = pieces[i];
+    if (p.kind === "media") return p.start;
+  }
+  const hold = pieces[index];
+  return hold.kind === "hold" ? hold.insertion.point : 0;
+}
+
+/**
+ * The next media piece from `index` on that the element playing can't just
+ * carry on into — after a jump in the recording, or after a pause (whose
+ * frame the element waits on) — and where it starts: what a second element
+ * should be seeked to ahead of time. Null when the rest plays straight on.
+ */
+export function nextJump(seq: EditSequence, index: number): { index: number; start: number } | null {
+  const { pieces } = seq;
+  let prev: MediaPiece | null = pieces[index]?.kind === "media" ? (pieces[index] as MediaPiece) : null;
+  for (let i = index + 1; i < pieces.length; i++) {
+    const p = pieces[i];
+    if (p.kind === "hold") continue;
+    // Played on from where the element is (after a pause, the frame it held): no jump here.
+    const frame = prev ? prev.end : holdFrame(seq, index);
+    if (Math.abs(p.start - frame) >= 1e-3) return { index: i, start: p.start };
+    prev = p;
+  }
+  return null;
+}
+
+/** What happens when the piece at `index` has played to its end. */
+export type Step =
+  /** Play on in the same element (the next piece continues it): just its speed, maybe. */
+  | { kind: "continue"; index: number }
+  /** A pause: hold the frame, run the clock. */
+  | { kind: "hold"; index: number }
+  /** Media elsewhere in the recording: switch to it (the standby element, if it waits there). */
+  | { kind: "jump"; index: number }
+  /** The edit is over. */
+  | { kind: "end" };
+
+export function stepAfter(seq: EditSequence, index: number): Step {
+  const { pieces } = seq;
+  const next = pieces[index + 1];
+  if (!next) return { kind: "end" };
+  if (next.kind === "hold") return { kind: "hold", index: index + 1 };
+  const here = pieces[index];
+  if (here.kind === "media") return continues(here, next) ? { kind: "continue", index: index + 1 } : { kind: "jump", index: index + 1 };
+  // After a pause: the element waits on the frame before it (or the first after).
+  return Math.abs(next.start - holdFrame(seq, index)) < 1e-3 ? { kind: "continue", index: index + 1 } : { kind: "jump", index: index + 1 };
+}
+
+/**
+ * Seconds of real time until the piece playing ends at playback speed `rate`
+ * (the preview's speed control): when a hidden tab's timer should next wake
+ * the player. Never less than a few milliseconds.
+ */
+export function wakeIn(seq: EditSequence, spot: SequenceSpot, rate: number): number {
+  const p = seq.pieces[spot.index];
+  return Math.max(0.005, (p.length - spot.offset) / Math.max(0.0625, rate));
+}
+
+/** The pause a placed insertion list has at `id`, if it's a pause. */
+export function pauseOf(placed: readonly PlacedInsertion[], id: number): PlacedInsertion | null {
+  const p = placed.find((x) => x.id === id);
+  return p && p.fill.kind === "pause" ? p : null;
+}
+
+/** A stretch of the edit to play, then stop or go round again (Play Around, Play Range). */
+export interface PlayWindow {
+  /** Edited seconds. */
+  from: number;
+  to: number;
+  loop: boolean;
+  /** Where the playhead goes back to once it's played (edited seconds); its start when absent. */
+  back?: number;
+}
+
+/** How much Play Around plays either side of the point it's played around. */
+export const PLAY_AROUND_S = 2;
+
+/** The window Play Around plays around edited second `at`, inside the edit, coming back to `at`. */
+export function aroundWindow(at: number, length: number, reach = PLAY_AROUND_S): PlayWindow {
+  return { from: Math.max(0, at - reach), to: Math.min(length, at + reach), loop: false, back: at };
+}

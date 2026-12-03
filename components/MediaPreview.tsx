@@ -1,110 +1,53 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useEditorStore, type RetakePreview } from "@/lib/store";
-import { cutRangeAt, PLAYHEAD_EPSILON_S } from "@/lib/edits";
-import { useCutRanges } from "@/hooks/useCutRanges";
+import { useCallback, useRef, useState } from "react";
+import { useEditorStore } from "@/lib/store";
 import { usePreviewAudio } from "@/hooks/usePreviewAudio";
 import { useCleanupPreview } from "@/hooks/useCleanupPreview";
-import { usePausePlayback } from "@/hooks/usePausePlayback";
+import { useSequencePlayer } from "@/hooks/useSequencePlayer";
 import { PlaybackRateHud } from "./PlaybackSpeedControl";
 import CaptionOverlay from "./CaptionOverlay";
 import type { FrameSize } from "@/lib/captionStyle";
 
 /**
- * Owns the <video>/<audio> element and the playback loop: it holds the media
- * through the pauses the edit adds and skips the cuts.
- * In video mode this is the visual preview; in audio mode it mounts a hidden
- * <audio> so playback still works when the preview panel is omitted.
+ * Owns the media elements and plays the edit through them
+ * (hooks/useSequencePlayer.ts): two of them, so a jump in the recording — a
+ * copy, a moved section, a cut — is played by the one already waiting there.
+ * In video mode this is the visual preview, the two videos stacked; in audio
+ * mode two hidden <audio> elements keep playback working when the preview
+ * panel is omitted.
  */
 export default function MediaPreview() {
   const mediaUrl = useEditorStore((s) => s.mediaUrl);
   const mediaKind = useEditorStore((s) => s.mediaKind);
-  const setVideoEl = useEditorStore((s) => s.setVideoEl);
   const setDuration = useEditorStore((s) => s.setDuration);
-  const setPlaying = useEditorStore((s) => s.setPlaying);
-  const setCurrentTime = useEditorStore((s) => s.setCurrentTime);
-  const cuts = useCutRanges();
+  const player = useSequencePlayer();
 
-  const mediaRef = useRef<HTMLMediaElement | null>(null);
-  // Leveling, selection volume and mutes, applied as the export applies them.
-  usePreviewAudio(mediaRef, mediaUrl);
-  useCleanupPreview(mediaRef, mediaUrl);
+  const first = useRef<HTMLMediaElement | null>(null);
+  const second = useRef<HTMLMediaElement | null>(null);
+  // Leveling, selection volume and mutes, applied as the export applies them, on both.
+  usePreviewAudio(first, mediaUrl);
+  usePreviewAudio(second, mediaUrl);
+  useCleanupPreview([first, second], mediaUrl);
   const isAudio = mediaKind === "audio";
   /** The video's frame size, once known: the caption overlay's coordinate space. */
   const [frame, setFrame] = useState<FrameSize | null>(null);
-  const cutsRef = useRef(cuts);
-  useEffect(() => {
-    cutsRef.current = cuts;
-  }, [cuts]);
-  const pauseTick = usePausePlayback();
-  const pauseTickRef = useRef(pauseTick);
-  useEffect(() => {
-    pauseTickRef.current = pauseTick;
-  }, [pauseTick]);
 
-  const refCb = useCallback(
+  const { attach } = player;
+  const attachFirst = useCallback(
     (el: HTMLMediaElement | null) => {
-      mediaRef.current = el;
-      setVideoEl(el);
+      first.current = el;
+      attach(0)(el);
     },
-    [setVideoEl]
+    [attach]
   );
-
-  // Playback loop: mirror time into the store, hold the media through
-  // pauses and skip over cut ranges.
-  useEffect(() => {
-    let raf = 0;
-    /** The retake preview that has been seen playing (vs. still starting). */
-    let previewPlaying: RetakePreview | null = null;
-    const tick = (now: number) => {
-      const media = mediaRef.current;
-      if (media && pauseTickRef.current(media, now)) {
-        raf = requestAnimationFrame(tick);
-        return;
-      }
-      if (media) {
-        let t = media.currentTime;
-        const preview = useEditorStore.getState().retakePreview;
-        if (preview) {
-          if (!media.paused) {
-            previewPlaying = preview;
-            const skip = preview.skip.find((r) => t >= r.start && t < r.end);
-            if (skip) {
-              media.currentTime = skip.end + PLAYHEAD_EPSILON_S;
-              t = media.currentTime;
-            }
-            if (t >= preview.end) {
-              media.pause();
-              useEditorStore.getState().stopRetakePreview();
-            }
-          } else if (previewPlaying === preview) {
-            // Paused from elsewhere (or the media ended): the audition is over.
-            useEditorStore.getState().stopRetakePreview();
-          }
-        }
-        if (!media.paused) {
-          const cut = cutRangeAt(t, cutsRef.current);
-          if (cut) {
-            const target = cut.end + PLAYHEAD_EPSILON_S;
-            if (target >= media.duration - 0.05) {
-              media.pause();
-              media.currentTime = cut.start;
-              t = cut.start;
-            } else {
-              media.currentTime = target;
-              t = target;
-            }
-          }
-        }
-        const prev = useEditorStore.getState().currentTime;
-        if (Math.abs(prev - t) > 0.005) setCurrentTime(t);
-      }
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [setCurrentTime]);
+  const attachSecond = useCallback(
+    (el: HTMLMediaElement | null) => {
+      second.current = el;
+      attach(1)(el);
+    },
+    [attach]
+  );
 
   const togglePlay = useCallback(() => {
     useEditorStore.getState().togglePlayback();
@@ -114,15 +57,17 @@ export default function MediaPreview() {
 
   if (isAudio) {
     return (
-      <audio
-        ref={refCb}
-        src={mediaUrl}
-        preload="metadata"
-        onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
-        onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
-        className="hidden"
-      />
+      <>
+        <audio
+          ref={attachFirst}
+          src={mediaUrl}
+          preload="metadata"
+          onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+          {...player.events}
+          className="hidden"
+        />
+        <audio ref={attachSecond} src={mediaUrl} preload="auto" {...player.events} className="hidden" />
+      </>
     );
   }
 
@@ -136,7 +81,7 @@ export default function MediaPreview() {
             panel open, so captions can be watched while they're tuned. */}
         <div className="relative" data-playback>
           <video
-            ref={refCb}
+            ref={attachFirst}
             src={mediaUrl}
             playsInline
             onClick={togglePlay}
@@ -149,9 +94,18 @@ export default function MediaPreview() {
                   : null
               );
             }}
-            onPlay={() => setPlaying(true)}
-            onPause={() => setPlaying(false)}
+            {...player.events}
             className="block max-h-[100cqh] max-w-[100cqw] cursor-pointer rounded-sm bg-black shadow-lg shadow-zinc-900/10 dark:shadow-black/40"
+          />
+          {/* The standby: the same picture, waiting on the next jump (shown only while it plays). */}
+          <video
+            ref={attachSecond}
+            src={mediaUrl}
+            playsInline
+            preload="auto"
+            onClick={togglePlay}
+            {...player.events}
+            className="absolute inset-0 block h-full w-full cursor-pointer rounded-sm bg-black"
           />
           {frame && <CaptionOverlay frame={frame} />}
           <PlaybackRateHud />

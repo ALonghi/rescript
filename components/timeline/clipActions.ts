@@ -59,7 +59,7 @@ export function runClipAction(action: ClipAction, s: EditorState): boolean {
     clips: getClipSegments(getKeepRanges(cuts, s.duration), s.sceneBoundaries),
     pauses: selectPlacedInsertions(s),
     currentTime: s.currentTime,
-    pausePlayhead: s.pausePlayhead,
+    insertPlayhead: s.insertPlayhead,
   });
   if (!command) return false;
   runTimelineCommand(command, s);

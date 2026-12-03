@@ -2,9 +2,10 @@
 
 import { useEffect, type RefObject } from "react";
 import { useEditorStore } from "@/lib/store";
-import { selectGainCurve, selectKeepRanges } from "@/lib/audio/derived";
+import { selectGainCurve } from "@/lib/audio/derived";
 import { pausesPlayRoomTone, selectFillCurves, selectPauseTone } from "@/lib/audio/cleanupDerived";
-import { selectPlacedInsertions } from "@/lib/editPlan";
+import { selectEditClock, selectPlacedInsertions, selectSequence } from "@/lib/editPlan";
+import { continues, locate } from "@/lib/sequencePlayback";
 import { cleanupPreviewActive, tickCleanupPreview } from "@/lib/audio/previewCleanup";
 import {
   attachPreviewGraph,
@@ -18,7 +19,9 @@ import {
  * selection volume, mutes), so the preview sounds like the export, with room
  * tone through the pauses the edit adds. The Web Audio graph is only built
  * once the curve does something, from a `play` (see lib/audio/previewGain.ts
- * for why); until then playback is untouched.
+ * for why); until then playback is untouched. The preview has two elements
+ * (hooks/useSequencePlayer.ts); each gets its own, and only the one showing
+ * the edit fades out where its piece ends in a jump or a pause.
  */
 export function usePreviewAudio(mediaRef: RefObject<HTMLMediaElement | null>, mediaUrl: string | null) {
   useEffect(() => {
@@ -55,11 +58,19 @@ export function usePreviewAudio(mediaRef: RefObject<HTMLMediaElement | null>, me
       const jumped = playing && lastT !== null && Math.abs(t - expected) > 0.08 * Math.max(1, rate);
       lastT = t;
       lastAt = nowMs;
-      const keep = selectKeepRanges(s).find((r) => t >= r.start - 1e-3 && t < r.end);
-      const cutAt = keep && keep.end < s.duration - 0.05 ? keep.end : null;
-      const inCut = !keep && s.duration > 0 && t < s.duration - 0.05;
+      // Where what this element plays stops: its piece's end, unless the next piece carries on from it.
+      let cutAt: number | null = null;
+      if (playing && s.videoEl === el) {
+        const seq = selectSequence(s);
+        const spot = locate(seq, s, selectEditClock(s));
+        const piece = spot ? seq.pieces[spot.index] : null;
+        if (piece?.kind === "media" && !continues(piece, seq.pieces[spot!.index + 1]) && piece.end < s.duration - 0.05) {
+          cutAt = piece.end;
+        }
+      }
+      const inCut = false;
       // Through a pause (the element held on its point): its room tone.
-      const hold = s.playing && s.pausePlayhead ? s.pausePlayhead.id : null;
+      const hold = s.playing && s.insertPlayhead ? s.insertPlayhead.id : null;
       const pause = hold === null ? undefined : selectPlacedInsertions(s).find((p) => p.id === hold);
       const holdTone = pause ? (selectPauseTone(s)(pause.point) ?? 0) : undefined;
       const frame = { t, rate, playing, cutAt, inCut, jumped, ...(holdTone !== undefined ? { holdTone } : {}) };

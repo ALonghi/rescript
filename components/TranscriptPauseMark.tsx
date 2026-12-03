@@ -25,7 +25,7 @@ function TranscriptPauseMark({ pause }: { pause: PlacedInsertion }) {
       onClick={() => {
         const store = useEditorStore.getState();
         store.selectInsertion(pause.id);
-        store.seekToPause(pause.id, pause.point, 0);
+        store.seekToInsertion(pause.id, 0);
       }}
       className={`mx-0.5 inline-flex h-[18px] cursor-pointer select-none items-center gap-[3px] rounded-full px-1.5 align-[1px] text-[10.5px] font-medium leading-none tabular-nums ring-1 ring-inset transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-500 ${
         selected

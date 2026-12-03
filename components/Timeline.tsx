@@ -38,7 +38,7 @@ function menuEntries(target: TimelineTarget, scene: TargetScene) {
     pauses: selectPlacedInsertions(s),
     regions: s.volumeRegions,
     duration: s.duration,
-    playhead: s.pausePlayhead ? null : s.currentTime,
+    playhead: s.insertPlayhead ? null : s.currentTime,
   });
 }
 
@@ -46,7 +46,7 @@ function menuEntries(target: TimelineTarget, scene: TargetScene) {
 function keyboardTarget(scene: TargetScene): TimelineTarget {
   const s = useEditorStore.getState();
   if (s.selectedInsertionId !== null) return { kind: "pause", id: s.selectedInsertionId };
-  if (s.pausePlayhead) return { kind: "pause", id: s.pausePlayhead.id };
+  if (s.insertPlayhead) return { kind: "pause", id: s.insertPlayhead.id };
   if (s.selectedCutIndex !== null) return { kind: "cut", index: s.selectedCutIndex, time: s.currentTime };
   if (s.selectedWordIds.length === 1) {
     const w = s.words.find((x) => x.id === s.selectedWordIds[0]);
@@ -66,7 +66,7 @@ export default function Timeline() {
   const words = useEditorStore((s) => s.words);
   const duration = useEditorStore((s) => s.duration);
   const currentTime = useEditorStore((s) => s.currentTime);
-  const pausePlayhead = useEditorStore((s) => s.pausePlayhead);
+  const insertPlayhead = useEditorStore((s) => s.insertPlayhead);
   const playing = useEditorStore((s) => s.playing);
   const selectedClipIndex = useEditorStore((s) => s.selectedClipIndex);
   const selectedCutIndex = useEditorStore((s) => s.selectedCutIndex);
@@ -86,8 +86,8 @@ export default function Timeline() {
   );
 
   // The playhead on the track: inside a pause, or at the media's time.
-  const span = pausePlayhead ? clock.span(pausePlayhead.id) : null;
-  const playheadTrack = span ? span.start + pausePlayhead!.offset : clock.toTrack(currentTime);
+  const span = insertPlayhead ? clock.span(insertPlayhead.id) : null;
+  const playheadTrack = span ? span.start + insertPlayhead!.offset : clock.toTrack(currentTime);
   // Held through a drag that resizes a pause, so the scale stays put under the pointer.
   const [heldLength, setHeldLength] = useState<number | null>(null);
   const { outerRef, scrollRef, width, height, scrollLeft, zoom, setZoom, pps, totalWidth, onScroll, reveal } =

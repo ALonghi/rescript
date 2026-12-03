@@ -84,7 +84,7 @@ import { setSourceHint } from "./nativeMedia";
 import { speakersFromWords } from "./speakers";
 
 export type { ExportResult } from "./store/exportResult";
-export type { PlaybackRateNudge, PausePlayhead } from "./store/playbackSlice";
+export type { PlaybackRateNudge, InsertPlayhead } from "./store/playbackSlice";
 
 interface PendingTranscript {
   name: string;

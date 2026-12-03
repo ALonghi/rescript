@@ -2,8 +2,8 @@
  * Pauses added to the edit (lib/insertions.ts): where they play once cut
  * around, the timeline's track clock and the edited clock with them, the
  * ranges and holds the export renders, the transcript's marks, and where a
- * pause asked for at a time goes. Also the preview's decisions for playing
- * them (lib/pausePlayback.ts).
+ * pause asked for at a time goes. (How the preview plays them:
+ * tests/sequence-playback-test.ts.)
  * Run: bun tests/insertions-test.ts
  */
 import {
@@ -24,7 +24,6 @@ import {
 import { editClock, trackClock } from "../lib/clocks";
 import { editSequence, exportRanges } from "../lib/sequence";
 import { NORMAL_SPEED } from "../lib/speed";
-import { pausesAt, pausesCrossed, playbackJumped, queueAt, queuePosition } from "../lib/pausePlayback";
 import { getCutRanges, getKeepRanges, originalToEdited } from "../lib/edits";
 import type { Insertion, TimeRange, Word } from "../lib/types";
 
@@ -235,26 +234,6 @@ const word = (id: number, start: number, end: number, deleted = false): Word => 
   near(placed[0].point, cuts[0].start, "plays where the cut starts");
   const keeps = getKeepRanges(cuts, 5);
   eq(heldRanges(keeps, placed)[0].holdAfter, { seconds: 1 }, "held after the media before the cut");
-}
-
-// --- playing pauses ----------------------------------------------------------------------------
-{
-  const placed: PlacedInsertion[] = placeInsertions([pause(1, 2, 1), pause(2, 2, 0.5), pause(3, 4, 1)], [], 10);
-  eq(pausesCrossed(placed, 1.9, 2.01).map((p) => p.id), [1, 2], "reaching a point: its queue");
-  eq(pausesCrossed(placed, 2, 2.5), [], "leaving the point doesn't replay it");
-  eq(pausesCrossed(placed, 1.99, 4.5).map((p) => p.id), [1, 2], "the first point crossed");
-  eq(pausesCrossed(placed, 3, 3), [], "no movement");
-  const queue = pausesAt(placed, 2);
-  eq(queueAt(queue, 0.3), { id: 1, offset: 0.3 }, "in the first");
-  eq(queueAt(queue, 1.2), { id: 2, offset: 0.19999999999999996 }, "into the second");
-  assert(queueAt(queue, 1.5) === null, "over");
-  near(queuePosition(queue, 2, 0.25), 1.25, "position of an offset in the second");
-  near(queuePosition(queue, 9, 0.25), 0, "not in the queue");
-  assert(!playbackJumped(10, 10.02, 0.016, 1), "a frame of playing");
-  assert(!playbackJumped(10, 10.04, 0.016, 2), "a frame at 2×");
-  assert(playbackJumped(10, 30, 0.016, 1), "a seek");
-  assert(playbackJumped(10, 9, 0.016, 1), "backwards");
-  assert(playbackJumped(10, 12, 2, 1), "after a long gap between frames");
 }
 
 console.log("ALL INSERTIONS TESTS PASSED");

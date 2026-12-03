@@ -103,7 +103,7 @@ export function createInsertionsSlice(
         s.selectedInsertionId === id ? { selectedInsertionId: null } : {}
       );
       // The playhead can't stay inside a pause that's gone.
-      if (get().pausePlayhead?.id === id) set({ pausePlayhead: null });
+      if (get().insertPlayhead?.id === id) set({ insertPlayhead: null });
     },
     selectInsertion: (id) => set(id === null ? { selectedInsertionId: null } : select(id)),
   });

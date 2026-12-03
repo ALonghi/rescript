@@ -136,19 +136,28 @@ async function main() {
   assert(!runClipAction("nonsense" as never, store.getState()), "an unknown action does nothing");
   store.getState().setWords(words);
 
-  // Playback: a held pause keeps `playing` through the element's own pause.
-  store.setState({ playing: true, pausePlayhead: { id: 1, offset: 0.2 } });
+  // Playback: seeking into a pause shows the frame it holds; edited time
+  // reaches it too; a seek on the recording leaves it. (The player keeps
+  // `playing` through the pauses it makes itself: hooks/useSequencePlayer.ts.)
+  const held = store.getState().addPause(4, 1)!;
+  store.getState().seekToInsertion(held, 0.2);
+  let h = store.getState();
+  assert(h.insertPlayhead?.id === held && h.insertPlayhead.offset === 0.2 && h.currentTime === 4, "into the pause, on its frame");
+  store.getState().seekToEdited(4.5);
+  h = store.getState();
+  assert(h.insertPlayhead?.id === held && Math.abs(h.insertPlayhead.offset - 0.5) < 1e-9, "edited 4.5 is half way through it");
+  store.getState().seekToEdited(5.5);
+  h = store.getState();
+  assert(h.insertPlayhead === null && Math.abs(h.currentTime - 4.5) < 1e-9, "past it, back on the recording");
+  store.setState({ playing: true });
   store.getState().setPlaying(false);
-  assert(store.getState().playing, "the element pausing for a hold doesn't stop playback");
-  store.setState({ pausePlayhead: null });
-  store.getState().setPlaying(false);
-  assert(!store.getState().playing, "otherwise it does");
+  assert(!store.getState().playing, "a pause from the element stops playback");
   store.getState().seekTo(3);
-  assert(store.getState().pausePlayhead === null && store.getState().currentTime === 3, "seek leaves any pause");
+  assert(store.getState().insertPlayhead === null && store.getState().currentTime === 3, "seek leaves any pause");
 
   store.getState().reset();
   s = store.getState();
-  assert(s.insertions.length === 0 && s.nextInsertionId === 1 && s.pausePlayhead === null, "reset");
+  assert(s.insertions.length === 0 && s.nextInsertionId === 1 && s.insertPlayhead === null, "reset");
   console.log("ALL PAUSE STORE TESTS PASSED");
 }
 

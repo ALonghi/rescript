@@ -366,7 +366,7 @@ export interface PlayheadState {
   pauses: readonly PlacedInsertion[];
   currentTime: number;
   /** The pause the playhead is in, if any. */
-  pausePlayhead: { id: number } | null;
+  insertPlayhead: { id: number } | null;
 }
 
 /**
@@ -376,11 +376,11 @@ export interface PlayheadState {
  */
 export function playheadCommand(key: "p" | "q" | "w", s: PlayheadState): TimelineCommand | null {
   if (key === "p") {
-    const inside = s.pausePlayhead ? s.pauses.find((p) => p.id === s.pausePlayhead!.id) : undefined;
+    const inside = s.insertPlayhead ? s.pauses.find((p) => p.id === s.insertPlayhead!.id) : undefined;
     const at = inside ? inside.at : pausePointNear(s.currentTime, s.words);
     return { type: "add-pause", at, seconds: DEFAULT_PAUSE_S };
   }
-  if (s.pausePlayhead) return null;
+  if (s.insertPlayhead) return null;
   const t = s.currentTime;
   const clip = s.clips.find((c) => t > c.start + MIN_CLIP_DURATION && t < c.end - MIN_CLIP_DURATION);
   if (!clip) return null;
