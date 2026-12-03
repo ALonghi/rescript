@@ -4,7 +4,7 @@ import { useCallback } from "react";
 import { create } from "zustand";
 import { selectKeepRanges } from "@/lib/audio/derived";
 import { useEditorStore } from "@/lib/store";
-import { auditionVerdict } from "@/components/audio/audioModel";
+import { auditionLag, auditionVerdict, type AuditionFrame } from "@/components/audio/audioModel";
 
 interface Audition {
   key: string;
@@ -51,34 +51,41 @@ export function startAudition(key: string, start: number, end: number): void {
 
   const startedAt = performance.now();
   let playing = false;
+  // What the next frame's verdict measures from (see AuditionFrame).
   let prev: number | null = null;
   let prevAt = startedAt;
+  let lagS = 0;
   const tick = () => {
     if (useAuditionStore.getState().active !== audition) return;
     const st = useEditorStore.getState();
     const now = performance.now();
     if (st.videoEl !== media) return finish(false);
     if (!playing) {
-      // play() resolves a few frames later; until then a paused element is no verdict.
+      // play() resolves a few frames later; until then a paused element is no
+      // verdict, and its clock can't have started.
       if (media.paused) {
         if (now - startedAt > START_TIMEOUT_MS) return finish(false);
+        prevAt = now;
         frame = requestAnimationFrame(tick);
         return;
       }
       playing = true;
     }
     const t = media.currentTime;
-    const verdict = auditionVerdict(audition, {
+    const f: AuditionFrame = {
       prev,
       t,
       elapsedS: (now - prevAt) / 1000,
       rate: media.playbackRate || 1,
       paused: media.paused,
+      lagS,
       keep: selectKeepRanges(st),
-    });
+    };
+    const verdict = auditionVerdict(audition, f);
     if (verdict !== "playing") return finish(verdict === "ended");
     prev = t;
     prevAt = now;
+    lagS = auditionLag(audition, f);
     frame = requestAnimationFrame(tick);
   };
   frame = requestAnimationFrame(tick);

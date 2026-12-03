@@ -106,7 +106,8 @@ export function targetKey(target: ChangeTarget): string {
 export function levelOver(regions: readonly VolumeRegion[], target: TimeRange): VolumeLevel {
   const mid = (target.start + target.end) / 2;
   const region = regions.find((r) => mid >= r.start && mid < r.end);
-  return region ? { gainDb: region.gainDb, muted: region.muted } : { gainDb: 0, muted: false };
+  if (!region) return { gainDb: 0, muted: false };
+  return { gainDb: region.gainDb, muted: region.muted, ...(region.bleep ? { bleep: true } : {}) };
 }
 
 /**

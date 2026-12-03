@@ -2,25 +2,32 @@
 
 import { useEffect, useId, useRef } from "react";
 import { AudioLines } from "lucide-react";
+import { selectOneSided, selectPauseNoise } from "@/lib/audio/cleanupDerived";
 import { useEditorStore } from "@/lib/store";
 import { useAudioPanel } from "@/hooks/useAudioPanel";
 import { useI18n } from "../I18nProvider";
 import { FOCUS_RING } from "../captions/controls";
 import LoudnessMeter from "../audio/LoudnessMeter";
 import LoudnessTargetPicker from "../audio/LoudnessTargetPicker";
+import { cleanupLines } from "../audio/cleanupModel";
 
 /**
  * The Video and Audio tabs' sound: the loudness target (the audio panel's
  * setting, applied here on export), the edit's estimated loudness and what
- * the export makes of it, what else is done to the sound, and a way back to
- * the audio panel (beside the transcript, which this dialog covers).
+ * the export makes of it, what else is done to the sound (clean-up,
+ * leveling, volume changes), and a way back to the audio panel (beside the
+ * transcript, which this dialog covers).
  */
 export default function AudioOptions({ disabled }: { disabled: boolean }) {
   const { t } = useI18n();
   const labelId = useId();
+  const cleanup = useEditorStore((s) => s.audioSettings.cleanup);
+  const oneSided = useEditorStore((s) => selectOneSided(s) !== null);
+  const noise = useEditorStore(selectPauseNoise);
   const leveling = useEditorStore((s) => s.audioSettings.leveling.enabled);
   const changes = useEditorStore((s) => s.volumeRegions.length);
   const done = [
+    ...cleanupLines(cleanup, oneSided, noise).map((line) => t(line.key)),
     leveling ? t("export.audioLeveling") : null,
     changes === 1 ? t("export.audioChangeOne") : changes > 1 ? t("export.audioChangeMany", { count: changes }) : null,
   ].filter((part): part is string => part !== null);
@@ -44,7 +51,9 @@ export default function AudioOptions({ disabled }: { disabled: boolean }) {
         <LoudnessMeter />
         <p className="mt-2.5 flex min-w-0 items-center gap-1.5 border-t border-zinc-200/70 pt-2.5 text-xs text-zinc-500 dark:border-zinc-700/70 dark:text-zinc-400">
           <AudioLines size={12} aria-hidden className="shrink-0 text-zinc-400 dark:text-zinc-500" />
-          <span className="truncate">{done.length > 0 ? done.join(" · ") : t("export.audioUntouched")}</span>
+          <span className="truncate" title={done.length > 1 ? done.join(" · ") : undefined}>
+            {done.length > 0 ? done.join(" · ") : t("export.audioUntouched")}
+          </span>
           <span aria-hidden>·</span>
           <button
             type="button"

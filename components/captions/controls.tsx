@@ -6,14 +6,15 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
-import { Plus } from "lucide-react";
+import { Minus, Plus } from "lucide-react";
 import type { HexColor } from "@/lib/captionStyle";
 import type { MessageKey } from "@/lib/i18n";
 import { useI18n } from "../I18nProvider";
 
 /**
- * Small form controls for the caption panel, in the app's visual language
- * (the zinc segmented trays of the Export dialog and Settings menu).
+ * Small form controls for the caption and audio panels (and the Tools menu),
+ * in the app's visual language (the zinc segmented trays of the Export
+ * dialog and Settings menu).
  */
 
 export const FOCUS_RING =
@@ -256,6 +257,80 @@ export function Slider({
         style={{ "--fill": `${fill}%` } as CSSProperties}
       />
       {end}
+    </span>
+  );
+}
+
+const STEPPER_BUTTON =
+  "flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-500 transition-[background-color,color,scale] duration-150 ease-out hover:bg-white hover:text-zinc-900 motion-safe:active:scale-90 disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent pointer-coarse:size-9 dark:text-zinc-400 dark:hover:bg-zinc-600 dark:hover:text-zinc-50";
+
+/**
+ * A number nudged a step at a time: − and + for the pointer, and the value
+ * itself a spinbutton for the keyboard (arrows step, Page keys step five,
+ * Home / End jump to the ends). Values land on the step grid, within
+ * `min`–`max`.
+ */
+export function Stepper({
+  label,
+  value,
+  min,
+  max,
+  step,
+  format,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  /** The value as shown and spoken ("0.5s"). */
+  format: (value: number) => string;
+  onChange: (value: number) => void;
+}) {
+  const set = (next: number) => {
+    const snapped = Number((Math.round(next / step) * step).toFixed(6));
+    const clamped = Math.min(max, Math.max(min, snapped));
+    if (clamped !== value) onChange(clamped);
+  };
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    const delta: Record<string, number> = {
+      ArrowUp: step,
+      ArrowRight: step,
+      ArrowDown: -step,
+      ArrowLeft: -step,
+      PageUp: 5 * step,
+      PageDown: -5 * step,
+    };
+    if (e.key in delta) set(value + delta[e.key]);
+    else if (e.key === "Home") set(min);
+    else if (e.key === "End") set(max);
+    else return;
+    e.preventDefault();
+  };
+  const text = format(value);
+  return (
+    <span className="flex shrink-0 items-center rounded-lg bg-zinc-100 p-0.5 dark:bg-zinc-800">
+      {/* The spinbutton is the keyboard's way in; these are for the pointer. */}
+      <button type="button" tabIndex={-1} aria-hidden disabled={value <= min} onClick={() => set(value - step)} className={STEPPER_BUTTON}>
+        <Minus size={12} strokeWidth={2.25} />
+      </button>
+      <span
+        role="spinbutton"
+        tabIndex={0}
+        aria-label={label}
+        aria-valuenow={value}
+        aria-valuemin={min}
+        aria-valuemax={max}
+        aria-valuetext={text}
+        onKeyDown={onKeyDown}
+        className={`min-w-11 rounded-md px-1 text-center text-[12px] font-medium tabular-nums text-zinc-900 dark:text-zinc-50 ${FOCUS_RING}`}
+      >
+        {text}
+      </span>
+      <button type="button" tabIndex={-1} aria-hidden disabled={value >= max} onClick={() => set(value + step)} className={STEPPER_BUTTON}>
+        <Plus size={12} strokeWidth={2.25} />
+      </button>
     </span>
   );
 }

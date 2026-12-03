@@ -19,7 +19,8 @@
  * Dependency-free (compiled into the Electron main process).
  */
 import { buildLoudnessMeasure, type ExportPlan } from "../exportArgs";
-import { renderGainSamples, ENVELOPE_RATE } from "./envelope";
+import type { CleanupStage } from "./cleanupStage";
+import { renderGainSamples, ENVELOPE_RATE, type GainCurve } from "./envelope";
 import {
   FALLBACK_AUDIO_STREAM,
   parseAudioStream,
@@ -36,6 +37,7 @@ import {
   readEbur128,
   TRIAL_STEP_DB,
 } from "./loudness";
+import { FFMPEG_SINE_AMPLITUDE } from "./muteFill";
 
 /** Envelope written past the media's end, in case the audio runs a little longer. */
 export const ENVELOPE_PAD_S = 5;
@@ -50,6 +52,8 @@ const PEAK_HEADROOM_DB = 1;
 const FIRST_PASS_SHARE = 0.25;
 
 export interface AudioJobPorts {
+  /** The source as this engine's ffmpeg opens it (clean-up reads its pause a second time). */
+  sourcePath: string;
   /** The log of `ffmpeg -i <source>` (its stream dump). */
   probeSource(): Promise<string>;
   /** Make the envelope readable by ffmpeg as a mono float WAV; resolve its path. */
@@ -79,22 +83,39 @@ export async function prepareAudioGraph(
   ports: AudioJobPorts,
   { measureShare, onProgress }: { measureShare: number; onProgress: (ratio: number) => void }
 ): Promise<PreparedAudio> {
-  if (!request || (!request.curve && request.loudnessTarget === undefined)) {
+  const fill = request?.fill ?? {};
+  const cleans = Boolean(request?.cleanup || fill.roomTone || fill.bleep);
+  if (!request || (!request.curve && request.loudnessTarget === undefined && !cleans)) {
     return { graph: UNPROCESSED_AUDIO, progressStart: 0 };
   }
   const ranges = [...keepRanges];
   const stream = parseAudioStream(await ports.probeSource()) ?? FALLBACK_AUDIO_STREAM;
-  let envelope: AudioGraph["envelope"] = null;
-  if (request.curve) {
+  const write = async (curve: GainCurve | undefined, scale = 1) => {
+    if (!curve) return null;
     const length = Math.ceil((request.duration + ENVELOPE_PAD_S) * ENVELOPE_RATE);
-    const samples = renderGainSamples(request.curve, ENVELOPE_RATE, length);
-    envelope = { path: await ports.writeEnvelope(samples, ENVELOPE_RATE), stream };
-  }
+    const samples = renderGainSamples(curve, ENVELOPE_RATE, length);
+    if (scale !== 1) for (let i = 0; i < samples.length; i++) samples[i] *= scale;
+    return ports.writeEnvelope(samples, ENVELOPE_RATE);
+  };
+  let envelope: AudioGraph["envelope"] = null;
+  if (request.curve) envelope = { path: (await write(request.curve))!, stream };
+  // Clean-up sits on the base graph, so both measuring passes and the render include it.
+  const cleanup: CleanupStage | null = cleans
+    ? {
+        request: request.cleanup ?? {},
+        sourcePath: ports.sourcePath,
+        stream,
+        roomToneEnvelope: await write(fill.roomTone),
+        // The tone is ffmpeg's `sine`, whose own peak is 1/8.
+        bleepEnvelope: await write(fill.bleep, 1 / FFMPEG_SINE_AMPLITUDE),
+      }
+    : null;
   const base: AudioGraph = {
     sampleRate: stream.convert ? 48000 : stream.sampleRate,
     channels: stream.convert ? 2 : stream.channels,
     ...(stream.layout && !stream.convert ? { layout: stream.layout } : {}),
     envelope,
+    cleanup,
     gainDb: 0,
     limit: true,
     oversample: false,

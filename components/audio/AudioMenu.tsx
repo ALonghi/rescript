@@ -2,7 +2,6 @@
 
 import { useEffect } from "react";
 import { AudioLines } from "lucide-react";
-import { selectAudioSuggestions } from "@/lib/audio/derived";
 import { useEditorStore } from "@/lib/store";
 import { useAnchoredPanel } from "@/hooks/useAnchoredPanel";
 import { useAudioPanel } from "@/hooks/useAudioPanel";
@@ -12,26 +11,25 @@ import { useI18n } from "../I18nProvider";
 import { PLAYBACK_SURFACES } from "../captions/CaptionsMenu";
 import { FOCUS_RING } from "../captions/controls";
 import AudioPanel from "./AudioPanel";
+import { processingOn } from "./audioModel";
+import { selectLeadItems } from "./cleanupModel";
 
 /** Opening focuses the suggested fix, or else the leveling switch. */
 const FOCUS_ON_OPEN = ["[data-audio-primary]", '[role="switch"]'];
 
 /**
  * Audio entry point in the transcript bar: a chip that opens the audio panel.
- * Tinted while the audio is being processed (leveling, a loudness target or
- * volume changes); a dot says there's a suggestion waiting. Shown once the
- * media turns out to have audio (or the project already processes it).
+ * Tinted while the audio is being processed (clean-up, leveling, a loudness
+ * target or volume changes); a dot says there's a fix waiting; the icon
+ * breathes while the preview catches up with a clean-up change. Shown once
+ * the media turns out to have audio (or the project already processes it).
  */
 export default function AudioMenu() {
   const { t } = useI18n();
   const hasAudio = useEditorStore((s) => s.hasAudio || s.audioAnalysis !== null);
-  const enhanced = useEditorStore(
-    (s) =>
-      s.audioSettings.leveling.enabled ||
-      s.audioSettings.loudnessTarget !== "off" ||
-      s.volumeRegions.length > 0
-  );
-  const suggested = useEditorStore((s) => selectAudioSuggestions(s).length > 0);
+  const enhanced = useEditorStore((s) => processingOn(s.audioSettings) || s.volumeRegions.length > 0);
+  const suggested = useEditorStore((s) => selectLeadItems(s).length > 0);
+  const rendering = useEditorStore((s) => s.cleanupPreview.status === "rendering");
   const open = useAudioPanel((s) => s.open);
   const setOpen = useAudioPanel((s) => s.setOpen);
   const { triggerId, panelId, titleId, onPanelKeyDown } = useAnchoredPanel({
@@ -86,7 +84,7 @@ export default function AudioMenu() {
             }`}
           >
             <span className="relative flex">
-              <AudioLines size={14} aria-hidden />
+              <AudioLines size={14} aria-hidden className={rendering ? "motion-safe:animate-pulse" : undefined} />
               {suggested && (
                 <span
                   aria-hidden

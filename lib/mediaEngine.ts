@@ -9,6 +9,7 @@
  * ffmpeg.wasm (lib/ffmpeg.ts). Only "the binary can't run" falls back; a job
  * native ffmpeg rejected would fail in wasm too, just slower.
  */
+import { previewRenderSettled } from "./audio/previewRender";
 import { reportError } from "./sentry";
 import * as wasm from "./ffmpeg";
 import type {
@@ -135,6 +136,8 @@ export async function exportMedia(
       onProgress(0);
     }
   }
+  // A clean-up preview render may still hold the wasm engine (lib/audio/previewRender.ts).
+  await previewRenderSettled();
   const blob =
     options.kind === "audio"
       ? await wasm.exportAudio(

@@ -139,7 +139,7 @@ function VolumeView({ target, back }: { target: VolumeTarget; back: GroupTarget 
               : "bg-zinc-100 text-zinc-600 dark:bg-zinc-700 dark:text-zinc-200"
           }`}
         >
-          {kind ? <KindIcon kind={kind} size={13} /> : <span className="size-1.5 rounded-full bg-current" />}
+          {kind ? <KindIcon kind={kind} bleep={level.bleep} size={13} /> : <span className="size-1.5 rounded-full bg-current" />}
         </span>
         <span className="text-[13px] font-semibold text-zinc-800 dark:text-zinc-100">{t("audio.timeline.volumeTitle")}</span>
         <span
@@ -235,7 +235,9 @@ function VolumeView({ target, back }: { target: VolumeTarget; back: GroupTarget 
         </button>
       </div>
       {level.muted && (
-        <p className="mt-2 text-[11px] leading-4 text-zinc-500 dark:text-zinc-400">{t("audio.timeline.mutedHelp")}</p>
+        <p className="mt-2 text-[11px] leading-4 text-zinc-500 dark:text-zinc-400">
+          {t(level.bleep ? "audio.volume.bleepTitle" : "audio.timeline.mutedHelp")}
+        </p>
       )}
     </>
   );
@@ -258,7 +260,7 @@ function GroupView({ target, changes, title }: { target: GroupTarget; changes: P
               className={`flex w-full cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1.5 text-left transition-colors duration-150 hover:bg-zinc-100 dark:hover:bg-zinc-700/70 ${INSET_FOCUS}`}
             >
               <span className="flex w-[4.5rem] shrink-0 items-center gap-1 text-[12px] font-semibold tabular-nums text-zinc-800 dark:text-zinc-100">
-                <KindIcon kind={kind} size={12} />
+                <KindIcon kind={kind} bleep={region.bleep} size={12} />
                 {levelText(region, t)}
               </span>
               <span className="min-w-0 flex-1 truncate text-[12px] text-zinc-500 dark:text-zinc-400">

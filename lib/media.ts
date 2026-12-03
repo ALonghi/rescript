@@ -1,3 +1,4 @@
+import type { ChannelStats } from "./audio/channelScan";
 import type { FrameRate } from "./exportArgs";
 
 /** Supported media kinds for the editor. */
@@ -26,4 +27,16 @@ export function setVideoFrameRate(file: File, rate: FrameRate): void {
 /** The source video's frame rate, once its audio has been extracted. */
 export function videoFrameRateFor(file: File): FrameRate | null {
   return frameRates.get(file) ?? null;
+}
+
+const channelScans = new WeakMap<File, ChannelStats[]>();
+
+/** Remember the per-channel scan (lib/audio/channelScan.ts) taken while extracting `file`'s audio. */
+export function setChannelStats(file: File, stats: ChannelStats[] | null): void {
+  if (stats) channelScans.set(file, stats);
+}
+
+/** `file`'s per-channel scan, once its audio has been extracted; null before, or if it failed. */
+export function channelStatsFor(file: File): ChannelStats[] | null {
+  return channelScans.get(file) ?? null;
 }

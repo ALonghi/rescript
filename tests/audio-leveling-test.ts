@@ -3,6 +3,7 @@
  * modules under lib/audio, checked on synthetic signals with known levels.
  * Run: bun tests/audio-leveling-test.ts
  */
+import { DEFAULT_CLEANUP_SETTINGS } from "../lib/audio/cleanupSettings";
 import { analyzeAudio, EXTRACTED_SAMPLE_RATE, kWeightingFilters } from "../lib/audio/analysis";
 import { LEVELER, levelingGainOver, levelingGains, levelingPassages } from "../lib/audio/leveler";
 import {
@@ -223,7 +224,7 @@ function main() {
     assert(target?.kind === "loudness-target" && target.target === "podcast" && target.changeDb === 15.2, `target suggestion ${JSON.stringify(target)}`);
     assert(recommendedLoudnessTarget("video") === "streaming", "video suggests streaming loudness");
     const done = audioSuggestions({
-      settings: { leveling: { enabled: true, amount: 0.8 }, loudnessTarget: "podcast" },
+      settings: { leveling: { enabled: true, amount: 0.8 }, loudnessTarget: "podcast", cleanup: DEFAULT_CLEANUP_SETTINGS },
       mediaKind: "audio",
       fullLevelingPassages: quiet,
       estimateLufs: -31.2,

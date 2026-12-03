@@ -8,6 +8,7 @@
  * main process builds its own argv from a validated request rather than
  * running whatever the renderer sends.
  */
+import { CHANNEL_SCAN_FILTER } from "./audio/channelScan";
 import { parseCaptionBurnIn, type CaptionBurnIn } from "./captionAss";
 import {
   audioInputArgs,
@@ -471,9 +472,17 @@ export function buildLoudnessMeasure(
   };
 }
 
-/** Mono 16 kHz float PCM — what Whisper expects and the waveform is drawn from. */
+/**
+ * Mono 16 kHz float PCM — what Whisper expects and the waveform is drawn from.
+ * The per-channel scan (`CHANNEL_SCAN_FILTER`) runs ahead of the downmix and
+ * logs what it saw for `createChannelScanParser`; it costs nothing next to the
+ * decode, and the downmix would hide both clipping and a one-sided recording.
+ */
 export function extractAudioArgs(input: string, out: string): string[] {
-  return ["-i", input, "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-y", out];
+  return [
+    "-i", input, "-vn", "-af", CHANNEL_SCAN_FILTER,
+    "-ac", "1", "-ar", "16000", "-f", "f32le", "-y", out,
+  ];
 }
 
 /** A media export the desktop main process is asked to render. */
@@ -589,7 +598,8 @@ export function parseExportRequest(value: unknown): ExportRequest | null {
  * the encode is done). Calls `onTime` with the output timestamp in seconds.
  *
  * `out_time_us` reads `N/A` before the first frame and can be negative while
- * the muxer settles its start time; both are ignored rather than reported as 0.
+ * the muxer settles its start time; both are ignored rather than reported as 0
+ * (see {@link progressSeconds}).
  */
 export function createProgressParser(
   onTime: (seconds: number) => void,
@@ -608,13 +618,24 @@ export function createProgressParser(
       if (key === "out_time_us" || key === "out_time_ms") {
         // Despite the name, out_time_ms is also microseconds (an old ffmpeg
         // bug kept for compatibility); prefer _us but accept either.
-        const us = Number(value);
-        if (Number.isFinite(us) && us >= 0) onTime(us / 1e6);
+        const seconds = progressSeconds(Number(value));
+        if (seconds !== null) onTime(seconds);
       } else if (key === "progress" && value === "end") {
         onEnd?.();
       }
     }
   };
+}
+
+/**
+ * An ffmpeg progress timestamp (microseconds) in seconds, or null when it
+ * isn't one: `N/A` (NaN), negative while the muxer settles, or ffmpeg's "no
+ * timestamp yet" (INT64_MAX, 9.2e18), which ffmpeg.wasm reports on the first
+ * progress event of a run and which would otherwise read as finished. No real
+ * output runs past Number.MAX_SAFE_INTEGER microseconds (285 years).
+ */
+export function progressSeconds(us: number): number | null {
+  return Number.isFinite(us) && us >= 0 && us <= Number.MAX_SAFE_INTEGER ? us / 1e6 : null;
 }
 
 /** Progress ratio for an output timestamp, clamped to [0, 1]. */

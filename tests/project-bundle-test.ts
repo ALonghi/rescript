@@ -5,6 +5,7 @@
  * desktop writers), relink checks, and cancellation.
  */
 
+import { DEFAULT_CLEANUP_SETTINGS } from "../lib/audio/cleanupSettings";
 import type { Word } from "../lib/types";
 import { CAPTION_PRESETS } from "../lib/captionStyle";
 import { createFakeIndexedDb } from "./fakeIndexedDb";
@@ -279,7 +280,11 @@ async function manifestTests() {
   }
   // Audio settings and selection volume travel too, read leniently.
   {
-    const audio = { leveling: { enabled: true, amount: 0.6 }, loudnessTarget: "podcast" as const };
+    const audio = {
+      leveling: { enabled: true, amount: 0.6 },
+      loudnessTarget: "podcast" as const,
+      cleanup: { ...DEFAULT_CLEANUP_SETTINGS, denoise: { enabled: true, amount: 0.4 } },
+    };
     const volumeRegions = [{ id: 3, start: 1, end: 2, gainDb: -6, muted: false }];
     const built = buildManifest({ ...source(), audio, volumeRegions }, {
       includeMedia: false,

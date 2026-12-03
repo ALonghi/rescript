@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
-import { hydratePlaybackRatePreference, useEditorStore } from "@/lib/store";
+import { useEditorStore } from "@/lib/store";
+import { hydratePlaybackRatePreference } from "@/lib/store/preferences";
 import { getCutRanges, isWordCutOut } from "@/lib/edits";
 import { getFFmpeg, releaseFFmpeg } from "@/lib/ffmpeg";
 import { activeMediaEngine, extractAudio } from "@/lib/mediaEngine";
@@ -16,7 +17,7 @@ import { useDesktopMenu } from "@/hooks/useDesktopMenu";
 import { useProjectSession } from "@/hooks/useProjectSession";
 import { useIsDesktopLayout } from "@/hooks/useIsDesktopLayout";
 import { cancelTranscription, useTranscriber } from "@/hooks/useTranscriber";
-import { detectMediaKind, MEDIA_ACCEPT } from "@/lib/media";
+import { channelStatsFor, detectMediaKind, MEDIA_ACCEPT } from "@/lib/media";
 import TopBar from "./TopBar";
 import DesktopAppBanner from "./DesktopAppBanner";
 import UploadScreen from "./UploadScreen";
@@ -285,6 +286,7 @@ export default function Editor() {
         });
         if (stale()) return;
         s.setAudio(audio);
+        s.setChannelStats(channelStatsFor(videoFile));
         // ffmpeg's gigabyte is pure overhead from here until the user exports,
         // and holding it through model instantiation is what makes WebKit kill
         // the tab. Export re-initialises it lazily from the HTTP cache. A no-op

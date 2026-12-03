@@ -1,31 +1,43 @@
 "use client";
 
 import { useRef, type ReactNode } from "react";
-import { AudioLines, Check, Gauge, Play, Sparkles, Square, Undo2, VolumeOff } from "lucide-react";
 import {
-  selectAudioSuggestions,
-  selectLevelingPassages,
-  selectLoudness,
-} from "@/lib/audio/derived";
-import type { AudioSuggestion } from "@/lib/audio/suggestions";
+  AudioLines,
+  Check,
+  Gauge,
+  Headphones,
+  Play,
+  Sparkles,
+  Square,
+  TriangleAlert,
+  Undo2,
+  VolumeOff,
+  Wind,
+} from "lucide-react";
+import { selectAudioCheck, selectOneSided, selectPauseNoise } from "@/lib/audio/cleanupDerived";
+import { selectLevelingPassages, selectLoudness } from "@/lib/audio/derived";
 import { useEditorStore } from "@/lib/store";
 import { useAudioPanel } from "@/hooks/useAudioPanel";
 import { useAudition } from "@/hooks/useAudition";
 import { useI18n } from "../I18nProvider";
 import { FOCUS_RING } from "../captions/controls";
-import { analysisState, audioLead, enhancedLines, suggestionCopy, type SuggestionCopy } from "./audioModel";
+import { analysisState, audioLead, enhancedLines, type SuggestionCopy } from "./audioModel";
+import { cleanupLines, clippingAdvice, leadItemCopy, selectLeadItems, type LeadItem } from "./cleanupModel";
 
 const PRESS = "transition-[background-color,color,box-shadow,scale] duration-150 ease-out motion-safe:active:scale-[0.97]";
 /** Each state rises in as it replaces the last. */
 const ENTER =
   "transition-[opacity,translate] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] starting:opacity-0 motion-safe:starting:translate-y-1";
 
-/** Switch suggestions on, remembering the settings before the first, for Undo. */
-function apply(suggestions: readonly AudioSuggestion[]) {
+/** Switch fixes on, remembering the settings before the first, for Undo. */
+function apply(items: readonly LeadItem[]) {
   const s = useEditorStore.getState();
   const panel = useAudioPanel.getState();
   if (!panel.beforeEnhance) panel.rememberBeforeEnhance(s.audioSettings);
-  for (const suggestion of suggestions) s.applyAudioSuggestion(suggestion);
+  for (const item of items) {
+    if (item.kind === "centre" || item.kind === "denoise") s.applyAudioFix(item.fix);
+    else s.applyAudioSuggestion(item);
+  }
 }
 
 function undoEnhance() {
@@ -35,26 +47,37 @@ function undoEnhance() {
   s.setLevelingEnabled(before.leveling.enabled);
   s.setLevelingAmount(before.leveling.amount);
   s.setLoudnessTarget(before.loudnessTarget);
+  s.setCentre(before.cleanup.centre);
+  s.setDenoise(before.cleanup.denoise);
+  s.setClarity(before.cleanup.clarity);
   useAudioPanel.getState().rememberBeforeEnhance(null);
 }
 
+const ICONS = { level: AudioLines, loudness: Gauge, centre: Headphones, noise: Wind } as const;
+
 /**
  * What the audio panel leads with: what the recording needs, one press away
- * ("Enhance voice" does all of it), with the reason in numbers and the
- * quietest passage a press from being heard. Once nothing is left to fix, it
- * says in one line what the tools do to this recording; Undo puts back what
- * Enhance changed (settings aren't ⌘Z steps). Announced politely as it changes.
+ * ("Enhance voice" does all of it) — a voice on one side, background noise
+ * (with the pause noise reduction learned from, a press from being heard),
+ * uneven or off-target levels (with the reason in numbers) — and, when it
+ * clipped, one line of advice, as nothing here repairs that. Once nothing is
+ * left to fix, it says in one line what the tools do to this recording; Undo
+ * puts back what Enhance changed (settings aren't ⌘Z steps). Announced
+ * politely as it changes.
  */
 export default function AudioLead() {
   const { t } = useI18n();
-  const suggestions = useEditorStore(selectAudioSuggestions);
+  const items = useEditorStore(selectLeadItems);
+  const clipped = useEditorStore((s) => clippingAdvice(selectAudioCheck(s)));
+  const oneSided = useEditorStore((s) => selectOneSided(s) !== null);
+  const noise = useEditorStore(selectPauseNoise);
   const settings = useEditorStore((s) => s.audioSettings);
   const analysis = useEditorStore(analysisState);
   const passages = useEditorStore(selectLevelingPassages);
   const readout = useEditorStore(selectLoudness);
   const canUndo = useAudioPanel((s) => s.beforeEnhance !== null);
   const rootRef = useRef<HTMLDivElement>(null);
-  const lead = audioLead(analysis, suggestions, settings);
+  const lead = audioLead(analysis, items, settings);
 
   // The pressed button goes away with the state it was in: keep focus here.
   const run = (action: () => void) => {
@@ -64,7 +87,7 @@ export default function AudioLead() {
 
   let body: ReactNode;
   if (lead.kind === "suggest") {
-    const copies = lead.suggestions.map((s) => suggestionCopy(s, readout.currentLufs));
+    const copies = lead.suggestions.map((item) => leadItemCopy(item, readout.currentLufs));
     const several = copies.length > 1;
     body = (
       <div className="rounded-xl bg-gradient-to-b from-indigo-50 to-indigo-50/40 p-1 ring-1 ring-indigo-600/10 ring-inset dark:from-indigo-400/[0.13] dark:to-indigo-400/[0.05] dark:ring-indigo-400/15">
@@ -92,7 +115,7 @@ export default function AudioLead() {
       </div>
     );
   } else if (lead.kind === "enhanced") {
-    const lines = enhancedLines(settings, passages, readout);
+    const lines = [...cleanupLines(settings.cleanup, oneSided, noise), ...enhancedLines(settings, passages, readout)];
     body = (
       <StatusCard
         tone="success"
@@ -115,6 +138,10 @@ export default function AudioLead() {
         title={t("audio.lead.pendingTitle")}
       />
     );
+  } else if (lead.kind === "failed") {
+    body = (
+      <StatusCard tone="neutral" icon={<TriangleAlert size={14} aria-hidden />} title={t("audio.lead.failedTitle")} />
+    );
   } else {
     body = (
       <StatusCard tone="neutral" icon={<VolumeOff size={14} aria-hidden />} title={t("audio.lead.noneTitle")} />
@@ -126,6 +153,12 @@ export default function AudioLead() {
       <div key={lead.kind} className={ENTER}>
         {body}
       </div>
+      {clipped && analysis === "ready" && (
+        <p className="mt-2 flex items-start gap-1.5 px-1 text-[11.5px] leading-4 text-zinc-500 dark:text-zinc-400">
+          <TriangleAlert size={12} aria-hidden className="mt-0.5 shrink-0 text-amber-500 dark:text-amber-400" />
+          {t("audio.check.clipping")}
+        </p>
+      )}
     </div>
   );
 }
@@ -141,7 +174,7 @@ function SuggestionItem({
   onApply: () => void;
 }) {
   const { t } = useI18n();
-  const Icon = copy.icon === "level" ? AudioLines : Gauge;
+  const Icon = ICONS[copy.icon];
   return (
     <li className="flex gap-2.5 rounded-lg bg-white/85 p-2.5 shadow-sm shadow-indigo-950/[0.04] dark:bg-zinc-900/70 dark:shadow-none">
       <span className="mt-px flex size-7 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-indigo-600 dark:bg-indigo-400/15 dark:text-indigo-300">

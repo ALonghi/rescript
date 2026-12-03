@@ -64,10 +64,8 @@ export function clockTime(seconds: number): string {
 // Suggestions and what the panel leads with
 // ---------------------------------------------------------------------------
 
-/** Lead-in before a passage, so its start is heard against what came before. */
+/** Lead-in before a passage (and run-out after it), so it's heard against what surrounds it. */
 export const LISTEN_LEAD_S = 0.4;
-/** How long "Listen" plays the quietest passage, which a suggestion only knows the start of. */
-export const LISTEN_WINDOW_S = 4;
 
 type Target = Exclude<LoudnessTargetId, "off">;
 
@@ -75,7 +73,7 @@ type Target = Exclude<LoudnessTargetId, "off">;
 export interface SuggestionCopy {
   /** Stable per kind of suggestion (React key, "Listen" key). */
   id: string;
-  icon: "level" | "loudness";
+  icon: "level" | "loudness" | "centre" | "noise";
   title: MessageKey;
   body: MessageKey;
   bodyParams: Record<string, string | number>;
@@ -120,7 +118,7 @@ export function suggestionCopy(s: AudioSuggestion, liveLufs: number | null = nul
       actionParams: {},
       listen: {
         start: Math.max(0, s.quietestAt - LISTEN_LEAD_S),
-        end: s.quietestAt + LISTEN_WINDOW_S,
+        end: s.quietestEnd + LISTEN_LEAD_S,
       },
     };
   }
@@ -141,35 +139,46 @@ export function suggestionCopy(s: AudioSuggestion, liveLufs: number | null = nul
 }
 
 /** Whether the media's audio has been analysed: ready, still coming, or there is none. */
-export type AnalysisState = "ready" | "pending" | "none";
+/**
+ * `failed`: extracting the audio failed (the editor is in its error state),
+ * which says nothing about whether the file has audio, so it isn't `none`.
+ */
+export type AnalysisState = "ready" | "pending" | "none" | "failed";
 
 export function analysisState(s: {
   audioAnalysis: unknown;
   status: string;
 }): AnalysisState {
   if (s.audioAnalysis) return "ready";
+  if (s.status === "error") return "failed";
   // The audio is extracted (and analysed) while the editor prepares the media.
   return s.status === "idle" || s.status === "preparing" ? "pending" : "none";
 }
 
-/** What the audio panel leads with. */
-export type AudioLead =
+/** What the audio panel leads with; `T` is what it suggests (suggestions, and the audio check's fixes). */
+export type AudioLead<T = AudioSuggestion> =
   | { kind: "pending" }
   | { kind: "none" }
-  | { kind: "suggest"; suggestions: readonly AudioSuggestion[] }
+  | { kind: "failed" }
+  | { kind: "suggest"; suggestions: readonly T[] }
   | { kind: "enhanced" }
   | { kind: "balanced" };
 
+/** Whether the settings change the sound: leveling, a loudness target, or a clean-up tool. */
+export function processingOn(settings: AudioSettings): boolean {
+  const { denoise, clarity, centre } = settings.cleanup;
+  return settings.leveling.enabled || settings.loudnessTarget !== "off" || denoise.enabled || clarity.enabled || centre;
+}
+
 /** Suggestions first; otherwise what's on, or that there is nothing to fix. */
-export function audioLead(
+export function audioLead<T>(
   analysis: AnalysisState,
-  suggestions: readonly AudioSuggestion[],
+  suggestions: readonly T[],
   settings: AudioSettings
-): AudioLead {
+): AudioLead<T> {
   if (analysis !== "ready") return { kind: analysis };
   if (suggestions.length > 0) return { kind: "suggest", suggestions };
-  const on = settings.leveling.enabled || settings.loudnessTarget !== "off";
-  return { kind: on ? "enhanced" : "balanced" };
+  return { kind: processingOn(settings) ? "enhanced" : "balanced" };
 }
 
 /** One line of text: a message key and its values. */
@@ -335,6 +344,8 @@ export interface VolumeRow extends RangeRow {
   id: number;
   gainDb: number;
   muted: boolean;
+  /** Muted with a bleep over it. */
+  bleep: boolean;
 }
 
 /** The volume changes, in time order, with the words they cover. */
@@ -351,6 +362,7 @@ export function volumeRows(
       end: r.end,
       gainDb: r.gainDb,
       muted: r.muted,
+      bleep: r.muted && r.bleep === true,
       text: quoteRange(words, keep, r.start, r.end),
     }));
 }
@@ -359,33 +371,52 @@ export function volumeRows(
 export type VolumeReading =
   | { kind: "original" }
   | { kind: "muted" }
+  | { kind: "bleeped" }
   | { kind: "mixed" }
   | { kind: "gain"; text: string };
 
 export function volumeReading(v: VolumeChange & { mixed: boolean }): VolumeReading {
   if (v.mixed) return { kind: "mixed" };
-  if (v.muted) return { kind: "muted" };
+  if (v.muted) return { kind: v.bleep ? "bleeped" : "muted" };
   return Math.round(v.gainDb) === 0 ? { kind: "original" } : { kind: "gain", text: formatGain(v.gainDb) };
 }
 
 // ---------------------------------------------------------------------------
 // "Listen": when an audition is over
 // ---------------------------------------------------------------------------
+//
+// An audition reads the media clock once a frame, and a frame can take a
+// third of a second or more. Right after a seek (the audition's own, or the
+// preview skipping a cut) the browser can hold the clock at the seek target
+// for several frames while playback runs, then jump it to where it would be
+// had it run all along. So each frame the clock may be anywhere from where it
+// was to that point, give or take JUMP_TOLERANCE_S: falling behind is a
+// stall, and jumping ahead within what it fell behind is a catch-up. Only
+// running back, or ahead of where it could be, means something else moved it
+// (or the preview skipped a cut).
 
-/** Playback further than this from where it should be was moved by something else. */
+/** How far the clock may run back, or past where playback could have taken it, before it was moved. */
 export const JUMP_TOLERANCE_S = 0.3;
 /** After skipping a cut, the preview resumes this close to the next kept range's start. */
 const CUT_LANDING_S = 0.75;
 
 export interface AuditionFrame {
-  /** Media time on the previous frame; null on the first one since playback started. */
+  /**
+   * Media time on the previous frame; null on the first, which measures from
+   * the audition's own seek to the range's start.
+   */
   prev: number | null;
   /** Media time now. */
   t: number;
-  /** Wall-clock seconds since the previous frame. */
+  /** Wall-clock seconds since the previous frame (on the first, since the clock could start). */
   elapsedS: number;
   rate: number;
   paused: boolean;
+  /**
+   * Media seconds the clock was behind where it would be had it run all
+   * along: the previous frame's `auditionLag`, 0 on the first.
+   */
+  lagS: number;
   /** The edit's kept ranges: playback skipping the cut between two is not a seek. */
   keep: readonly TimeRange[];
 }
@@ -398,24 +429,40 @@ export interface AuditionFrame {
 export type AuditionVerdict = "playing" | "ended" | "interrupted";
 
 /**
- * A forward jump from `prev` to `t` that is the preview skipping a cut: it
- * landed at the start of a kept range, and was in (or just past) the one
- * before it, or before the first.
+ * Where the clock was on the previous frame, and how far playback could have
+ * taken it since: where it would be had it run all along.
  */
-function skippedCut(prev: number, t: number, keep: readonly TimeRange[]): boolean {
+function clockWindow(range: { start: number }, f: AuditionFrame): { from: number; reach: number } {
+  const from = f.prev ?? range.start;
+  return { from, reach: from + f.elapsedS * f.rate + f.lagS };
+}
+
+/**
+ * A forward jump to `t` that is the preview skipping a cut: it landed at the
+ * start of a kept range after `from`, and playback could have reached the end
+ * of the one before it (or it's the first).
+ */
+function skippedCut(from: number, reach: number, t: number, keep: readonly TimeRange[]): boolean {
   const k = keep.findIndex((r) => t >= r.start - JUMP_TOLERANCE_S && t < r.end);
-  if (k < 0 || keep[k].start <= prev || t > keep[k].start + CUT_LANDING_S) return false;
-  return k === 0 || keep[k - 1].end <= prev + JUMP_TOLERANCE_S;
+  if (k < 0 || keep[k].start <= from || t > keep[k].start + CUT_LANDING_S) return false;
+  return k === 0 || keep[k - 1].end <= reach + JUMP_TOLERANCE_S;
 }
 
 export function auditionVerdict(range: { start: number; end: number }, f: AuditionFrame): AuditionVerdict {
   if (f.paused) return "interrupted";
-  if (f.prev !== null) {
-    const off = f.t - (f.prev + f.elapsedS * f.rate);
-    if (Math.abs(off) > JUMP_TOLERANCE_S && !(off > 0 && skippedCut(f.prev, f.t, f.keep))) {
-      return "interrupted";
-    }
-  }
+  const { from, reach } = clockWindow(range, f);
+  const back = f.t < from - JUMP_TOLERANCE_S;
+  const ahead = f.t > reach + JUMP_TOLERANCE_S && !skippedCut(from, reach, f.t, f.keep);
+  if (back || ahead) return "interrupted";
   if (f.t >= range.end) return "ended";
   return f.t < range.start - JUMP_TOLERANCE_S ? "interrupted" : "playing";
+}
+
+/**
+ * The `lagS` to pass with the next frame, after a `playing` one: how far the
+ * clock is now behind where it would be had it run all along. A stall adds
+ * to it; a catch-up, or a cut skip, spends it.
+ */
+export function auditionLag(range: { start: number }, f: AuditionFrame): number {
+  return Math.max(0, clockWindow(range, f).reach - f.t);
 }

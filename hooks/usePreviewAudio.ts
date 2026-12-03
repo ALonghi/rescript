@@ -3,6 +3,8 @@
 import { useEffect, type RefObject } from "react";
 import { useEditorStore } from "@/lib/store";
 import { selectGainCurve, selectKeepRanges } from "@/lib/audio/derived";
+import { selectFillCurves } from "@/lib/audio/cleanupDerived";
+import { cleanupPreviewActive, tickCleanupPreview } from "@/lib/audio/previewCleanup";
 import {
   attachPreviewGraph,
   previewGraphFor,
@@ -20,7 +22,9 @@ export function usePreviewAudio(mediaRef: RefObject<HTMLMediaElement | null>, me
   useEffect(() => {
     const el = mediaRef.current;
     if (!el) return;
-    const active = () => selectGainCurve(useEditorStore.getState()) !== null;
+    const needsGraph = (s: ReturnType<typeof useEditorStore.getState>) =>
+      selectGainCurve(s) !== null || cleanupPreviewActive(selectFillCurves(s));
+    const active = () => needsGraph(useEditorStore.getState());
     const onPlay = () => {
       if (active()) attachPreviewGraph(el);
       resumePreviewAudio();
@@ -29,7 +33,7 @@ export function usePreviewAudio(mediaRef: RefObject<HTMLMediaElement | null>, me
     // Switched on mid-playback (the click on the switch is the gesture).
     const unsubscribe = useEditorStore.subscribe((state, prev) => {
       if (el.paused || previewGraphFor(el)) return;
-      if (selectGainCurve(state) !== null && selectGainCurve(prev) === null) onPlay();
+      if (needsGraph(state) && !needsGraph(prev)) onPlay();
     });
 
     let raf = 0;
@@ -52,7 +56,9 @@ export function usePreviewAudio(mediaRef: RefObject<HTMLMediaElement | null>, me
       const keep = selectKeepRanges(s).find((r) => t >= r.start - 1e-3 && t < r.end);
       const cutAt = keep && keep.end < s.duration - 0.05 ? keep.end : null;
       const inCut = !keep && s.duration > 0 && t < s.duration - 0.05;
-      schedulePreviewGain(graph, selectGainCurve(s), { t, rate, playing, cutAt, inCut, jumped });
+      const frame = { t, rate, playing, cutAt, inCut, jumped };
+      schedulePreviewGain(graph, selectGainCurve(s), frame);
+      tickCleanupPreview(el, graph, frame, selectFillCurves(s));
     };
     raf = requestAnimationFrame(tick);
     return () => {

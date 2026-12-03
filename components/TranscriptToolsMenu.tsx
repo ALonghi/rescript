@@ -1,7 +1,7 @@
 "use client";
 
-import { useId, useMemo, useState } from "react";
-import { Repeat2, Undo2, VolumeX, WandSparkles, Zap, type LucideIcon } from "lucide-react";
+import { useId, useMemo, useState, type ComponentType } from "react";
+import { ChevronDown, FoldHorizontal, Repeat2, Undo2, VolumeX, WandSparkles, Zap, type LucideIcon } from "lucide-react";
 import { selectRetakeSuggestions, useEditorStore } from "@/lib/store";
 import { findRemovedRetakeWordIds } from "@/lib/retakes";
 import { findDeletedFillerWordIds, findFillerWordIds } from "@/lib/fillers";
@@ -12,6 +12,8 @@ import {
 } from "@/lib/silences";
 import Popover, { PopoverContent, PopoverTrigger } from "./Popover";
 import { useI18n } from "./I18nProvider";
+import ShortenPauses from "./transcriptTools/ShortenPauses";
+import { suggestedPauseCount } from "./transcriptTools/pauseSettings";
 import type { MessageKey } from "@/lib/i18n";
 
 /**
@@ -24,6 +26,8 @@ type ToolContext = {
   deletedFillerIds: number[];
   silenceRanges: ReturnType<typeof findSilenceRanges>;
   silenceCuts: ReturnType<typeof findSilenceCuts>;
+  /** Pauses "Shorten pauses" would shorten at the settings it suggests. */
+  longPauseCount: number;
   /** Retake suggestions still to review (not dismissed). */
   retakeCount: number;
   /** Retake suggestions skipped in the review, which it can bring back. */
@@ -46,8 +50,11 @@ type ToolDef = {
   count: (ctx: ToolContext) => number;
   /** Keeps the tool in the menu at zero (shown without a count). */
   availableAtZero?: (ctx: ToolContext) => boolean;
-  run: (ctx: ToolContext) => void;
-};
+} & (
+  | { run: (ctx: ToolContext) => void }
+  /** Opens beneath its row instead, with settings to adjust before it runs (and closes the menu). */
+  | { Editor: ComponentType<{ id: string; open: boolean; onDone: () => void }> }
+);
 
 /** The bulk cleanups offered in the transcript's Tools menu, in menu order. */
 const TOOLS: ToolDef[] = [
@@ -74,6 +81,14 @@ const TOOLS: ToolDef[] = [
     Icon: VolumeX,
     count: (ctx) => ctx.silenceRanges.length,
     run: (ctx) => ctx.cutRanges(ctx.silenceRanges),
+  },
+  {
+    key: "shorten-pauses",
+    labelKey: "tools.shortenPauses",
+    titleKey: "tools.shortenPausesTitle",
+    Icon: FoldHorizontal,
+    count: (ctx) => ctx.longPauseCount,
+    Editor: ShortenPauses,
   },
   {
     key: "restore-silences",
@@ -107,7 +122,8 @@ const TOOLS: ToolDef[] = [
 /**
  * Collapses the bulk transcript cleanups behind one trigger. Tools with nothing
  * to do drop out, so the badge doubles as "how many cleanups are available
- * right now" — and the menu hides itself when that leaves none.
+ * right now" — and the menu hides itself when that leaves none. Most tools run
+ * on a press; one with settings to adjust first opens them beneath its row.
  */
 export default function TranscriptToolsMenu() {
   const { t } = useI18n();
@@ -132,6 +148,7 @@ export default function TranscriptToolsMenu() {
       deletedFillerIds: findDeletedFillerWordIds(words),
       silenceRanges: findSilenceRanges(words, duration, manualCuts),
       silenceCuts: findSilenceCuts(words, manualCuts),
+      longPauseCount: suggestedPauseCount(words, duration, manualCuts),
       retakeCount: retakeSuggestions.length,
       dismissedRetakeCount,
       removedRetakeIds: findRemovedRetakeWordIds(words),
@@ -196,33 +213,92 @@ export default function TranscriptToolsMenu() {
           aria-label={t("common.tools")}
           className="z-40 w-[15rem] overflow-hidden p-1.5"
         >
-          {available.map(({ tool, count }) => (
-            <button
-              key={tool.key}
-              type="button"
-              role="menuitem"
-              title={t(tool.titleKey, {
-                seconds: MIN_SILENCE_DURATION,
-              })}
-              onClick={() => {
-                tool.run(ctx);
-                setOpen(false);
-              }}
-              className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-700 transition hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-zinc-800/80"
-            >
-              <span className="shrink-0 text-zinc-400 dark:text-zinc-500">
-                <tool.Icon size={14} />
-              </span>
-              <span className="flex-1">{t(tool.labelKey)}</span>
-              {count > 0 && (
-                <span className="shrink-0 text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
-                  {count}
-                </span>
-              )}
-            </button>
-          ))}
+          {available.map(({ tool, count }) =>
+            "Editor" in tool ? (
+              // The panel stays mounted while closed: each opening starts
+              // collapsed, at the settings suggested for the transcript as it is.
+              <ExpandingTool
+                key={open ? tool.key : `${tool.key}:closed`}
+                tool={tool}
+                count={count}
+                onDone={() => setOpen(false)}
+              />
+            ) : (
+              <button
+                key={tool.key}
+                type="button"
+                role="menuitem"
+                title={t(tool.titleKey, {
+                  seconds: MIN_SILENCE_DURATION,
+                })}
+                onClick={() => {
+                  tool.run(ctx);
+                  setOpen(false);
+                }}
+                className={ROW}
+              >
+                <RowContent tool={tool} count={count} />
+              </button>
+            )
+          )}
         </PopoverContent>
       </div>
     </Popover>
+  );
+}
+
+const ROW =
+  "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-700 transition hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-zinc-800/80";
+
+function RowContent({ tool, count, expanded }: { tool: ToolDef; count: number; expanded?: boolean }) {
+  const { t } = useI18n();
+  return (
+    <>
+      <span className="shrink-0 text-zinc-400 dark:text-zinc-500">
+        <tool.Icon size={14} />
+      </span>
+      <span className="flex-1">{t(tool.labelKey)}</span>
+      {count > 0 && !expanded && (
+        <span className="shrink-0 text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">{count}</span>
+      )}
+      {expanded !== undefined && (
+        <ChevronDown
+          size={14}
+          aria-hidden
+          className={`-mr-1 shrink-0 text-zinc-400 transition-transform duration-200 ease-out dark:text-zinc-500 ${expanded ? "rotate-180" : ""}`}
+        />
+      )}
+    </>
+  );
+}
+
+/** A tool whose row opens its settings beneath it (its count shows there, live, as they change). */
+function ExpandingTool({
+  tool,
+  count,
+  onDone,
+}: {
+  tool: Extract<ToolDef, { Editor: unknown }>;
+  count: number;
+  onDone: () => void;
+}) {
+  const { t } = useI18n();
+  const [expanded, setExpanded] = useState(false);
+  const editorId = useId();
+  return (
+    <div>
+      <button
+        type="button"
+        role="menuitem"
+        aria-expanded={expanded}
+        aria-controls={editorId}
+        title={t(tool.titleKey)}
+        onClick={() => setExpanded((v) => !v)}
+        className={ROW}
+      >
+        <RowContent tool={tool} count={count} expanded={expanded} />
+      </button>
+      <tool.Editor id={editorId} open={expanded} onDone={onDone} />
+    </div>
   );
 }

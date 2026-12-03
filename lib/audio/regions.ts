@@ -15,12 +15,16 @@ export interface VolumeRegion {
   /** Gain in dB while not muted. */
   gainDb: number;
   muted: boolean;
+  /** Muted with a bleep over it (lib/audio/muteFill.ts). Only set on muted regions. */
+  bleep?: true;
 }
 
 /** What a selection's volume is set to. `gainDb: 0, muted: false` clears it. */
 export interface VolumeChange {
   gainDb: number;
   muted: boolean;
+  /** Lay a bleep over the mute. Ignored unless `muted`. */
+  bleep?: boolean;
 }
 
 /** Range the selection volume control offers, in dB. */
@@ -104,7 +108,8 @@ function carve(
 }
 
 function sameLevel(a: VolumeRegion, b: VolumeRegion): boolean {
-  return a.muted === b.muted && (a.muted || Math.abs(a.gainDb - b.gainDb) < 1e-6);
+  if (a.muted !== b.muted) return false;
+  return a.muted ? !!a.bleep === !!b.bleep : Math.abs(a.gainDb - b.gainDb) < 1e-6;
 }
 
 /** Join touching regions that set the same level, so one selection stays one region. */
@@ -140,7 +145,10 @@ export function applyVolumeChange(
     const carved = carve(current, span.start, span.end, id);
     current = carved.regions;
     id = carved.nextId;
-    if (!clears) current.push({ id: id++, start: span.start, end: span.end, gainDb, muted: change.muted });
+    if (!clears) {
+      const bleep = change.muted && change.bleep ? { bleep: true as const } : {};
+      current.push({ id: id++, start: span.start, end: span.end, gainDb, muted: change.muted, ...bleep });
+    }
   }
   const merged = mergeTouching(current);
   if (sameRegions(merged, regions)) return { regions: regions as VolumeRegion[], nextId };
@@ -170,7 +178,12 @@ export function volumeOfSpans(
   let mixed = false;
   const note = (next: VolumeChange) => {
     if (!level) level = next;
-    else if (level.muted !== next.muted || (!next.muted && level.gainDb !== next.gainDb)) mixed = true;
+    else if (
+      level.muted !== next.muted ||
+      (next.muted ? !!level.bleep !== !!next.bleep : level.gainDb !== next.gainDb)
+    ) {
+      mixed = true;
+    }
   };
   for (const span of spans) {
     let covered = 0;
@@ -178,7 +191,7 @@ export function volumeOfSpans(
       const overlap = Math.min(r.end, span.end) - Math.max(r.start, span.start);
       if (overlap <= EPS) continue;
       covered += overlap;
-      note({ gainDb: r.gainDb, muted: r.muted });
+      note({ gainDb: r.gainDb, muted: r.muted, ...(r.bleep ? { bleep: true } : {}) });
     }
     if (covered < span.end - span.start - 0.02) note({ gainDb: 0, muted: false });
   }
@@ -192,7 +205,7 @@ export function normalizeVolumeRegions(raw: unknown): VolumeRegion[] {
   const out: VolumeRegion[] = [];
   for (const item of raw) {
     if (!item || typeof item !== "object") continue;
-    const { id, start, end, gainDb, muted } = item as Record<string, unknown>;
+    const { id, start, end, gainDb, muted, bleep } = item as Record<string, unknown>;
     if (typeof start !== "number" || typeof end !== "number") continue;
     if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) continue;
     out.push({
@@ -201,6 +214,7 @@ export function normalizeVolumeRegions(raw: unknown): VolumeRegion[] {
       end,
       gainDb: typeof gainDb === "number" ? clampVolumeDb(gainDb) : 0,
       muted: muted === true,
+      ...(muted === true && bleep === true ? { bleep: true as const } : {}),
     });
   }
   // Overlaps can only come from a hand-edited file: later entries win.

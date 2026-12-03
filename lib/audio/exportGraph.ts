@@ -19,6 +19,8 @@
  *
  * Dependency-free (compiled into the Electron main process).
  */
+import { parseCleanupRequest, type CleanupRequest } from "./cleanupGraph";
+import { cleanupStageInputs, cleanupStageParts, fillStageParts, type CleanupStage } from "./cleanupStage";
 import type { GainCurve } from "./envelope";
 import { LIMITER_CEILING_DB } from "./loudness";
 
@@ -89,6 +91,8 @@ export interface AudioGraph {
    * the wasm core (~2 s per minute of stereo), so only when peaks come near.
    */
   oversample: boolean;
+  /** Clean-up before the gain curve, room tone and bleep after it (lib/audio/cleanupStage.ts). */
+  cleanup?: CleanupStage | null;
 }
 
 /** Plain trims and micro-fades: what an export does when no audio tool is on. */
@@ -103,7 +107,10 @@ export const UNPROCESSED_AUDIO: AudioGraph = {
 
 /** `-i` arguments for the graph's extra inputs, after the source. */
 export function audioInputArgs(graph: AudioGraph): string[] {
-  return graph.envelope ? ["-i", graph.envelope.path] : [];
+  return [
+    ...(graph.envelope ? ["-i", graph.envelope.path] : []),
+    ...(graph.cleanup ? cleanupStageInputs(graph.cleanup) : []),
+  ];
 }
 
 /** Fade in and out inside a segment of `duration` seconds (never longer than a quarter of it). */
@@ -116,7 +123,8 @@ export function segmentFades(duration: number): string {
 
 /**
  * Filtergraph parts producing one audio segment per kept range, labelled
- * `[a0]`, `[a1]`, …, with the gain envelope applied first when there is one.
+ * `[a0]`, `[a1]`, …: the source cleaned up, multiplied by the gain envelope,
+ * with room tone and bleeps mixed in, each when there is one.
  */
 export function audioSegmentParts(
   keepRanges: ReadonlyArray<{ start: number; end: number }>,
@@ -124,18 +132,37 @@ export function audioSegmentParts(
 ): string[] {
   const parts: string[] = [];
   const n = keepRanges.length;
-  let source: (i: number) => string = () => "[0:a]";
-  if (graph.envelope) {
-    const { stream } = graph.envelope;
-    const copies = Array.from({ length: stream.channels }, (_, c) => `c${c}=c0`).join("|");
-    parts.push(`[1:a]aresample=${stream.sampleRate},pan=${stream.channels}c|${copies}[env]`);
-    const input = stream.convert
-      ? `[0:a]aresample=${stream.sampleRate},aformat=channel_layouts=stereo[src];[src]`
-      : "[0:a]";
-    const outs = n === 1 ? "[lev]" : keepRanges.map((_, i) => `[lev${i}]`).join("");
-    parts.push(`${input}[env]amultiply${n === 1 ? "" : `,asplit=${n}`}${outs}`);
-    source = (i) => (n === 1 ? "[lev]" : `[lev${i}]`);
+  const stream = graph.envelope?.stream ?? graph.cleanup?.stream;
+  let from = "[0:a]";
+  if (stream?.convert) {
+    parts.push(`[0:a]aresample=${stream.sampleRate},aformat=channel_layouts=stereo[src]`);
+    from = "[src]";
   }
+  // The stage's inputs come after the gain envelope's.
+  const stageInput = graph.envelope ? 2 : 1;
+  if (graph.cleanup) {
+    const cleaned = cleanupStageParts(graph.cleanup, stageInput, from);
+    parts.push(...cleaned.parts);
+    from = cleaned.out;
+  }
+  if (graph.envelope) {
+    // Centring makes a one-sided source stereo before the multiply.
+    const channels = graph.cleanup?.request.centreFrom !== undefined ? 2 : graph.envelope.stream.channels;
+    const { sampleRate } = graph.envelope.stream;
+    const copies = Array.from({ length: channels }, (_, c) => `c${c}=c0`).join("|");
+    parts.push(`[1:a]aresample=${sampleRate},pan=${channels}c|${copies}[env]`);
+    parts.push(`${from}[env]amultiply[lev]`);
+    from = "[lev]";
+  }
+  if (graph.cleanup) {
+    const filled = fillStageParts(graph.cleanup, stageInput, from);
+    parts.push(...filled.parts);
+    from = filled.out;
+  }
+  // An input stream can feed every trim; a filter's output has to be split.
+  const split = from !== "[0:a]" && n > 1;
+  if (split) parts.push(`${from}asplit=${n}${keepRanges.map((_, i) => `[seg${i}]`).join("")}`);
+  const source = (i: number) => (split ? `[seg${i}]` : from);
   keepRanges.forEach((r, i) => {
     const s = r.start.toFixed(3);
     const e = r.end.toFixed(3);
@@ -192,6 +219,10 @@ export interface AudioRequest {
   curve?: GainCurve;
   /** Integrated loudness target in LUFS; absent for none. */
   loudnessTarget?: number;
+  /** Centring, noise reduction and clarity (lib/audio/cleanupGraph.ts); absent for none. */
+  cleanup?: CleanupRequest;
+  /** Room tone and bleep levels over muted spans (lib/audio/muteFill.ts); absent for none. */
+  fill?: { roomTone?: GainCurve; bleep?: GainCurve };
 }
 
 /** Longest media the envelope is written for. */
@@ -214,7 +245,7 @@ function finite(value: unknown): value is number {
  */
 export function parseAudioRequest(value: unknown): AudioRequest | null {
   if (!value || typeof value !== "object") return null;
-  const { duration, curve, loudnessTarget } = value as Record<string, unknown>;
+  const { duration, curve, loudnessTarget, cleanup, fill } = value as Record<string, unknown>;
   if (!finite(duration) || duration <= 0 || duration > MAX_AUDIO_DURATION_S) return null;
   const out: AudioRequest = { duration };
   if (loudnessTarget !== undefined) {
@@ -223,21 +254,47 @@ export function parseAudioRequest(value: unknown): AudioRequest | null {
     out.loudnessTarget = loudnessTarget;
   }
   if (curve !== undefined) {
-    if (!curve || typeof curve !== "object") return null;
-    const { times, gains } = curve as Record<string, unknown>;
-    if (!Array.isArray(times) || !Array.isArray(gains)) return null;
-    if (times.length === 0 || times.length !== gains.length || times.length > MAX_CURVE_POINTS) {
-      return null;
+    const parsed = parseCurve(curve, duration);
+    if (!parsed) return null;
+    out.curve = parsed;
+  }
+  if (cleanup !== undefined) {
+    const parsed = parseCleanupRequest(cleanup);
+    if (!parsed) return null;
+    out.cleanup = parsed;
+  }
+  if (fill !== undefined) {
+    if (!fill || typeof fill !== "object") return null;
+    const { roomTone, bleep } = fill as Record<string, unknown>;
+    const parsed: NonNullable<AudioRequest["fill"]> = {};
+    for (const [key, raw] of [["roomTone", roomTone], ["bleep", bleep]] as const) {
+      if (raw === undefined) continue;
+      const c = parseCurve(raw, duration);
+      if (!c) return null;
+      parsed[key] = c;
     }
-    let previous = -Infinity;
-    for (let i = 0; i < times.length; i++) {
-      const t: unknown = times[i];
-      const g: unknown = gains[i];
-      if (!finite(t) || t < 0 || t <= previous || t > duration + 60) return null;
-      if (!finite(g) || g < 0 || g > MAX_CURVE_GAIN) return null;
-      previous = t;
-    }
-    out.curve = { times: times as number[], gains: gains as number[] };
+    // Room tone loops the noise sample, so it needs one.
+    if (parsed.roomTone && !out.cleanup?.sample) return null;
+    out.fill = parsed;
   }
   return out;
+}
+
+/** A gain curve: sorted, within the media, and within gain limits; null otherwise. */
+function parseCurve(curve: unknown, duration: number): GainCurve | null {
+  if (!curve || typeof curve !== "object") return null;
+  const { times, gains } = curve as Record<string, unknown>;
+  if (!Array.isArray(times) || !Array.isArray(gains)) return null;
+  if (times.length === 0 || times.length !== gains.length || times.length > MAX_CURVE_POINTS) {
+    return null;
+  }
+  let previous = -Infinity;
+  for (let i = 0; i < times.length; i++) {
+    const t: unknown = times[i];
+    const g: unknown = gains[i];
+    if (!finite(t) || t < 0 || t <= previous || t > duration + 60) return null;
+    if (!finite(g) || g < 0 || g > MAX_CURVE_GAIN) return null;
+    previous = t;
+  }
+  return { times: times as number[], gains: gains as number[] };
 }

@@ -166,7 +166,7 @@ function ChangeList({ changes, onPick }: { changes: PlayedChange[]; onPick: (at:
             className={`flex w-full cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1.5 text-left transition-colors duration-150 hover:bg-zinc-100 dark:hover:bg-zinc-700/70 ${INSET_FOCUS}`}
           >
             <span className="flex w-[4.5rem] shrink-0 items-center gap-1 text-[12px] font-semibold tabular-nums text-zinc-800 dark:text-zinc-100">
-              <KindIcon kind={kind} size={12} />
+              <KindIcon kind={kind} bleep={region.bleep} size={12} />
               {levelText(region, t)}
             </span>
             <span className="min-w-0 flex-1 truncate text-[12px] text-zinc-500 dark:text-zinc-400">

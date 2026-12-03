@@ -68,6 +68,7 @@ function ChangeMarks({ pps, scrollLeft, width }: { pps: number; scrollLeft: numb
   const left = scrollLeft - CULL_PAD_PX;
   const right = scrollLeft + width + CULL_PAD_PX;
   const mutedText = t("audio.timeline.mutedLabel");
+  const bleepedText = t("audio.bleeped");
 
   return (
     <>
@@ -82,7 +83,7 @@ function ChangeMarks({ pps, scrollLeft, width }: { pps: number; scrollLeft: numb
             nextX={marks[i + 1]?.x ?? Infinity}
             viewLeft={scrollLeft}
             title={t(title.key, title.params)}
-            mutedText={mutedText}
+            mutedText={mark.level?.bleep ? bleepedText : mutedText}
             anchored={anchored}
           />
         );
@@ -119,7 +120,7 @@ function ChangeMark({
   const kind = mark.level ? volumeKind(mark.level) : null;
   const style = kind ?? "group";
   const label = markLabel(mark, nextX, mutedText, viewLeft);
-  const icon = kind ? <KindIcon kind={kind} size={11} /> : <Layers size={11} aria-hidden />;
+  const icon = kind ? <KindIcon kind={kind} bleep={mark.level?.bleep} size={11} /> : <Layers size={11} aria-hidden />;
   const targetW = Math.max(MIN_TARGET_PX, mark.width);
   return (
     <>

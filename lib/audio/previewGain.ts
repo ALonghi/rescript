@@ -33,6 +33,8 @@ export interface PreviewGraph {
   limiter: DynamicsCompressorNode;
   /** The graph's last node, connected to the destination. */
   output: GainNode;
+  /** The element's own audio (a clean-up render can stand in for it: lib/audio/previewCleanup.ts). */
+  source: MediaElementAudioSourceNode;
 }
 
 /** The preview limiter: a hard knee just under full scale, like the export's. */
@@ -74,7 +76,7 @@ export function attachPreviewGraph(el: HTMLMediaElement): PreviewGraph | null {
     const output = ctx.createGain();
     output.gain.value = Math.pow(10, -compressorMakeupDb(thresholdDb, ratio) / 20);
     source.connect(gain).connect(limiter).connect(output).connect(ctx.destination);
-    const graph = { ctx, gain, limiter, output };
+    const graph = { ctx, gain, limiter, output, source };
     graphs.set(el, graph);
     return graph;
   } catch (err) {

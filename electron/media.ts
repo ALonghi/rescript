@@ -47,6 +47,7 @@ import {
   type FrameRate,
 } from "../lib/exportArgs";
 import { renderProgress } from "../lib/audio/exportJob";
+import { createChannelScanParser } from "../lib/audio/channelScan";
 import { UNPROCESSED_AUDIO } from "../lib/audio/exportGraph";
 import {
   isNoSpace,
@@ -410,6 +411,7 @@ export function registerMediaIpc(): void {
     const out = tempPath(".f32");
     let sawAudio = false;
     let frameRate: FrameRate | null = null;
+    const scan = createChannelScanParser();
     const jobId = randomUUID();
     const controller = new AbortController();
     jobs.set(jobId, { controller, owner: event.sender.id });
@@ -418,6 +420,7 @@ export function registerMediaIpc(): void {
       onStderrLine: (line) => {
         if (AUDIO_STREAM_RE.test(line)) sawAudio = true;
         frameRate ??= parseVideoFrameRate(line);
+        scan.push(line);
       },
     });
     jobs.delete(jobId);
@@ -437,7 +440,7 @@ export function registerMediaIpc(): void {
       }
       const pcmId = randomUUID();
       pcms.set(pcmId, { path: out, size, owner: event.sender.id });
-      return { ok: true, pcmId, byteLength: size, frameRate };
+      return { ok: true, pcmId, byteLength: size, frameRate, channels: scan.result() };
     } catch (err) {
       return ioFail(err);
     }

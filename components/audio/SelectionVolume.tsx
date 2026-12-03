@@ -3,21 +3,26 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
   type RefObject,
 } from "react";
 import { FloatingPortal } from "@floating-ui/react";
-import { Play, RotateCcw, Square, Volume1, Volume2, VolumeX } from "lucide-react";
-import { selectionSpans, volumeOfSpans, VOLUME_MAX_DB, VOLUME_MIN_DB } from "@/lib/audio/regions";
+import { Asterisk, Play, RotateCcw, Square, Volume1, Volume2, VolumeX } from "lucide-react";
+import { selectPauseNoise } from "@/lib/audio/cleanupDerived";
+import type { MuteFill } from "@/lib/audio/cleanupSettings";
+import { selectionSpans, volumeOfSpans, VOLUME_MAX_DB, VOLUME_MIN_DB, type VolumeChange } from "@/lib/audio/regions";
 import { useEditorStore } from "@/lib/store";
 import { useAudition } from "@/hooks/useAudition";
 import { useWordAnchorFloating } from "@/hooks/useWordAnchorFloating";
 import { useI18n } from "../I18nProvider";
-import { FOCUS_RING } from "../captions/controls";
-import { volumeReading, type VolumeReading } from "./audioModel";
+import { FOCUS_RING, Segmented } from "../captions/controls";
+import { clockTime, volumeReading, type VolumeReading } from "./audioModel";
+import { roomToneAvailable } from "./cleanupModel";
 
 /** The selection's spans and the volume they have now. */
 function useSelectionVolume(wordIds: number[]) {
@@ -29,23 +34,23 @@ function useSelectionVolume(wordIds: number[]) {
   return { spans, level };
 }
 
-function LevelIcon({ level, size }: { level: { gainDb: number; muted: boolean; mixed: boolean }; size: number }) {
-  if (level.muted && !level.mixed) return <VolumeX size={size} aria-hidden />;
+function LevelIcon({ level, size }: { level: VolumeChange & { mixed: boolean }; size: number }) {
+  if (level.muted && !level.mixed) {
+    return level.bleep ? <Asterisk size={size} aria-hidden /> : <VolumeX size={size} aria-hidden />;
+  }
   return level.gainDb > 0 ? <Volume2 size={size} aria-hidden /> : <Volume1 size={size} aria-hidden />;
 }
 
+const READING_KEY = {
+  muted: "audio.muted",
+  bleeped: "audio.bleeped",
+  mixed: "audio.volume.mixed",
+  original: "audio.volume.original",
+} as const;
+
 function useReadingText() {
   const { t } = useI18n();
-  return (reading: VolumeReading) =>
-    reading.kind === "gain"
-      ? reading.text
-      : t(
-          reading.kind === "muted"
-            ? "audio.muted"
-            : reading.kind === "mixed"
-              ? "audio.volume.mixed"
-              : "audio.volume.original"
-        );
+  return (reading: VolumeReading) => (reading.kind === "gain" ? reading.text : t(READING_KEY[reading.kind]));
 }
 
 /** The selection toolbar's Volume button, showing the selection's level once it has one. */
@@ -118,8 +123,11 @@ const pct = (db: number) => ((db - VOLUME_MIN_DB) / SPAN_DB) * 100;
 /**
  * Volume for the selected words, anchored over them: a −24…+12 dB slider
  * (filled from 0 dB, so up and down read at a glance), Mute (the sound goes,
- * the time and video stay), Reset and Listen. Changes apply as you go — the
- * preview plays them — and each drag or burst of key presses is one undo step.
+ * the time and video stay), Bleep (a tone over the mute), Reset beside the
+ * reading, and Listen. A plain mute offers what fills it: room tone (the
+ * default: the room's own sound, looped from the pause noise reduction
+ * learns from) or silence. Changes apply as you go — the preview plays them
+ * — and each drag, burst of key presses or button press is one undo step.
  */
 export function SelectionVolumePopover({
   wordIds,
@@ -133,10 +141,16 @@ export function SelectionVolumePopover({
   const { t } = useI18n();
   const { spans, level } = useSelectionVolume(wordIds);
   const setWordsVolume = useEditorStore((s) => s.setWordsVolume);
+  const setWordsBleeped = useEditorStore((s) => s.setWordsBleeped);
   const panelRef = useRef<HTMLDivElement>(null);
   const sliderRef = useRef<HTMLInputElement>(null);
   const gesture = useGestureBracket();
-  const { playing, toggle } = useAudition("selection");
+  // Keyed by what's selected: another selection's Listen is a different
+  // stretch, so it shows "Listen" and plays its own words rather than
+  // reading (and stopping) one still playing from an earlier selection.
+  const { playing, toggle } = useAudition(
+    `selection:${spans.map((r) => `${r.start.toFixed(3)}-${r.end.toFixed(3)}`).join(",")}`
+  );
   const reading = volumeReading(level);
   const readingText = useReadingText();
   const { setFloating, floatingStyles } = useWordAnchorFloating({
@@ -190,6 +204,8 @@ export function SelectionVolumePopover({
   const at = pct(level.gainDb);
   const range = { start: spans[0]?.start ?? 0, end: spans[spans.length - 1]?.end ?? 0 };
   const changed = reading.kind !== "original";
+  const muted = reading.kind === "muted";
+  const bleeped = reading.kind === "bleeped";
 
   return (
     <FloatingPortal>
@@ -218,6 +234,17 @@ export function SelectionVolumePopover({
           >
             {readingText(reading)}
           </span>
+          {/* Holds its place while there's nothing to reset, so the reading doesn't jump. */}
+          <button
+            type="button"
+            onClick={() => press(0, false)}
+            disabled={!changed}
+            aria-label={t("audio.volume.reset")}
+            title={t("audio.volume.resetTitle")}
+            className={`-my-1 -mr-1 flex size-7 cursor-pointer items-center justify-center rounded-full text-zinc-400 transition-[background-color,color,scale] duration-150 ease-out hover:bg-zinc-100 hover:text-zinc-800 motion-safe:active:scale-[0.97] disabled:invisible pointer-coarse:size-9 dark:text-zinc-500 dark:hover:bg-zinc-700 dark:hover:text-zinc-100 ${FOCUS_RING}`}
+          >
+            <RotateCcw size={12} aria-hidden />
+          </button>
         </div>
 
         <div className={`relative mt-2 transition-opacity duration-150 ${level.muted ? "opacity-45" : ""}`}>
@@ -245,47 +272,113 @@ export function SelectionVolumePopover({
           />
         </div>
 
-        <div className="mt-2 flex items-center gap-1">
-          <button
-            type="button"
-            aria-pressed={level.muted && !level.mixed}
+        <div className="mt-2 flex flex-wrap items-center gap-1">
+          <PressButton
+            pressed={muted}
             title={t("audio.volume.muteTitle")}
-            onClick={() => press(level.gainDb, !(level.muted && !level.mixed))}
-            className={`flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[12px] font-medium transition-[background-color,color,scale] duration-150 ease-out motion-safe:active:scale-[0.97] pointer-coarse:h-10 ${FOCUS_RING} ${
-              level.muted && !level.mixed
-                ? "bg-zinc-900 text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
-                : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-700 dark:text-zinc-100 dark:hover:bg-zinc-600"
-            }`}
-          >
-            <VolumeX size={13} aria-hidden />
-            {t("audio.volume.mute")}
-          </button>
-          {changed && (
-            <button
-              type="button"
-              onClick={() => press(0, false)}
-              title={t("audio.volume.resetTitle")}
-              className={`flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium text-zinc-600 transition-[background-color,color,scale] duration-150 ease-out hover:bg-zinc-100 hover:text-zinc-900 motion-safe:active:scale-[0.97] pointer-coarse:h-10 dark:text-zinc-300 dark:hover:bg-zinc-700 dark:hover:text-zinc-50 ${FOCUS_RING}`}
-            >
-              <RotateCcw size={12} aria-hidden />
-              {t("audio.volume.reset")}
-            </button>
-          )}
+            onClick={() => press(level.gainDb, !muted)}
+            icon={<VolumeX size={13} aria-hidden />}
+            label={t("audio.volume.mute")}
+          />
+          <PressButton
+            pressed={bleeped}
+            title={t("audio.volume.bleepTitle")}
+            onClick={() => {
+              gesture.end();
+              setWordsBleeped(wordIds, !bleeped);
+            }}
+            icon={<Asterisk size={13} aria-hidden />}
+            label={t("audio.volume.bleep")}
+          />
           <button
             type="button"
             aria-pressed={playing}
+            aria-label={playing ? t("audio.stop") : t("audio.listen")}
+            title={playing ? t("audio.stop") : t("audio.listen")}
             onClick={() => toggle(range.start, range.end)}
             disabled={range.end <= range.start}
-            className={`ml-auto flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-zinc-700 transition-[background-color,color,scale] duration-150 ease-out hover:bg-zinc-100 motion-safe:active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:h-10 dark:text-zinc-200 dark:hover:bg-zinc-700 ${FOCUS_RING}`}
+            className={`ml-auto flex size-8 cursor-pointer items-center justify-center rounded-full transition-[background-color,color,scale] duration-150 ease-out motion-safe:active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:size-10 ${FOCUS_RING} ${
+              playing
+                ? "bg-indigo-600 text-white hover:bg-indigo-500 dark:bg-indigo-500 dark:hover:bg-indigo-400"
+                : "text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-700"
+            }`}
           >
-            {playing ? <Square size={10} fill="currentColor" aria-hidden /> : <Play size={11} fill="currentColor" aria-hidden />}
-            {playing ? t("audio.stop") : t("audio.listen")}
+            {playing ? <Square size={10} fill="currentColor" aria-hidden /> : <Play size={11} fill="currentColor" aria-hidden className="ml-px" />}
           </button>
         </div>
-        {level.muted && !level.mixed && (
-          <p className="mt-2 text-[11px] leading-4 text-zinc-500 dark:text-zinc-400">{t("audio.volume.mutedHelp")}</p>
-        )}
+        {muted && <MuteFillChoice />}
       </div>
     </FloatingPortal>
+  );
+}
+
+/** Mute and Bleep: pill toggles, dark while on. */
+function PressButton({
+  pressed,
+  title,
+  onClick,
+  icon,
+  label,
+}: {
+  pressed: boolean;
+  title: string;
+  onClick: () => void;
+  icon: ReactNode;
+  label: string;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={pressed}
+      title={title}
+      onClick={onClick}
+      className={`flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[12px] font-medium transition-[background-color,color,scale] duration-150 ease-out motion-safe:active:scale-[0.97] pointer-coarse:h-10 ${FOCUS_RING} ${
+        pressed
+          ? "bg-zinc-900 text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+          : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-700 dark:text-zinc-100 dark:hover:bg-zinc-600"
+      }`}
+    >
+      {icon}
+      {label}
+    </button>
+  );
+}
+
+/**
+ * What a mute sounds like: room tone or silence (a project setting, so every
+ * mute follows it). Offered only where there's a room to hear: otherwise one
+ * line says what a mute does.
+ */
+function MuteFillChoice() {
+  const { t } = useI18n();
+  const labelId = useId();
+  const fill = useEditorStore((s) => s.audioSettings.cleanup.muteFill);
+  const setMuteFill = useEditorStore((s) => s.setMuteFill);
+  const available = useEditorStore((s) => roomToneAvailable(selectPauseNoise(s)));
+  const learnedAt = useEditorStore((s) => selectPauseNoise(s)?.sample?.start ?? null);
+  if (!available) {
+    return <p className="mt-2 text-[11px] leading-4 text-zinc-500 dark:text-zinc-400">{t("audio.volume.mutedHelp")}</p>;
+  }
+  return (
+    <div className="mt-2.5 flex items-center gap-2">
+      <span id={labelId} className="shrink-0 text-[11.5px] text-zinc-500 dark:text-zinc-400">
+        {t("audio.fill.label")}
+      </span>
+      <Segmented<MuteFill>
+        labelledBy={labelId}
+        value={fill}
+        onChange={setMuteFill}
+        className="flex-1 dark:bg-zinc-900/60!"
+        optionClassName="h-6 text-[11.5px]"
+        options={[
+          {
+            value: "roomTone",
+            label: t("audio.fill.roomTone"),
+            title: learnedAt === null ? undefined : t("audio.fill.roomToneTitle", { time: clockTime(learnedAt) }),
+          },
+          { value: "silence", label: t("audio.fill.silence") },
+        ]}
+      />
+    </div>
   );
 }

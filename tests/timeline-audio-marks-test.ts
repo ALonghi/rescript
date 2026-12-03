@@ -266,4 +266,16 @@ const markOf = (r: VolumeRegion, pps: number, keep = ALL): VolumeMark => layoutV
   assert(translate("de", de.key, de.params) === `Lautstärke +6${NBSP}dB`, "translated");
 }
 
+// A bleep is a mute with a tone: its own mark and title, never merged with a plain mute.
+{
+  const bleep: VolumeRegion = { ...region(2, 4, "muted"), bleep: true };
+  const mark = markOf(bleep, 50);
+  assert(mark.level?.bleep === true && mark.pieces[0].kind === "muted", "kind muted, flagged as a bleep");
+  const title = volumeTitle(mark);
+  assert(translate("en", title.key) === "Cover these words with a tone. Their time and the video stay.", "a bleep's title");
+  assert(markLabel(mark, Infinity, "Bleeped")?.text === "Bleeped", "labelled with the text it's given");
+  const side = layoutVolumeMarks([region(1, 2, "muted"), { ...region(2, 3, "muted"), bleep: true }], ALL, 50);
+  assert(side.length === 2 && !side[0].level?.bleep && side[1].level?.bleep, "a mute and a bleep side by side stay two marks");
+}
+
 console.log("ALL TIMELINE AUDIO MARK TESTS PASSED");

@@ -176,6 +176,7 @@ async function wasmEngine(dir: string): Promise<Engine> {
         request,
         keeps,
         {
+          sourcePath: "/input_video",
           probeSource: async () => exec(["-i", "/input_video"]).log,
           writeEnvelope: async (samples, rate) => {
             core.FS.writeFile("/gain_envelope.wav", encodeFloatWav(samples, rate));
