@@ -19,6 +19,7 @@
  *
  * Dependency-free (compiled into the Electron main process).
  */
+import type { HeldRange, Hold } from "../exportArgs";
 import { parseCleanupRequest, type CleanupRequest } from "./cleanupGraph";
 import { cleanupStageInputs, cleanupStageParts, fillStageParts, type CleanupStage } from "./cleanupStage";
 import type { GainCurve } from "./envelope";
@@ -124,14 +125,14 @@ export function segmentFades(duration: number): string {
 /**
  * Filtergraph parts producing one audio segment per kept range, labelled
  * `[a0]`, `[a1]`, …: the source cleaned up, multiplied by the gain envelope,
- * with room tone and bleeps mixed in, each when there is one.
+ * with room tone and bleeps mixed in, each when there is one. A range's
+ * holds (pauses) add room tone around it when the clean-up stage has some
+ * to loop, silence otherwise.
  */
-export function audioSegmentParts(
-  keepRanges: ReadonlyArray<{ start: number; end: number }>,
-  graph: AudioGraph
-): string[] {
+export function audioSegmentParts(keepRanges: ReadonlyArray<HeldRange>, graph: AudioGraph): string[] {
   const parts: string[] = [];
   const n = keepRanges.length;
+  const toned = graph.cleanup?.holdTone ? tonedHolds(keepRanges) : [];
   const stream = graph.envelope?.stream ?? graph.cleanup?.stream;
   let from = "[0:a]";
   if (stream?.convert) {
@@ -154,22 +155,69 @@ export function audioSegmentParts(
     parts.push(`${from}[env]amultiply[lev]`);
     from = "[lev]";
   }
+  let tones: string[] = [];
   if (graph.cleanup) {
-    const filled = fillStageParts(graph.cleanup, stageInput, from);
+    const filled = fillStageParts(graph.cleanup, stageInput, from, toned.length);
     parts.push(...filled.parts);
     from = filled.out;
+    tones = filled.holdTones;
   }
   // An input stream can feed every trim; a filter's output has to be split.
   const split = from !== "[0:a]" && n > 1;
   if (split) parts.push(`${from}asplit=${n}${keepRanges.map((_, i) => `[seg${i}]`).join("")}`);
   const source = (i: number) => (split ? `[seg${i}]` : from);
+  /** The room-tone stretch for a hold, as `[label]`, or null to hold in silence. */
+  const toneFor = (i: number, side: "before" | "after"): string | null => {
+    const k = toned.findIndex((h) => h.range === i && h.side === side);
+    if (k < 0 || !tones[k]) return null;
+    const { seconds, tone } = toned[k].hold;
+    const d = seconds.toFixed(3);
+    const fade = Math.min(HOLD_FADE_S, seconds / 4).toFixed(4);
+    const out = `[ht${i}${side[0]}]`;
+    parts.push(
+      `${tones[k]}atrim=duration=${d},asetpts=PTS-STARTPTS,volume=${(tone ?? 0).toFixed(4)},` +
+        `afade=t=in:d=${fade},afade=t=out:st=${(seconds - Number(fade)).toFixed(4)}:d=${fade}${out}`
+    );
+    return out;
+  };
   keepRanges.forEach((r, i) => {
     const s = r.start.toFixed(3);
     const e = r.end.toFixed(3);
     const fades = segmentFades(Number(e) - Number(s));
-    parts.push(`${source(i)}atrim=start=${s}:end=${e},asetpts=PTS-STARTPTS${fades}[a${i}]`);
+    const before = r.holdBefore ? toneFor(i, "before") : null;
+    const after = r.holdAfter ? toneFor(i, "after") : null;
+    // Holds without room tone are silence, added to the segment itself.
+    const silence =
+      (r.holdBefore && !before ? `,adelay=delays=${Math.round(r.holdBefore.seconds * 1000)}:all=1` : "") +
+      (r.holdAfter && !after ? `,apad=pad_dur=${r.holdAfter.seconds.toFixed(3)}` : "");
+    const body = `${source(i)}atrim=start=${s}:end=${e},asetpts=PTS-STARTPTS${fades}${silence}`;
+    if (!before && !after) {
+      parts.push(`${body}[a${i}]`);
+      return;
+    }
+    parts.push(`${body}[ab${i}]`);
+    const pieces = [before, `[ab${i}]`, after].filter(Boolean);
+    parts.push(`${pieces.join("")}concat=n=${pieces.length}:v=0:a=1[a${i}]`);
   });
   return parts;
+}
+
+/** Fade at each end of a hold's room tone: the 5 ms of a cut, doubled for a softer landing. */
+const HOLD_FADE_S = 0.01;
+
+/** The holds that play room tone, in graph order. */
+function tonedHolds(ranges: ReadonlyArray<HeldRange>) {
+  const out: Array<{ range: number; side: "before" | "after"; hold: Hold }> = [];
+  ranges.forEach((r, range) => {
+    if (r.holdBefore?.tone) out.push({ range, side: "before", hold: r.holdBefore });
+    if (r.holdAfter?.tone) out.push({ range, side: "after", hold: r.holdAfter });
+  });
+  return out;
+}
+
+/** Whether any of `ranges` holds a pause over room tone. */
+export function holdsWantTone(ranges: ReadonlyArray<HeldRange>): boolean {
+  return tonedHolds(ranges).length > 0;
 }
 
 /**

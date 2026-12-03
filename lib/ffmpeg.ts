@@ -3,7 +3,7 @@
 import type { FFmpeg } from "@ffmpeg/ffmpeg";
 import { en } from "@/lib/i18n/messages/en";
 import { hasWasmSimd } from "@/lib/wasmFeatures";
-import type { TimeRange } from "./types";
+import type { HeldRange } from "./exportArgs";
 import {
   AUDIO_STREAM_RE,
   buildAudioExport,
@@ -506,7 +506,7 @@ async function removeFiles(ffmpeg: FFmpeg, paths: string[]): Promise<void> {
  */
 export async function exportVideo(
   file: File,
-  keepRanges: TimeRange[],
+  keepRanges: HeldRange[],
   editedDuration: number,
   onProgress: (ratio: number) => void,
   {
@@ -555,7 +555,7 @@ export async function exportVideo(
  */
 export async function exportAudio(
   file: File,
-  keepRanges: TimeRange[],
+  keepRanges: HeldRange[],
   editedDuration: number,
   onProgress: (ratio: number) => void,
   { format = "m4a" }: AudioExportOptions = {},
@@ -621,7 +621,7 @@ export async function execCollecting(
 async function prepareWasmAudio(
   ffmpeg: FFmpeg,
   input: string,
-  keepRanges: TimeRange[],
+  keepRanges: HeldRange[],
   editedDuration: number,
   request: AudioRequest | undefined,
   onProgress: (ratio: number) => void,

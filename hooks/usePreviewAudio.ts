@@ -3,7 +3,8 @@
 import { useEffect, type RefObject } from "react";
 import { useEditorStore } from "@/lib/store";
 import { selectGainCurve, selectKeepRanges } from "@/lib/audio/derived";
-import { selectFillCurves } from "@/lib/audio/cleanupDerived";
+import { pausesPlayRoomTone, selectFillCurves, selectPauseTone } from "@/lib/audio/cleanupDerived";
+import { selectPlacedInsertions } from "@/lib/editPlan";
 import { cleanupPreviewActive, tickCleanupPreview } from "@/lib/audio/previewCleanup";
 import {
   attachPreviewGraph,
@@ -14,16 +15,17 @@ import {
 
 /**
  * Play the media element through the project's gain curve (leveling,
- * selection volume, mutes), so the preview sounds like the export. The Web
- * Audio graph is only built once the curve does something, from a `play`
- * (see lib/audio/previewGain.ts for why); until then playback is untouched.
+ * selection volume, mutes), so the preview sounds like the export, with room
+ * tone through the pauses the edit adds. The Web Audio graph is only built
+ * once the curve does something, from a `play` (see lib/audio/previewGain.ts
+ * for why); until then playback is untouched.
  */
 export function usePreviewAudio(mediaRef: RefObject<HTMLMediaElement | null>, mediaUrl: string | null) {
   useEffect(() => {
     const el = mediaRef.current;
     if (!el) return;
     const needsGraph = (s: ReturnType<typeof useEditorStore.getState>) =>
-      selectGainCurve(s) !== null || cleanupPreviewActive(selectFillCurves(s));
+      selectGainCurve(s) !== null || cleanupPreviewActive(selectFillCurves(s), pausesPlayRoomTone(s));
     const active = () => needsGraph(useEditorStore.getState());
     const onPlay = () => {
       if (active()) attachPreviewGraph(el);
@@ -56,7 +58,11 @@ export function usePreviewAudio(mediaRef: RefObject<HTMLMediaElement | null>, me
       const keep = selectKeepRanges(s).find((r) => t >= r.start - 1e-3 && t < r.end);
       const cutAt = keep && keep.end < s.duration - 0.05 ? keep.end : null;
       const inCut = !keep && s.duration > 0 && t < s.duration - 0.05;
-      const frame = { t, rate, playing, cutAt, inCut, jumped };
+      // Through a pause (the element held on its point): its room tone.
+      const hold = s.playing && s.pausePlayhead ? s.pausePlayhead.id : null;
+      const pause = hold === null ? undefined : selectPlacedInsertions(s).find((p) => p.id === hold);
+      const holdTone = pause ? (selectPauseTone(s)(pause.point) ?? 0) : undefined;
+      const frame = { t, rate, playing, cutAt, inCut, jumped, ...(holdTone !== undefined ? { holdTone } : {}) };
       schedulePreviewGain(graph, selectGainCurve(s), frame);
       tickCleanupPreview(el, graph, frame, selectFillCurves(s));
     };

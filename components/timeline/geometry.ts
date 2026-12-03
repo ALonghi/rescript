@@ -1,7 +1,9 @@
 /**
- * Timeline layout shared by the canvas painter and the DOM layers drawn over
- * it, so the two can't disagree about where the lanes are.
+ * Timeline layout shared by the canvas painter, the DOM layers drawn over it
+ * and pointer hit-testing, so none of them can disagree about where the
+ * lanes are or where a time sits.
  */
+import type { Side, TrackClock } from "@/lib/insertions";
 
 /** Height of the time ruler at the top. */
 export const RULER_H = 18;
@@ -10,3 +12,45 @@ export const WORDBAR_H = 28;
 /** Inset + radius for selected clip/cut outlines (`rounded-sm` ≈ 2px). */
 export const SELECTION_INSET = 2;
 export const SELECTION_RADIUS = 2;
+/** How close (px) the pointer must be to a split marker to hover it. */
+export const SPLIT_HOVER_PX = 10;
+/** How close (px) to a gap between words the pointer must be to pull a pause open there. */
+export const PAUSE_GRIP_PX = 7;
+/** Narrowest a word chip is drawn. */
+export const MIN_CHIP_PX = 6;
+
+/**
+ * Where times sit on the track: x = track seconds × pps, where track time is
+ * original time with room made for every pause (lib/insertions.ts).
+ */
+export interface TrackScale {
+  pps: number;
+  clock: TrackClock;
+  /** Track x of original time `t`; at a pause's point, `before` is ahead of the pause, `after` past it. */
+  x(t: number, side?: Side): number;
+  /** The original time under track x, and the pause it's in (with how far in, seconds). */
+  at(x: number): ReturnType<TrackClock["fromTrack"]>;
+}
+
+export function trackScale(clock: TrackClock, pps: number): TrackScale {
+  return {
+    pps,
+    clock,
+    x: (t, side) => clock.toTrack(t, side) * pps,
+    at: (x) => clock.fromTrack(pps > 0 ? x / pps : 0),
+  };
+}
+
+/** A span of original time on the track: starts after a pause at its start, ends before one at its end. */
+export function spanX(scale: TrackScale, start: number, end: number): { left: number; width: number } {
+  const left = scale.x(start, "after");
+  return { left, width: Math.max(0, scale.x(end, "before") - left) };
+}
+
+/** The lanes, top to bottom. */
+export type Lane = "ruler" | "words" | "track";
+
+/** The lane at `y` px from the top of the timeline area. */
+export function laneAt(y: number): Lane {
+  return y < RULER_H ? "ruler" : y < RULER_H + WORDBAR_H ? "words" : "track";
+}

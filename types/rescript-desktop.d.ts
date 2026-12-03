@@ -16,7 +16,12 @@ export type MenuCommand =
   /** File › Show All Projects: save, then go back to the projects home screen. */
   | { type: "show-projects" }
   /** File › Export Project…: export the project open in this window as a .rescript bundle. */
-  | { type: "export-project" };
+  | { type: "export-project" }
+  /** Clip › …: an edit at the playhead or on the selection (components/timeline/clipActions.ts). */
+  | { type: "clip"; action: ClipMenuAction };
+
+/** The Clip menu's items, by what they do (mirrors electron/menu.ts). */
+export type ClipMenuAction = "split" | "add-pause" | "trim-start" | "trim-end" | "delete";
 
 /** Why a native media call didn't succeed (mirrors `MediaFailure` in electron/media.ts). */
 export type NativeMediaFailure =

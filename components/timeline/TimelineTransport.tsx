@@ -2,7 +2,9 @@
 
 import { useCallback, useMemo } from "react";
 import { ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
-import { formatTime, getEditedDuration, originalToEdited } from "@/lib/edits";
+import { formatTime, getEditedDuration } from "@/lib/edits";
+import { selectEditClock, selectPlacedInsertions } from "@/lib/editPlan";
+import { pausedDuration } from "@/lib/insertions";
 import { useEditorStore } from "@/lib/store";
 import type { TimeRange } from "@/lib/types";
 import { useI18n } from "../I18nProvider";
@@ -23,11 +25,9 @@ export default function TimelineTransport({ ready }: { ready: boolean }) {
   }, []);
 
   const skip = useCallback((delta: number) => {
-    const { videoEl, setCurrentTime } = useEditorStore.getState();
+    const { videoEl, seekTo } = useEditorStore.getState();
     if (!videoEl) return;
-    const next = Math.min(Math.max(0, videoEl.currentTime + delta), videoEl.duration);
-    videoEl.currentTime = next;
-    setCurrentTime(next);
+    seekTo(Math.min(Math.max(0, videoEl.currentTime + delta), videoEl.duration));
   }, []);
 
   // Speed hangs off the cluster's left edge, the way podcast players seat it,
@@ -73,8 +73,8 @@ export default function TimelineTransport({ ready }: { ready: boolean }) {
 }
 
 /**
- * Where the playhead is in the edit, out of how long the edit runs, and
- * (from `sm` up) how much the cuts take out, as edited time.
+ * Where the playhead is in the edit (pauses included), out of how long the
+ * edit runs, and (from `sm` up) how much the cuts take out, as edited time.
  */
 export function TimelineTime({
   currentTime,
@@ -86,13 +86,17 @@ export function TimelineTime({
   duration: number;
 }) {
   const { t } = useI18n();
-  const editedDuration = useMemo(() => getEditedDuration(cuts, duration), [cuts, duration]);
-  const trimmed = duration - editedDuration;
+  const clock = useEditorStore(selectEditClock);
+  const paused = pausedDuration(useEditorStore(selectPlacedInsertions));
+  const pausePlayhead = useEditorStore((s) => s.pausePlayhead);
+  const kept = useMemo(() => getEditedDuration(cuts, duration), [cuts, duration]);
+  const trimmed = duration - kept;
+  const now = (pausePlayhead && clock.atPause(pausePlayhead.id, pausePlayhead.offset)) ?? clock.toEdited(currentTime);
   return (
     <>
       <span className="shrink-0 text-[11px] font-mono tabular-nums leading-none text-zinc-900 dark:text-zinc-100">
-        {formatTime(originalToEdited(currentTime, cuts))}
-        <span className="text-zinc-400 dark:text-zinc-500"> / {formatTime(editedDuration)}</span>
+        {formatTime(now)}
+        <span className="text-zinc-400 dark:text-zinc-500"> / {formatTime(kept > 0 ? kept + paused : 0)}</span>
       </span>
       {trimmed > 0.01 && (
         <span

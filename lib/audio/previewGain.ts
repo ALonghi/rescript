@@ -105,6 +105,11 @@ export interface PreviewFrame {
   inCut: boolean;
   /** Playback just jumped (a cut skip or a seek): fade in from silence. */
   jumped: boolean;
+  /**
+   * Playing a pause the edit adds (the element held on its point): the room
+   * tone's level through it, 0 for silence. Absent otherwise.
+   */
+  holdTone?: number;
 }
 
 /**

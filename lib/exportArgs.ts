@@ -14,6 +14,7 @@ import {
   audioInputArgs,
   audioMasterChain,
   audioSegmentParts,
+  MAX_CURVE_GAIN,
   parseAudioRequest,
   UNPROCESSED_AUDIO,
   type AudioGraph,
@@ -25,6 +26,46 @@ import { MEASURE_INSTANCE, trialInstance } from "./audio/loudness";
 export interface TimeRange {
   start: number;
   end: number;
+}
+
+/**
+ * A pause the export holds on a kept range's edge frame (lib/insertions.ts):
+ * how long, and the level of room tone under it (linear gain; absent for
+ * silence, or when there's no room tone to play).
+ */
+export interface Hold {
+  seconds: number;
+  tone?: number;
+}
+
+/**
+ * A kept range, with the pauses held around it: after it on its last frame,
+ * or (only when a pause opens the edit) before it on its first.
+ */
+export interface HeldRange extends TimeRange {
+  holdBefore?: Hold;
+  holdAfter?: Hold;
+}
+
+/** Longest one hold may be: several pauses at one point add up. */
+export const MAX_HOLD_S = 600;
+
+/**
+ * The video filters after a range's trim: the holds, then timestamps from
+ * zero. `tpad` goes ahead of `setpts`, which clears the frame rate in ffmpeg
+ * 6.1+ (see {@link frameRateArgs}) that `tpad` counts its frames by. Its
+ * leading frames start at zero while the range keeps its source time after
+ * them, so a range held before takes the source offset off the rest.
+ */
+function videoHoldChain(r: HeldRange, s: string): string {
+  const pads = [
+    r.holdBefore ? `start_mode=clone:start_duration=${r.holdBefore.seconds.toFixed(3)}` : null,
+    r.holdAfter ? `stop_mode=clone:stop_duration=${r.holdAfter.seconds.toFixed(3)}` : null,
+  ].filter(Boolean);
+  const tpad = pads.length > 0 ? `,tpad=${pads.join(":")}` : "";
+  if (!r.holdBefore) return `${tpad},setpts=PTS-STARTPTS`;
+  const lead = r.holdBefore.seconds.toFixed(3);
+  return `${tpad},setpts='if(gte(T,${lead}),PTS-${s}/TB,PTS)'`;
 }
 
 /** Container / codec presets for video export. */
@@ -308,7 +349,7 @@ export function captionFilter({ assPath, fontsDir, displaySize }: CaptionFiles):
  * limiter (lib/audio/exportGraph.ts); every cut gets a 5 ms fade either way.
  */
 export function buildVideoExport(
-  keepRanges: TimeRange[],
+  keepRanges: HeldRange[],
   {
     withAudio = true,
     format = "mp4",
@@ -337,7 +378,7 @@ export function buildVideoExport(
   keepRanges.forEach((r, i) => {
     const s = r.start.toFixed(3);
     const e = r.end.toFixed(3);
-    parts.push(`${videoIn(i)}trim=start=${s}:end=${e},setpts=PTS-STARTPTS[v${i}]`);
+    parts.push(`${videoIn(i)}trim=start=${s}:end=${e}${videoHoldChain(r, s)}[v${i}]`);
     labels.push(withAudio ? `[v${i}][a${i}]` : `[v${i}]`);
   });
   if (withAudio) parts.push(...audioSegmentParts(keepRanges, audio));
@@ -388,7 +429,7 @@ export function buildVideoExport(
 }
 
 /** The audio of `keepRanges`, processed as `audio` says, concatenated into `[out]`. */
-function audioOnlyGraph(keepRanges: TimeRange[], audio: AudioGraph, out: string): string {
+function audioOnlyGraph(keepRanges: HeldRange[], audio: AudioGraph, out: string): string {
   const parts = audioSegmentParts(keepRanges, audio);
   const labels = keepRanges.map((_, i) => `[a${i}]`).join("");
   const master = audioMasterChain(audio, "[cat]", out);
@@ -405,7 +446,7 @@ function audioOnlyGraph(keepRanges: TimeRange[], audio: AudioGraph, out: string)
  * {@link buildVideoExport}.
  */
 export function buildAudioExport(
-  keepRanges: TimeRange[],
+  keepRanges: HeldRange[],
   { format = "m4a" }: AudioExportOptions = {},
   audio: AudioGraph = UNPROCESSED_AUDIO
 ): ExportPlan {
@@ -439,7 +480,7 @@ export function buildAudioExport(
  * `ebur128@rstrial0`, `@rstrial1`, … — the loudness the limiter actually leaves.
  */
 export function buildLoudnessMeasure(
-  keepRanges: TimeRange[],
+  keepRanges: HeldRange[],
   audio: AudioGraph,
   trialGainsDb: number[] = []
 ): ExportPlan {
@@ -489,7 +530,7 @@ export function extractAudioArgs(input: string, out: string): string[] {
 export type ExportRequest =
   | {
       kind: "video";
-      keepRanges: TimeRange[];
+      keepRanges: HeldRange[];
       editedDuration: number;
       options: Required<VideoExportOptions>;
       /** Captions to burn in; absent for none. */
@@ -499,7 +540,7 @@ export type ExportRequest =
     }
   | {
       kind: "audio";
-      keepRanges: TimeRange[];
+      keepRanges: HeldRange[];
       editedDuration: number;
       options: Required<AudioExportOptions>;
       audio?: AudioRequest;
@@ -517,6 +558,17 @@ function isFiniteNonNegative(value: unknown): value is number {
 
 function isPositiveInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+/** A hold from across a process boundary: undefined for none, null when malformed. */
+function parseHold(value: unknown): Hold | null | undefined {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object") return null;
+  const { seconds, tone } = value as Record<string, unknown>;
+  if (!isFiniteNonNegative(seconds) || seconds <= 0 || seconds > MAX_HOLD_S) return null;
+  if (tone === undefined) return { seconds };
+  if (!isFiniteNonNegative(tone) || tone > MAX_CURVE_GAIN) return null;
+  return { seconds, tone };
 }
 
 /** A frame rate from across a process boundary: null (unknown) or a positive ratio. */
@@ -542,15 +594,19 @@ export function parseExportRequest(value: unknown): ExportRequest | null {
   if (!isFiniteNonNegative(editedDuration)) return null;
   if (!Array.isArray(keepRanges)) return null;
   if (keepRanges.length === 0 || keepRanges.length > MAX_EXPORT_RANGES) return null;
-  const ranges: TimeRange[] = [];
+  const ranges: HeldRange[] = [];
   let previousEnd = 0;
   for (const range of keepRanges) {
     if (!range || typeof range !== "object") return null;
-    const { start, end } = range as Record<string, unknown>;
+    const { start, end, holdBefore: rawBefore, holdAfter: rawAfter } = range as Record<string, unknown>;
     if (!isFiniteNonNegative(start) || !isFiniteNonNegative(end)) return null;
     if (end <= start || start < previousEnd) return null;
+    // Only the first range can open the edit with a pause.
+    const holdBefore = parseHold(rawBefore);
+    const holdAfter = parseHold(rawAfter);
+    if (holdBefore === null || holdAfter === null || (holdBefore && ranges.length > 0)) return null;
     previousEnd = end;
-    ranges.push({ start, end });
+    ranges.push({ start, end, ...(holdBefore ? { holdBefore } : {}), ...(holdAfter ? { holdAfter } : {}) });
   }
   if (!options || typeof options !== "object") return null;
   const opts = options as Record<string, unknown>;

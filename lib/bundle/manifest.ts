@@ -19,7 +19,8 @@ import {
   type TranscriptLanguage,
 } from "../languages";
 import type { MediaKind } from "../media";
-import type { ManualCut, SceneBoundary, SpeakerInfo, Word } from "../types";
+import type { Insertion, ManualCut, SceneBoundary, SpeakerInfo, Word } from "../types";
+import { normalizeInsertions } from "../insertions";
 import { normalizeCaptionSettings, type CaptionSettings } from "../captionStyle";
 import { normalizeAudioSettings, type AudioSettings } from "../audio/settings";
 import { normalizeVolumeRegions, type VolumeRegion } from "../audio/regions";
@@ -82,6 +83,8 @@ export interface BundleProject {
    */
   audio?: AudioSettings;
   volumeRegions?: VolumeRegion[];
+  /** Pauses added to the edit, when it has any. Read leniently (normalizeInsertions). */
+  insertions?: Insertion[];
   /** Library poster frame (JPEG/PNG data URL), when the project had one. */
   thumbnail?: string;
 }
@@ -348,6 +351,7 @@ function parseProject(value: unknown, notices: ManifestNotice[]): BundleProject 
     ...(p.volumeRegions !== undefined
       ? { volumeRegions: normalizeVolumeRegions(p.volumeRegions) }
       : {}),
+    ...(p.insertions !== undefined ? { insertions: normalizeInsertions(p.insertions) } : {}),
     ...(thumbnail ? { thumbnail } : {}),
   };
 }
@@ -473,6 +477,7 @@ export interface ManifestSource {
   captions?: CaptionSettings;
   audio?: AudioSettings;
   volumeRegions?: VolumeRegion[];
+  insertions?: Insertion[];
   thumbnail?: string;
   media: { type: string; size: number };
 }
@@ -524,6 +529,9 @@ export function buildManifest(
       ...(project.audio ? { audio: normalizeAudioSettings(project.audio) } : {}),
       ...(project.volumeRegions && project.volumeRegions.length > 0
         ? { volumeRegions: normalizeVolumeRegions(project.volumeRegions) }
+        : {}),
+      ...(project.insertions && project.insertions.length > 0
+        ? { insertions: normalizeInsertions(project.insertions) }
         : {}),
       ...(thumbnail ? { thumbnail } : {}),
     },

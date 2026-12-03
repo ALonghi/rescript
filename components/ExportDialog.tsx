@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useState } from "react";
 import {
   Clapperboard,
   Download,
@@ -11,7 +11,8 @@ import {
 } from "lucide-react";
 import { useEditorStore, type ExportResult } from "@/lib/store";
 import { reportError } from "@/lib/sentry";
-import { formatTime, getCutRanges, getEditedDuration, getKeepRanges } from "@/lib/edits";
+import { formatTime } from "@/lib/edits";
+import { selectCuts, selectEditPlan, selectPlacedInsertions } from "@/lib/editPlan";
 import {
   defaultExportResolution,
   type AudioExportFormat,
@@ -113,16 +114,9 @@ export default function ExportDialog() {
   const [saving, setSaving] = useState(false);
 
   const cuts = useCutRanges();
-  const editedDuration = useMemo(
-    () => getEditedDuration(cuts, duration),
-    [cuts, duration]
-  );
-  const keepRangeCount = useMemo(
-    () => getKeepRanges(cuts, duration).length,
-    [cuts, duration]
-  );
-  const aafOverCap =
-    timelineFormat === "aaf" && keepRangeCount > AAF_MAX_CLIPS;
+  // Kept ranges with the pauses held around them, and the edit's length.
+  const { ranges: keeps, editedDuration, clipCount: keepRangeCount } = useEditorStore(selectEditPlan);
+  const aafOverCap = timelineFormat === "aaf" && keepRangeCount > AAF_MAX_CLIPS;
   const timelineMeta = TIMELINE_FORMATS.find((f) => f.value === timelineFormat);
   const sourceFrameRate = videoFile ? videoFrameRateFor(videoFile) : null;
   const showTimelineFrameRate =
@@ -198,7 +192,6 @@ export default function ExportDialog() {
     const stillCurrent = () => useEditorStore.getState().videoFile === videoFile;
     try {
       setRenderEngine(await activeMediaEngine());
-      const keeps = getKeepRanges(cuts, duration);
       const captions =
         activeTab === "video" ? await measuredExportCaptions(useEditorStore.getState(), cuts, sourceVideo) : null;
       // Leveling, selection volume and the loudness target, as the preview plays them.
@@ -239,7 +232,7 @@ export default function ExportDialog() {
     isAudioProject,
     hasAudioTrack,
     cuts,
-    duration,
+    keeps,
     editedDuration,
     audioFormat,
     videoFormat,
@@ -281,11 +274,12 @@ export default function ExportDialog() {
     // that landed while this dialog was mounted can't export a stale snapshot.
     const s = useEditorStore.getState();
     if (s.words.length === 0) return;
-    const liveCuts = getCutRanges(s.words, s.duration, s.manualCuts);
+    const liveCuts = selectCuts(s);
     try {
       downloadTranscript(s.words, textFormat, baseName, {
         duration: s.duration,
         cuts: liveCuts,
+        pauses: selectPlacedInsertions(s),
         speakers: speakersFromWords(s.words, s.speakers),
         ...(textSupportsTimestamps ? { timestamps: includeTimestamps } : {}),
         ...(textSupportsShortCues ? { shortCues } : {}),
@@ -311,7 +305,6 @@ export default function ExportDialog() {
     setTimelineBusy(true);
     setError(null);
     try {
-      const keeps = getKeepRanges(cuts, duration);
       const videoEl = useEditorStore.getState().videoEl;
       const width =
         videoEl && "videoWidth" in videoEl
@@ -340,7 +333,7 @@ export default function ExportDialog() {
     }
   }, [
     videoFile,
-    cuts,
+    keeps,
     duration,
     timelineFormat,
     timelineFrameRate,

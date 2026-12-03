@@ -30,6 +30,7 @@ const CLEARED_SELECTION = {
   selectedClipIndex: null,
   selectedCutIndex: null,
   selectedWordIds: [] as number[],
+  selectedInsertionId: null,
 };
 
 /** Append to the undo stack, dropping the oldest entries past the cap. */
@@ -45,6 +46,7 @@ export function snapshotOf(s: EditSnapshot): EditSnapshot {
     manualCuts: s.manualCuts,
     sceneBoundaries: s.sceneBoundaries,
     volumeRegions: s.volumeRegions,
+    insertions: s.insertions,
   };
 }
 
@@ -54,7 +56,8 @@ export function snapshotsEqual(a: EditSnapshot, b: EditSnapshot): boolean {
     a.speakers === b.speakers &&
     a.manualCuts === b.manualCuts &&
     a.sceneBoundaries === b.sceneBoundaries &&
-    a.volumeRegions === b.volumeRegions
+    a.volumeRegions === b.volumeRegions &&
+    a.insertions === b.insertions
   );
 }
 

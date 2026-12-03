@@ -1,0 +1,158 @@
+/**
+ * Pauses through the editor store (lib/store/insertionsSlice.ts): adding,
+ * growing, resizing in a drag (one undo step, none for a drag that ends where
+ * it started), removing, undo and redo, selection, a deleted clip taking the
+ * pauses inside it, a saved project's pauses coming back, and the playback
+ * flags a pause relies on (lib/store/playbackSlice.ts).
+ * Run: bun tests/pause-store-test.ts
+ */
+import type { Word } from "../lib/types";
+
+function assert(cond: unknown, msg: string): asserts cond {
+  if (!cond) throw new Error(msg);
+}
+
+const words: Word[] = [0, 1, 2, 3, 4].map((k) => ({
+  id: k + 1,
+  text: `w${k}`,
+  start: k * 2,
+  end: k * 2 + 1.5,
+  speaker: 0,
+  deleted: false,
+}));
+
+async function main() {
+  const { useEditorStore, registerAutosaveScheduler } = await import("../lib/store");
+  const { insertionsStateFromProject } = await import("../lib/store/insertionsSlice");
+  const { selectEditPlan, selectPlacedInsertions } = await import("../lib/editPlan");
+  let saves = 0;
+  registerAutosaveScheduler(() => saves++);
+  const store = useEditorStore;
+  store.setState({ duration: 10, mediaKind: "video", status: "ready" });
+  store.getState().setWords(words);
+
+  // Add: one undo step, selected, saved.
+  const before = saves;
+  const id = store.getState().addPause(1.75, 1)!;
+  let s = store.getState();
+  assert(s.insertions.length === 1 && s.insertions[0].at === 1.75 && s.insertions[0].duration === 1, "added");
+  assert(s.selectedInsertionId === id && s.selectedClipIndex === null, "selected, alone");
+  assert(s.past.length === 1 && saves > before, "an undo step, saved");
+  assert(s.past[0].insertions.length === 0, "the snapshot before it has none");
+
+  // Adding at the same point grows that pause.
+  assert(store.getState().addPause(1.7505, 0.5) === id, "same point: same pause");
+  assert(store.getState().insertions[0].duration === 1.5, "grown");
+
+  // The export sees it: split range, held, longer edit.
+  const plan = selectEditPlan(store.getState());
+  assert(plan.ranges.length === 2 && plan.ranges[0].end === 1.75, `split at the pause ${JSON.stringify(plan.ranges)}`);
+  assert(plan.ranges[0].holdAfter?.seconds === 1.5, "held");
+  assert(Math.abs(plan.editedDuration - 11.5) < 1e-9, "edit runs 1.5 s longer");
+
+  // Undo / redo.
+  store.getState().undo();
+  assert(store.getState().insertions[0].duration === 1, "undo the growth");
+  store.getState().undo();
+  s = store.getState();
+  assert(s.insertions.length === 0 && s.selectedInsertionId === null, "undo the add; selection cleared");
+  store.getState().redo();
+  store.getState().redo();
+  assert(store.getState().insertions[0]?.duration === 1.5, "redo both");
+
+  // Resizing in a drag is one undo step.
+  const steps = store.getState().past.length;
+  store.getState().beginGesture();
+  for (const d of [1.6, 1.9, 2.4, 2.2]) store.getState().setPauseDuration(id, d);
+  store.getState().endGesture();
+  s = store.getState();
+  assert(s.insertions[0].duration === 2.2 && s.past.length === steps + 1, "one step for the drag");
+  // A drag that ends where it started leaves no step.
+  store.getState().beginGesture();
+  store.getState().setPauseDuration(id, 3);
+  store.getState().setPauseDuration(id, 2.2);
+  store.getState().endGesture();
+  assert(store.getState().past.length === steps + 1, "a round-trip drag adds nothing");
+  // Pulling one open and pushing it shut again: nothing either.
+  store.getState().beginGesture();
+  const opened = store.getState().addPause(5.75, 0.4)!;
+  store.getState().removeInsertion(opened);
+  store.getState().endGesture();
+  assert(store.getState().past.length === steps + 1 && store.getState().insertions.length === 1, "opened and shut: nothing");
+  // Lengths are clamped and snapped.
+  store.getState().setPauseDuration(id, 0.01);
+  assert(store.getState().insertions[0].duration === 0.1, "at least 0.1 s");
+  store.getState().setPauseDuration(id, 1.23);
+  assert(store.getState().insertions[0].duration === 1.25, "snapped");
+
+  // Selecting something else clears the pause's selection, and the other way round.
+  store.getState().selectInsertion(id);
+  store.getState().setSelectedClipIndex(0);
+  assert(store.getState().selectedInsertionId === null, "clip selection clears it");
+  store.getState().selectInsertion(id);
+  assert(store.getState().selectedClipIndex === null, "and it clears the clip");
+
+  // Deleting a clip takes the pauses inside it; one on its edge stays at the junction.
+  store.getState().addPause(4, 1); // the gap 3.5–4: at word 3's start, the edge of nothing yet
+  store.getState().splitAt(3.75);
+  const edge = store.getState().addPause(3.75, 0.5)!;
+  const clipIdx = store.getState().selectedClipIndex;
+  assert(clipIdx === null, "addPause selects the pause");
+  // The clip from 3.75 to 10 holds the pause at 4 inside it; the one at 3.75 is on its edge.
+  store.getState().setSelectedClipIndex(1);
+  assert(store.getState().deleteSelectedClip(), "clip deleted");
+  s = store.getState();
+  const left = s.insertions.map((i) => i.at);
+  assert(left.includes(1.75) && left.includes(3.75) && !left.includes(4), `inner pause gone, edge one kept: ${left}`);
+  const placed = selectPlacedInsertions(s);
+  assert(placed.find((p) => p.id === edge)?.point === 3.75, "edge pause plays after the clip before");
+  store.getState().undo();
+  assert(store.getState().insertions.some((i) => i.at === 4), "undo brings the inner pause back");
+
+  // A saved project's pauses come back as saved; older saves have none.
+  const restored = insertionsStateFromProject({
+    insertions: [
+      { id: 4, at: 2, duration: 1, fill: { kind: "pause" } },
+      { id: 9, at: 1, duration: 2, fill: { kind: "pause" } },
+    ],
+  });
+  assert(restored.insertions.length === 2 && restored.nextInsertionId === 10, "restored, next id past them");
+  assert(insertionsStateFromProject({}).insertions.length === 0, "older saves: none");
+
+  // A new transcript starts a fresh edit.
+  store.getState().setWords(words);
+  assert(store.getState().insertions.length === 0, "setWords clears pauses");
+
+  // The shortcuts and the desktop's Clip menu (components/timeline/clipActions.ts).
+  const { runClipAction, deleteSelection } = await import("../components/timeline/clipActions");
+  store.getState().seekTo(2.4); // inside w1 (2–3.5): its nearer edge
+  assert(runClipAction("add-pause", store.getState()), "P adds a pause");
+  assert(store.getState().insertions[0]?.at === 2, "between words");
+  assert(deleteSelection(store.getState()) && store.getState().insertions.length === 0, "⌫ deletes the selected pause");
+  store.getState().seekTo(5);
+  assert(runClipAction("trim-start", store.getState()), "Q trims the clip under the playhead");
+  assert(store.getState().manualCuts.some((c) => c.start === 0 && c.end === 5), "start trimmed to the playhead");
+  assert(!runClipAction("trim-start", store.getState()), "nothing left to trim at its new start");
+  assert(!runClipAction("nonsense" as never, store.getState()), "an unknown action does nothing");
+  store.getState().setWords(words);
+
+  // Playback: a held pause keeps `playing` through the element's own pause.
+  store.setState({ playing: true, pausePlayhead: { id: 1, offset: 0.2 } });
+  store.getState().setPlaying(false);
+  assert(store.getState().playing, "the element pausing for a hold doesn't stop playback");
+  store.setState({ pausePlayhead: null });
+  store.getState().setPlaying(false);
+  assert(!store.getState().playing, "otherwise it does");
+  store.getState().seekTo(3);
+  assert(store.getState().pausePlayhead === null && store.getState().currentTime === 3, "seek leaves any pause");
+
+  store.getState().reset();
+  s = store.getState();
+  assert(s.insertions.length === 0 && s.nextInsertionId === 1 && s.pausePlayhead === null, "reset");
+  console.log("ALL PAUSE STORE TESTS PASSED");
+}
+
+void main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

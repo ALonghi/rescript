@@ -30,10 +30,17 @@ export interface CleanupStage {
   roomToneEnvelope: string | null;
   /** Bleep amplitude envelope, scaled for ffmpeg's `sine` (see `FFMPEG_SINE_AMPLITUDE`). */
   bleepEnvelope: string | null;
+  /** Pauses the export holds play room tone (lib/audio/exportGraph.ts). Needs `request.sample`. */
+  holdTone?: boolean;
+}
+
+/** Whether room tone is looped at all: under mutes, or in pauses. */
+function loopsRoomTone(stage: CleanupStage): boolean {
+  return !!stage.request.sample && (stage.roomToneEnvelope !== null || !!stage.holdTone);
 }
 
 function readsSample(stage: CleanupStage): boolean {
-  return usesNoiseSample(stage.request) || (stage.roomToneEnvelope !== null && !!stage.request.sample);
+  return usesNoiseSample(stage.request) || loopsRoomTone(stage);
 }
 
 /** `-i` arguments for the stage's inputs, after the gain envelope's. */
@@ -90,7 +97,7 @@ export function cleanupStageParts(
   let sampleForDenoise: string | null = null;
   if (sample) {
     const denoiseReads = usesNoiseSample(stage.request);
-    if (denoiseReads && roomTone) {
+    if (denoiseReads && (roomTone || loopsRoomTone(stage))) {
       parts.push(`${sample}asplit[smpd][smpr]`);
       sampleForDenoise = "[smpd]";
     } else if (denoiseReads) {
@@ -108,27 +115,41 @@ export function cleanupStageParts(
 
 /**
  * Room tone and bleep mixed into `from` (the audio after the gain curve);
- * returns the parts and the label to read on from.
+ * returns the parts and the label to read on from. With `holds`, also that
+ * many endless loops of room tone for the pauses the export holds
+ * (`holdTones`, empty when there's no room tone to loop).
  */
 export function fillStageParts(
   stage: CleanupStage,
   firstInput: number,
-  from: string
-): { parts: string[]; out: string } {
+  from: string,
+  holds = 0
+): { parts: string[]; out: string; holdTones: string[] } {
   const { sample, roomTone, bleep } = layout(stage, firstInput);
   const channels = channelsOut(stage);
   const rate = stage.stream.sampleRate;
   const parts: string[] = [];
   const mix = [from];
-  if (roomTone && sample && stage.request.sample) {
+  const mutes = !!(roomTone && sample && stage.request.sample);
+  const holdTones: string[] = [];
+  const loops = (mutes ? 1 : 0) + (sample && stage.request.sample && stage.holdTone ? holds : 0);
+  if (loops > 0 && sample && stage.request.sample) {
     const sampleLabel = usesNoiseSample(stage.request) ? "[smpr]" : sample;
     parts.push(
       ...roomToneCycleParts(stage.request, stage.request.sample, { label: sampleLabel, format: sourceFormat(stage.stream) }, "[rtcycle]")
     );
     // Loop the whole cycle: `size` only caps it, so a little over is exact.
     const size = Math.ceil(2 * (stage.request.sample.end - stage.request.sample.start) * rate) + 64;
-    parts.push(`[rtcycle]aloop=loop=-1:size=${size}[rtloop]`);
-    parts.push(envelopeInput(roomTone, stage.stream, channels, "[rtenv]"));
+    const copies = Array.from({ length: loops }, (_, i) => `[rtc${i}]`);
+    parts.push(loops === 1 ? `[rtcycle]anull${copies[0]}` : `[rtcycle]asplit=${loops}${copies.join("")}`);
+    copies.forEach((copy, i) => {
+      const loop = mutes && i === 0 ? "[rtloop]" : `[rth${holdTones.length}]`;
+      if (loop !== "[rtloop]") holdTones.push(loop);
+      parts.push(`${copy}aloop=loop=-1:size=${size}${loop}`);
+    });
+  }
+  if (mutes) {
+    parts.push(envelopeInput(roomTone!, stage.stream, channels, "[rtenv]"));
     parts.push("[rtloop][rtenv]amultiply[rtmix]");
     mix.push("[rtmix]");
   }
@@ -139,7 +160,7 @@ export function fillStageParts(
     parts.push("[tone][blenv]amultiply[blmix]");
     mix.push("[blmix]");
   }
-  if (mix.length === 1) return { parts, out: from };
+  if (mix.length === 1) return { parts, out: from, holdTones };
   parts.push(`${mix.join("")}amix=inputs=${mix.length}:duration=first:normalize=0[filled]`);
-  return { parts, out: "[filled]" };
+  return { parts, out: "[filled]", holdTones };
 }

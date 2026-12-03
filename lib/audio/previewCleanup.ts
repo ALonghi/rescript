@@ -129,9 +129,9 @@ export function setPreviewRoomTone(wav: Blob | null): void {
   roomToneWav = wav;
 }
 
-/** Whether clean-up needs the Web Audio graph: a render to play, or mutes to fill. */
-export function cleanupPreviewActive(curves: FillCurves): boolean {
-  return fullTrack !== null || windowTrack !== null || curves.roomTone !== null || curves.bleep !== null;
+/** Whether clean-up needs the Web Audio graph: a render to play, or mutes (or pauses) to fill. */
+export function cleanupPreviewActive(curves: FillCurves, pauses = false): boolean {
+  return fullTrack !== null || windowTrack !== null || curves.roomTone !== null || curves.bleep !== null || pauses;
 }
 
 function shadowFor(ctx: AudioContext, into: AudioNode, media: HTMLMediaElement): Shadow {
@@ -368,8 +368,21 @@ function syncRoomTone(p: Playback, graph: PreviewGraph): void {
   }
 }
 
-/** Schedule a fill's level: its curve while playing, silence while paused. */
-function scheduleFill(graph: PreviewGraph, gain: GainNode, curve: GainCurve | null, frame: PreviewFrame): void {
+/** How fast room tone comes up (and goes) at a pause's edges, as at a cut. */
+const HOLD_RAMP_S = 0.01;
+
+/**
+ * Schedule a fill's level: its curve while playing, silence while paused —
+ * or, for room tone through a pause the edit adds, the pause's level.
+ */
+function scheduleFill(graph: PreviewGraph, gain: GainNode, curve: GainCurve | null, frame: PreviewFrame, hold = false): void {
+  if (hold && frame.holdTone !== undefined) {
+    const now = graph.ctx.currentTime;
+    gain.gain.cancelScheduledValues(now);
+    gain.gain.setValueAtTime(gain.gain.value, now);
+    gain.gain.linearRampToValueAtTime(frame.holdTone, now + HOLD_RAMP_S);
+    return;
+  }
   if (!frame.playing || !curve) {
     gain.gain.cancelScheduledValues(graph.ctx.currentTime);
     gain.gain.setValueAtTime(0, graph.ctx.currentTime);
@@ -398,7 +411,7 @@ export function tickCleanupPreview(
     osc.start();
     p.bleep = osc;
   }
-  scheduleFill(graph, p.roomToneGain, p.roomToneBuffer ? curves.roomTone : null, frame);
+  scheduleFill(graph, p.roomToneGain, p.roomToneBuffer ? curves.roomTone : null, frame, p.roomToneBuffer !== null);
   scheduleFill(graph, p.bleepGain, curves.bleep, frame);
 }
 
@@ -420,6 +433,7 @@ if (typeof window !== "undefined" && process.env.NODE_ENV === "development") {
         rate: sh.el.playbackRate,
         seekLead: { full: p.full.leadS, window: p.window.leadS },
         roomTone: p.roomToneBuffer?.duration ?? null,
+        roomToneLevel: p.roomToneGain.gain.value,
         bleep: p.bleep !== null,
       };
     },

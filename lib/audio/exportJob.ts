@@ -18,11 +18,12 @@
  *
  * Dependency-free (compiled into the Electron main process).
  */
-import { buildLoudnessMeasure, type ExportPlan } from "../exportArgs";
+import { buildLoudnessMeasure, type ExportPlan, type HeldRange } from "../exportArgs";
 import type { CleanupStage } from "./cleanupStage";
 import { renderGainSamples, ENVELOPE_RATE, type GainCurve } from "./envelope";
 import {
   FALLBACK_AUDIO_STREAM,
+  holdsWantTone,
   parseAudioStream,
   UNPROCESSED_AUDIO,
   type AudioGraph,
@@ -79,7 +80,7 @@ export interface PreparedAudio {
  */
 export async function prepareAudioGraph(
   request: AudioRequest | undefined,
-  keepRanges: ReadonlyArray<{ start: number; end: number }>,
+  keepRanges: ReadonlyArray<HeldRange>,
   ports: AudioJobPorts,
   { measureShare, onProgress }: { measureShare: number; onProgress: (ratio: number) => void }
 ): Promise<PreparedAudio> {
@@ -108,6 +109,7 @@ export async function prepareAudioGraph(
         roomToneEnvelope: await write(fill.roomTone),
         // The tone is ffmpeg's `sine`, whose own peak is 1/8.
         bleepEnvelope: await write(fill.bleep, 1 / FFMPEG_SINE_AMPLITUDE),
+        holdTone: holdsWantTone(keepRanges) && !!request.cleanup?.sample,
       }
     : null;
   const base: AudioGraph = {

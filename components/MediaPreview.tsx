@@ -6,12 +6,14 @@ import { cutRangeAt, PLAYHEAD_EPSILON_S } from "@/lib/edits";
 import { useCutRanges } from "@/hooks/useCutRanges";
 import { usePreviewAudio } from "@/hooks/usePreviewAudio";
 import { useCleanupPreview } from "@/hooks/useCleanupPreview";
+import { usePausePlayback } from "@/hooks/usePausePlayback";
 import { PlaybackRateHud } from "./PlaybackSpeedControl";
 import CaptionOverlay from "./CaptionOverlay";
 import type { FrameSize } from "@/lib/captionStyle";
 
 /**
- * Owns the <video>/<audio> element and the cut-skipping playback loop.
+ * Owns the <video>/<audio> element and the playback loop: it holds the media
+ * through the pauses the edit adds and skips the cuts.
  * In video mode this is the visual preview; in audio mode it mounts a hidden
  * <audio> so playback still works when the preview panel is omitted.
  */
@@ -35,6 +37,11 @@ export default function MediaPreview() {
   useEffect(() => {
     cutsRef.current = cuts;
   }, [cuts]);
+  const pauseTick = usePausePlayback();
+  const pauseTickRef = useRef(pauseTick);
+  useEffect(() => {
+    pauseTickRef.current = pauseTick;
+  }, [pauseTick]);
 
   const refCb = useCallback(
     (el: HTMLMediaElement | null) => {
@@ -44,13 +51,18 @@ export default function MediaPreview() {
     [setVideoEl]
   );
 
-  // Playback loop: mirror time into the store and skip over cut ranges.
+  // Playback loop: mirror time into the store, hold the media through
+  // pauses and skip over cut ranges.
   useEffect(() => {
     let raf = 0;
     /** The retake preview that has been seen playing (vs. still starting). */
     let previewPlaying: RetakePreview | null = null;
-    const tick = () => {
+    const tick = (now: number) => {
       const media = mediaRef.current;
+      if (media && pauseTickRef.current(media, now)) {
+        raf = requestAnimationFrame(tick);
+        return;
+      }
       if (media) {
         let t = media.currentTime;
         const preview = useEditorStore.getState().retakePreview;

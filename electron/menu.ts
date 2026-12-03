@@ -22,7 +22,12 @@ export type MenuCommand =
   /** File › Import Project…: pick a .rescript bundle (driven like open-file, see main.ts). */
   | { type: "import-project" }
   /** File › Export Project…: export the window's open project as a .rescript bundle. */
-  | { type: "export-project" };
+  | { type: "export-project" }
+  /** Clip › …: an edit at the playhead or on the selection, as its shortcut makes it. */
+  | { type: "clip"; action: ClipMenuAction };
+
+/** The Clip menu's items, by what they do. Mirrored in types/rescript-desktop.d.ts. */
+export type ClipMenuAction = "split" | "add-pause" | "trim-start" | "trim-end" | "delete";
 
 /** What the menu needs from main.ts. */
 export interface MenuHandlers {
@@ -60,6 +65,33 @@ function showAllProjectsItem(withAccelerator: boolean): MenuItemConstructorOptio
     // One item owns the shortcut; the submenu copy is just a convenience.
     ...(withAccelerator ? { accelerator: "Shift+CmdOrCtrl+P" } : {}),
     click: () => send({ type: "show-projects" }),
+  };
+}
+
+/**
+ * Clip: the timeline's edits at the playhead and on the selection, for
+ * finding them and for the mouse. The renderer owns their keys (S, P, Q, W,
+ * ⌫), so the items don't register accelerators: as menu shortcuts, bare
+ * letters would be taken from every text field.
+ */
+function clipMenu(): MenuItemConstructorOptions {
+  const enabled = handlers.canExportProject();
+  const item = (label: Parameters<typeof t>[0], action: ClipMenuAction): MenuItemConstructorOptions => ({
+    label: t(label),
+    enabled,
+    click: () => send({ type: "clip", action }),
+  });
+  return {
+    label: t("clip"),
+    submenu: [
+      item("splitClip", "split"),
+      item("addPause", "add-pause"),
+      { type: "separator" },
+      item("trimStart", "trim-start"),
+      item("trimEnd", "trim-end"),
+      { type: "separator" },
+      item("deleteSelection", "delete"),
+    ],
   };
 }
 
@@ -177,6 +209,7 @@ function template(): MenuItemConstructorOptions[] {
             ] satisfies MenuItemConstructorOptions[])),
       ],
     },
+    clipMenu(),
     {
       label: t("view"),
       submenu: [

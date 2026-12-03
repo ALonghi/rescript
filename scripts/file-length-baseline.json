@@ -1,8 +1,8 @@
 {
   "comment": "Files over the 750-line limit when the rule landed. Counts may only go down; remove a file once it is within the limit. Never add one. See \"File length\" in CLAUDE.md.",
   "files": {
-    "components/ExportDialog.tsx": 792,
+    "components/ExportDialog.tsx": 785,
     "components/ProjectLibrary.tsx": 1048,
-    "lib/store.ts": 1095
+    "lib/store.ts": 1013
   }
 }

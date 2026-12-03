@@ -18,7 +18,7 @@ import type {
   VideoExportFormat,
   VideoExportResolution,
 } from "./exportArgs";
-import type { TimeRange } from "./types";
+import type { HeldRange } from "./exportArgs";
 import type { CaptionBurnIn } from "./captionAss";
 import type { AudioRequest } from "./audio/exportGraph";
 import { videoFrameRateFor } from "./media";
@@ -98,7 +98,7 @@ export async function extractAudio(
 /** Render the edit: keep only `keepRanges` of `file`, re-encoded as `options`. */
 export async function exportMedia(
   file: File,
-  keepRanges: TimeRange[],
+  keepRanges: HeldRange[],
   editedDuration: number,
   onProgress: (ratio: number) => void,
   options: MediaExportOptions

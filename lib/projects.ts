@@ -14,7 +14,7 @@ import {
   isTranscriptLanguage,
 } from "./languages";
 import type { MediaKind } from "./media";
-import type { ManualCut, SceneBoundary, SpeakerInfo, Word } from "./types";
+import type { Insertion, ManualCut, SceneBoundary, SpeakerInfo, Word } from "./types";
 import type { CaptionSettings } from "./captionStyle";
 import type { AudioSettings } from "./audio/settings";
 import type { VolumeRegion } from "./audio/regions";
@@ -73,6 +73,8 @@ export interface ProjectRecord extends ProjectMeta {
   audio?: AudioSettings;
   /** Volume set on selections (optional for older saves; `normalizeVolumeRegions`). */
   volumeRegions?: VolumeRegion[];
+  /** Pauses added to the edit (optional for older saves; `normalizeInsertions`). */
+  insertions?: Insertion[];
   /** Original media bytes. */
   media: Blob;
   /** MIME type used when reconstructing a File. */
@@ -367,6 +369,7 @@ export async function putProject(input: ProjectWrite): Promise<string> {
     ...(input.captions ? { captions: input.captions } : {}),
     ...(input.audio ? { audio: input.audio } : {}),
     ...(input.volumeRegions ? { volumeRegions: input.volumeRegions } : {}),
+    ...(input.insertions ? { insertions: input.insertions } : {}),
     media: input.media,
     mediaType: input.mediaType,
     ...(input.sourcePath

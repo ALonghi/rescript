@@ -1,0 +1,137 @@
+"use client";
+
+import { useMemo, type ReactNode } from "react";
+import { RotateCcw, SquareSplitHorizontal, Trash2, type LucideIcon } from "lucide-react";
+import { canSplitAt, isWordCutOut } from "@/lib/edits";
+import type { MessageKey } from "@/lib/i18n/messages/en";
+import { useEditorStore } from "@/lib/store";
+import type { ClipSegment, TimeRange } from "@/lib/types";
+import { useI18n } from "../I18nProvider";
+
+/**
+ * The timeline header's edit buttons: Split at the playhead (S), Delete the
+ * selected clip or pause (⌫) and Restore the selected cut or cut words (⌫),
+ * each disabled until there's something for it to act on.
+ */
+export default function TimelineEditButtons({
+  ready,
+  cuts,
+  clips,
+}: {
+  ready: boolean;
+  cuts: TimeRange[];
+  clips: ClipSegment[];
+}) {
+  const words = useEditorStore((s) => s.words);
+  const sceneBoundaries = useEditorStore((s) => s.sceneBoundaries);
+  const duration = useEditorStore((s) => s.duration);
+  const currentTime = useEditorStore((s) => s.currentTime);
+  const inPause = useEditorStore((s) => s.pausePlayhead !== null);
+  const selectedClipIndex = useEditorStore((s) => s.selectedClipIndex);
+  const selectedCutIndex = useEditorStore((s) => s.selectedCutIndex);
+  const selectedWordIds = useEditorStore((s) => s.selectedWordIds);
+  const selectedPause = useEditorStore((s) => s.selectedInsertionId);
+
+  const splitOk = !inPause && canSplitAt(currentTime, duration, cuts, sceneBoundaries);
+  // Clip delete is for a clip-body click (no word selection). Clicking a word
+  // also selects its clip for trim handles — don't treat that as "delete clip".
+  const deleteOk =
+    selectedPause !== null ||
+    (selectedClipIndex != null && selectedWordIds.length === 0 && clips.some((c) => c.index === selectedClipIndex));
+  const wordsAllCutOut = useMemo(() => {
+    if (selectedWordIds.length === 0) return false;
+    const idSet = new Set(selectedWordIds);
+    let count = 0;
+    for (const w of words) {
+      if (!idSet.has(w.id)) continue;
+      count++;
+      if (!isWordCutOut(w, cuts)) return false;
+    }
+    return count > 0;
+  }, [selectedWordIds, words, cuts]);
+  const restoreOk = (selectedCutIndex != null && cuts[selectedCutIndex] != null) || wordsAllCutOut;
+
+  return (
+    <>
+      <EditButton
+        icon={SquareSplitHorizontal}
+        label="timeline.split"
+        title={splitOk ? "timeline.splitTitle" : "timeline.splitDisabled"}
+        kbd="S"
+        enabled={ready && splitOk}
+        onPress={() => useEditorStore.getState().splitAtPlayhead()}
+      />
+      <EditButton
+        icon={Trash2}
+        label="timeline.delete"
+        title={selectedPause !== null ? "timeline.deletePauseTitle" : deleteOk ? "timeline.deleteTitle" : "timeline.deleteDisabled"}
+        kbd="⌫"
+        enabled={ready && deleteOk}
+        onPress={() => {
+          const store = useEditorStore.getState();
+          if (store.selectedInsertionId !== null) store.removeInsertion(store.selectedInsertionId);
+          else store.deleteSelectedClip();
+        }}
+      />
+      <EditButton
+        icon={RotateCcw}
+        label="timeline.restore"
+        title={restoreOk ? "timeline.restoreTitle" : "timeline.restoreDisabled"}
+        kbd="⌫"
+        enabled={ready && restoreOk}
+        onPress={() => {
+          const store = useEditorStore.getState();
+          if (store.selectedCutIndex != null) {
+            store.restoreSelectedCut();
+          } else if (wordsAllCutOut) {
+            store.restoreWords(store.selectedWordIds);
+            store.setSelectedWords([]);
+          }
+        }}
+      />
+    </>
+  );
+}
+
+function EditButton({
+  icon: Icon,
+  label,
+  title,
+  kbd,
+  enabled,
+  onPress,
+}: {
+  icon: LucideIcon;
+  label: MessageKey;
+  title: MessageKey;
+  kbd: ReactNode;
+  enabled: boolean;
+  onPress: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <button
+      type="button"
+      disabled={!enabled}
+      onClick={onPress}
+      title={t(title)}
+      className={`flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition ${
+        enabled
+          ? "cursor-pointer text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900 active:scale-[0.97] dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+          : "cursor-not-allowed text-zinc-300 dark:text-zinc-600"
+      }`}
+    >
+      <Icon size={13} />
+      <span className="hidden lg:inline">{t(label)}</span>
+      <kbd
+        className={`hidden rounded px-1 py-px text-[10px] font-normal lg:inline ${
+          enabled
+            ? "bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400"
+            : "bg-zinc-100 text-zinc-300 dark:bg-zinc-800 dark:text-zinc-600"
+        }`}
+      >
+        {kbd}
+      </kbd>
+    </button>
+  );
+}

@@ -44,6 +44,28 @@ export interface SpeakerInfo {
   name: string;
 }
 
+/**
+ * What fills inserted time. A pause holds the frame before it over the
+ * recording's own room tone. The union is where a duplicated source range
+ * (`{ kind: "range"; start; end }`) would go: see lib/insertions.ts for what
+ * it still needs.
+ */
+export type InsertionFill = { kind: "pause" };
+
+/**
+ * Time added to the edit at a point of the original media — the one thing an
+ * edit can add rather than take away. Anchored in original time like a split,
+ * so it never moves or renames a word (lib/insertions.ts places it).
+ */
+export interface Insertion {
+  id: number;
+  /** Original-media seconds it's inserted at. */
+  at: number;
+  /** Seconds it adds to the edit. */
+  duration: number;
+  fill: InsertionFill;
+}
+
 /** Snapshot of all edit state for undo/redo. */
 export interface EditSnapshot {
   words: Word[];
@@ -52,6 +74,8 @@ export interface EditSnapshot {
   speakers: SpeakerInfo[];
   /** Volume set on selections, mutes included (lib/audio/regions.ts). */
   volumeRegions: import("./audio/regions").VolumeRegion[];
+  /** Pauses added to the edit (lib/insertions.ts). */
+  insertions: Insertion[];
 }
 
 /** A contiguous kept segment of media, optionally subdivided by scene boundaries. */

@@ -275,6 +275,7 @@ export interface OpenProjectState {
   /** The audio slice's `audioSettings` (saved as the record's `audio`). */
   audioSettings?: ProjectRecord["audio"];
   volumeRegions?: ProjectRecord["volumeRegions"];
+  insertions?: ProjectRecord["insertions"];
 }
 
 /**
@@ -310,6 +311,7 @@ export async function exportOpenProjectBundle(
       ...(state.captions ? { captions: state.captions } : {}),
       ...(state.audioSettings ? { audio: state.audioSettings } : {}),
       ...(state.volumeRegions ? { volumeRegions: state.volumeRegions } : {}),
+      ...(state.insertions ? { insertions: state.insertions } : {}),
       thumbnail: meta?.thumbnail,
       media: videoFile,
       mediaType: videoFile.type,
@@ -541,6 +543,7 @@ export async function importProjectBundle(
         ...(project.captions ? { captions: project.captions } : {}),
         ...(project.audio ? { audio: project.audio } : {}),
         ...(project.volumeRegions ? { volumeRegions: project.volumeRegions } : {}),
+        ...(project.insertions ? { insertions: project.insertions } : {}),
         media,
         mediaType: media.type || manifest.media.type,
         createdAt: project.createdAt,

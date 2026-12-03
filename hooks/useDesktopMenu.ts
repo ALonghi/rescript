@@ -8,6 +8,7 @@ import { onProjectsChanged } from "@/lib/projectSync";
 import { pickProjectBundle } from "@/lib/projectBundle";
 import { useBundleRequests } from "@/lib/bundleRequests";
 import { useEditorStore } from "@/lib/store";
+import { runClipAction } from "@/components/timeline/clipActions";
 import type { MenuCommand } from "@/types/rescript-desktop";
 import { useI18n } from "@/components/I18nProvider";
 import { localizeRuntimeMessage } from "@/lib/i18n";
@@ -182,6 +183,10 @@ export function useDesktopMenu(openFilePicker: () => void, ready: boolean): void
           if (useEditorStore.getState().videoFile) {
             useBundleRequests.getState().requestExport(null);
           }
+          return;
+        // Clip › …: the same edits as their shortcuts.
+        case "clip":
+          runClipAction(command.action, useEditorStore.getState());
           return;
       }
     },

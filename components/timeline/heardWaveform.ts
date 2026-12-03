@@ -21,6 +21,7 @@
  * `traceHeardWaveform` lays out.
  */
 import { gainSampler, type GainCurve } from "@/lib/audio/envelope";
+import type { TrackClock } from "@/lib/insertions";
 import type { TimeRange } from "@/lib/types";
 import { VAD_SAMPLE_RATE } from "@/lib/vad";
 import { peakBetween, type WaveformPeaks } from "@/lib/waveform";
@@ -122,6 +123,11 @@ export interface HeardWaveform {
   width: number;
   pps: number;
   scrollLeft: number;
+  /**
+   * The track's clock when pauses take room on it (lib/insertions.ts): the
+   * columns over a pause are left empty, for its own block to fill.
+   */
+  clock?: TrackClock;
   duration: number;
   waveform: WaveformPeaks | null;
   /** The cut ranges, sorted. */
@@ -145,7 +151,7 @@ export type BarSink = (layer: WaveLayer, x: number, y: number, h: number) => voi
  * lib/waveform.ts).
  */
 export function traceHeardWaveform(input: HeardWaveform, bar: BarSink): void {
-  const { width, pps, scrollLeft, duration, waveform, cuts, curve, top, bottom } = input;
+  const { width, pps, scrollLeft, clock, duration, waveform, cuts, curve, top, bottom } = input;
   if (!waveform || !(pps > 0) || !(bottom > top)) return;
   const mid = (top + bottom) / 2;
   const shown = waveScale(referenceOf(waveform), (bottom - top) * WAVE_FILL);
@@ -158,8 +164,11 @@ export function traceHeardWaveform(input: HeardWaveform, bar: BarSink): void {
   };
   let c = 0;
   for (; x < width; x++) {
-    const t = (scrollLeft + x) / pps;
-    if (t > duration) break;
+    const u = (scrollLeft + x) / pps;
+    if (u > (clock ? clock.length : duration)) break;
+    const at = clock?.fromTrack(u);
+    if (at?.pause) continue;
+    const t = at ? at.t : u;
     const i0 = Math.floor(t * VAD_SAMPLE_RATE);
     const peak = peakBetween(waveform, i0, Math.floor(i0 + samplesPerPx) + 1);
     const recorded = shown(peak);

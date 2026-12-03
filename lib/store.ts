@@ -16,16 +16,15 @@ import {
   applyWordBounds,
   canSplitAt,
   carrySceneBoundaries,
-  cutRangeAt,
   deleteWordsCoveredBy,
   getClipSegments,
   getCutRanges,
   getKeepRanges,
-  PLAYHEAD_EPSILON_S,
   restoreRangesResult,
   shrinkManualCuts,
   trimEdgeResult,
 } from "./edits";
+import { pausesOutside } from "./insertions";
 import { isModelId, loadModelPreference, saveModelPreference } from "./models";
 import { normalizeCaptionSettings } from "./captionStyle";
 import { CAPTIONS_INITIAL, createCaptionsSlice, type CaptionsSlice } from "./store/captionsSlice";
@@ -35,14 +34,6 @@ import {
   sameExportResource,
   type ExportResult,
 } from "./store/exportResult";
-import {
-  applyPlaybackRate,
-  DEFAULT_PLAYBACK_RATE,
-  sameRate,
-  savePlaybackRatePreference,
-  snapPlaybackRate,
-  stepPlaybackRate as stepPlaybackRateValue,
-} from "./playbackRate";
 import { isTranscriptSource, type TranscriptSource } from "./source";
 import {
   DEFAULT_TRANSCRIPT_LANGUAGE,
@@ -63,6 +54,8 @@ import {
   type AudioSlice,
 } from "./store/audioSlice";
 import { CLEANUP_INITIAL, createCleanupSlice, type CleanupSlice } from "./store/cleanupSlice";
+import { createPlaybackSlice, PLAYBACK_RESET, type PlaybackSlice } from "./store/playbackSlice";
+import { createInsertionsSlice, INSERTIONS_INITIAL, insertionsStateFromProject, type InsertionsSlice } from "./store/insertionsSlice";
 import {
   beginGestureEdit,
   commitEdit,
@@ -94,22 +87,13 @@ import {
 } from "./speakers";
 
 export type { ExportResult } from "./store/exportResult";
+export type { PlaybackRateNudge, PausePlayhead } from "./store/playbackSlice";
 
 interface PendingTranscript {
   name: string;
   words: Word[];
   speakers?: SpeakerInfo[];
 }
-
-/** One press of the `<` / `>` speed shortcuts. */
-export type PlaybackRateNudge = {
-  /** Increases with every press; 0 until the first. */
-  seq: number;
-  /** -1 = slower (`<`), 1 = faster (`>`). */
-  direction: -1 | 1;
-  /** The press hit the slowest / fastest end, so the speed didn't change. */
-  blocked: boolean;
-};
 
 /**
  * Why the editor went back to the projects home without being asked to, for
@@ -122,8 +106,8 @@ export type HomeNotice = {
   name: string;
 };
 
-// Burned-in captions, the retake review and the audio tools live in their own
-// slices (lib/store/captionsSlice.ts, retakesSlice.ts, audioSlice.ts).
+// Burned-in captions, the retake review, the audio tools, playback and pauses
+// live in their own slices (lib/store/*Slice.ts).
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export interface EditorState extends CaptionsSlice {}
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
@@ -132,6 +116,10 @@ export interface EditorState extends RetakesSlice {}
 export interface EditorState extends AudioSlice {}
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export interface EditorState extends CleanupSlice {}
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface EditorState extends PlaybackSlice {}
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface EditorState extends InsertionsSlice {}
 export interface EditorState {
   // Media
   videoFile: File | null;
@@ -210,18 +198,6 @@ export interface EditorState {
    */
   gestureActive: boolean;
 
-  // Playback (mirrored from the <video>/<audio> element for UI rendering)
-  currentTime: number;
-  playing: boolean;
-  videoEl: HTMLMediaElement | null;
-  /**
-   * Preview playback speed, always one of `PLAYBACK_RATES` (1 = normal). Kept
-   * across projects and visits; never affects export.
-   */
-  playbackRate: number;
-  /** The latest `<` / `>` press, so the preview and speed control can answer it. */
-  playbackRateNudge: PlaybackRateNudge;
-
   // Export
   exportResult: ExportResult | null;
   exportOpen: boolean;
@@ -279,8 +255,8 @@ export interface EditorState {
   removeSpeakerFromProject: (id: number) => void;
   deleteWords: (ids: number[]) => void;
   restoreWords: (ids: number[]) => void;
-  /** Cut arbitrary time ranges (e.g. detected silences) as manual cuts. */
-  cutRanges: (ranges: TimeRange[]) => void;
+  /** Cut arbitrary time ranges (e.g. detected silences) as manual cuts; `dropPauses` removes the pauses inside them too. */
+  cutRanges: (ranges: TimeRange[], options?: { dropPauses?: boolean }) => void;
   /** Restore arbitrary cut ranges (manual cuts + covered deleted words). */
   restoreRanges: (ranges: TimeRange[]) => void;
   /** Cut the currently selected timeline clip out of the edited media. */
@@ -291,8 +267,10 @@ export interface EditorState {
   correctWords: (ids: number[], text: string) => void;
   /** Nudge a word's start/end on the timeline (may steal time from neighbors). */
   adjustWordBounds: (id: number, start: number, end: number) => void;
-  /** Insert a scene boundary at the playhead. */
+  /** Insert a scene boundary at the playhead (`splitAt` the current time). */
   splitAtPlayhead: () => boolean;
+  /** Insert a scene boundary at original time `t`, if a split is allowed there. */
+  splitAt: (t: number) => boolean;
   /** Remove a scene boundary by id (join adjacent clips). */
   removeSceneBoundary: (id: number) => void;
   /**
@@ -313,19 +291,6 @@ export interface EditorState {
   undo: () => void;
   redo: () => void;
   toggleShowDeleted: () => void;
-  setCurrentTime: (t: number) => void;
-  seekTo: (t: number) => void;
-  setPlaying: (p: boolean) => void;
-  setVideoEl: (el: HTMLMediaElement | null) => void;
-  /** Snapped to the nearest offered speed, applied to the media element, and persisted. */
-  setPlaybackRate: (rate: number) => void;
-  /**
-   * The `<` / `>` shortcuts: one offered speed slower (-1) or faster (1). A press
-   * at either end changes nothing but is still recorded as a (blocked) nudge.
-   */
-  stepPlaybackRate: (direction: -1 | 1) => void;
-  /** Play/pause, skipping out of cut ranges and restarting from the start if parked at the end. */
-  togglePlayback: () => void;
   /** Replace the current export result, freeing the previous one. */
   setExportResult: (result: ExportResult | null) => void;
   setExportOpen: (open: boolean) => void;
@@ -405,12 +370,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
   nextBoundaryId: 1,
   gestureActive: false,
 
-  currentTime: 0,
-  playing: false,
-  videoEl: null,
-  playbackRate: DEFAULT_PLAYBACK_RATE,
-  playbackRateNudge: { seq: 0, direction: 1, blocked: false },
-
+  ...createPlaybackSlice(set, get, api),
   ...createRetakesSlice(set, get, api),
 
   exportResult: null,
@@ -418,6 +378,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
   ...createCaptionsSlice(bumpAutosave)(set, get, api),
   ...createAudioSlice(bumpAutosave)(set, get, api),
   ...createCleanupSlice(bumpAutosave)(set, get, api),
+  ...createInsertionsSlice(bumpAutosave)(set, get, api),
 
   loadVideo: (file, options) => {
     const kind = detectMediaKind(file);
@@ -463,14 +424,15 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       gestureActive: false,
       partialText: "",
       error: null,
-      currentTime: 0,
       exportResult: null,
       waveform: null,
       hasAudio: false,
       duration: 0,
+      ...PLAYBACK_RESET,
       ...CAPTIONS_INITIAL,
       ...AUDIO_INITIAL,
       ...CLEANUP_INITIAL,
+      ...INSERTIONS_INITIAL,
       ...CLEARED_RETAKE_REVIEW,
     });
   },
@@ -518,6 +480,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       captions: normalizeCaptionSettings(record.captions),
       ...audioStateFromProject(record),
       ...CLEANUP_INITIAL,
+      ...insertionsStateFromProject(record),
       past: [],
       future: [],
       selectedClipIndex: null,
@@ -528,8 +491,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       gestureActive: false,
       partialText: "",
       error: null,
-      currentTime: 0,
-      playing: false,
+      ...PLAYBACK_RESET,
       exportResult: null,
       exportOpen: false,
       waveform: null,
@@ -583,6 +545,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       speakers: speakersFromWords(words, speakers ?? []),
       manualCuts: [],
       sceneBoundaries: [],
+      ...INSERTIONS_INITIAL,
       past: [],
       future: [],
       selectedClipIndex: null,
@@ -609,6 +572,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       speakers: speakersFromWords(words, speakers ?? []),
       manualCuts: [],
       sceneBoundaries: [],
+      ...INSERTIONS_INITIAL,
       past: [],
       future: [],
       selectedClipIndex: null,
@@ -721,7 +685,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       selectedCutIndex: null,
     });
   },
-  cutRanges: (ranges) => {
+  cutRanges: (ranges, options) => {
     const usable = ranges.filter((r) => r.end - r.start > 1e-4);
     if (usable.length === 0) return;
     const s = get();
@@ -738,6 +702,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       words,
       manualCuts,
       nextManualCutId,
+      ...(options?.dropPauses ? { insertions: pausesOutside(s.insertions, usable) } : {}),
       selectedClipIndex: null,
       selectedCutIndex: null,
       selectedWordIds: [],
@@ -771,7 +736,8 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
     );
     const clip = clips.find((c) => c.index === s.selectedClipIndex);
     if (!clip || clip.end - clip.start <= 1e-4) return false;
-    get().cutRanges([{ start: clip.start, end: clip.end }]);
+    // A pause drawn inside the clip goes with it; one on its edge stays at the junction.
+    get().cutRanges([{ start: clip.start, end: clip.end }], { dropPauses: true });
     return true;
   },
   restoreSelectedCut: () => {
@@ -871,9 +837,9 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
     pushEdit(get, set, { words: next });
   },
 
-  splitAtPlayhead: () => {
+  splitAtPlayhead: () => get().splitAt(get().currentTime),
+  splitAt: (t) => {
     const s = get();
-    const t = s.currentTime;
     const cuts = getCutRanges(s.words, s.duration, s.manualCuts);
     if (!canSplitAt(t, s.duration, cuts, s.sceneBoundaries)) return false;
     const id = s.nextBoundaryId;
@@ -938,13 +904,13 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
   setSelectedClipIndex: (selectedClipIndex) =>
     set({
       selectedClipIndex,
-      ...(selectedClipIndex != null ? { selectedCutIndex: null } : {}),
+      ...(selectedClipIndex != null ? { selectedCutIndex: null, selectedInsertionId: null } : {}),
     }),
 
   setSelectedCutIndex: (selectedCutIndex) =>
     set({
       selectedCutIndex,
-      ...(selectedCutIndex != null ? { selectedClipIndex: null } : {}),
+      ...(selectedCutIndex != null ? { selectedClipIndex: null, selectedInsertionId: null } : {}),
     }),
 
   setSelectedWords: (selectedWordIds) =>
@@ -952,7 +918,7 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       selectedWordIds,
       // A fresh word selection from the transcript supersedes a prior cut pick.
       // Timeline cut-word clicks re-select the cut afterward.
-      ...(selectedWordIds.length > 0 ? { selectedCutIndex: null } : {}),
+      ...(selectedWordIds.length > 0 ? { selectedCutIndex: null, selectedInsertionId: null } : {}),
     }),
 
   beginGesture: () => {
@@ -983,54 +949,6 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
     bumpAutosave();
   },
 
-  setCurrentTime: (currentTime) => set({ currentTime }),
-  seekTo: (time) => {
-    const media = get().videoEl;
-    if (media) media.currentTime = time;
-    // Jumping elsewhere ends an audition; it would otherwise stop mid-sentence.
-    set({ currentTime: time, retakePreview: null });
-  },
-  setPlaying: (playing) => set({ playing }),
-  setVideoEl: (videoEl) => {
-    if (videoEl) applyPlaybackRate(videoEl, get().playbackRate);
-    set({ videoEl });
-  },
-  setPlaybackRate: (rate) => {
-    const playbackRate = snapPlaybackRate(rate);
-    const media = get().videoEl;
-    if (media) applyPlaybackRate(media, playbackRate);
-    if (sameRate(playbackRate, get().playbackRate)) return;
-    set({ playbackRate });
-    savePlaybackRatePreference(playbackRate);
-  },
-  stepPlaybackRate: (direction) => {
-    const { playbackRate: current, playbackRateNudge: last, videoEl } = get();
-    const playbackRate = stepPlaybackRateValue(current, direction);
-    const blocked = sameRate(playbackRate, current);
-    if (videoEl) applyPlaybackRate(videoEl, playbackRate);
-    if (!blocked) savePlaybackRatePreference(playbackRate);
-    // One update, so whoever answers the nudge already sees the new speed.
-    // Recorded even at either end: the press still deserves an answer.
-    set({
-      playbackRate,
-      playbackRateNudge: { seq: last.seq + 1, direction, blocked },
-    });
-  },
-  togglePlayback: () => {
-    const s = get();
-    const media = s.videoEl;
-    if (!media) return;
-    if (s.retakePreview) set({ retakePreview: null });
-    if (media.paused) {
-      const cuts = getCutRanges(s.words, s.duration, s.manualCuts);
-      const cut = cutRangeAt(media.currentTime, cuts);
-      if (cut) media.currentTime = cut.end + PLAYHEAD_EPSILON_S;
-      if (media.currentTime >= media.duration - 0.05) media.currentTime = 0;
-      void media.play();
-    } else {
-      media.pause();
-    }
-  },
   setExportResult: (exportResult) => {
     const prev = get().exportResult;
     // Updating a result (e.g. recording where it was saved) keeps its file.
@@ -1076,13 +994,13 @@ export const useEditorStore = create<EditorState>((set, get, api) => ({
       nextManualCutId: 1,
       nextBoundaryId: 1,
       gestureActive: false,
-      currentTime: 0,
-      playing: false,
+      ...PLAYBACK_RESET,
       exportResult: null,
       exportOpen: false,
       ...CAPTIONS_INITIAL,
       ...AUDIO_INITIAL,
       ...CLEANUP_INITIAL,
+      ...INSERTIONS_INITIAL,
       ...CLEARED_RETAKE_REVIEW,
     });
   },

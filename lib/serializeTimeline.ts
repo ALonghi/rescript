@@ -20,7 +20,7 @@ import {
   type AafFrameRate,
 } from "@/lib/aaf/patchAaf";
 import { writeBlendProject } from "@/lib/blend/writeBlend";
-import type { FrameRate } from "@/lib/exportArgs";
+import type { FrameRate, HeldRange } from "@/lib/exportArgs";
 import type { TimeRange } from "@/lib/types";
 
 export type TimelineExportFormat =
@@ -71,7 +71,12 @@ export const TIMELINE_FORMATS: {
 ];
 
 export interface TimelineExportOptions {
-  keepRanges: TimeRange[];
+  /**
+   * Kept ranges, with the pauses held around them (lib/insertions.ts). A pause
+   * is a gap in every format but Blender (which holds the frame through it)
+   * and AAF (whose clips sit back to back).
+   */
+  keepRanges: HeldRange[];
   duration: number;
   mediaFileName: string;
   projectName?: string;
@@ -160,21 +165,19 @@ export function buildNleTimeline(options: TimelineExportOptions): Timeline {
     };
   };
 
+  const gap = (seconds: number) => ({
+    kind: "gap" as const,
+    sourceRange: { startTime: ZERO, duration: secondsToRational(seconds, frameRate) },
+  });
+  const items = (kind: "video" | "audio") =>
+    keepRanges.flatMap((r, i) => [
+      ...(r.holdBefore ? [gap(r.holdBefore.seconds)] : []),
+      makeClip(r, i, kind),
+      ...(r.holdAfter ? [gap(r.holdAfter.seconds)] : []),
+    ]);
   const tracks: Timeline["tracks"] = [];
-  if (withVideo) {
-    tracks.push({
-      kind: "video",
-      name: "V1",
-      items: keepRanges.map((r, i) => makeClip(r, i, "video")),
-    });
-  }
-  if (withAudio) {
-    tracks.push({
-      kind: "audio",
-      name: "A1",
-      items: keepRanges.map((r, i) => makeClip(r, i, "audio")),
-    });
-  }
+  if (withVideo) tracks.push({ kind: "video", name: "V1", items: items("video") });
+  if (withAudio) tracks.push({ kind: "audio", name: "A1", items: items("audio") });
   if (tracks.length === 0) {
     throw new Error("Nothing to put on the timeline.");
   }
@@ -320,6 +323,7 @@ export function serializeReaperRpp(options: TimelineExportOptions): string {
 
   let timelinePos = 0;
   keepRanges.forEach((range, index) => {
+    timelinePos += range.holdBefore?.seconds ?? 0;
     const length = Math.max(range.end - range.start, 1 / 120);
     const itemGuid = makeGuid();
     const itemName = `${mediaFileName} ${index + 1}`;
@@ -347,7 +351,7 @@ export function serializeReaperRpp(options: TimelineExportOptions): string {
       `      >`,
       `    >`
     );
-    timelinePos += length;
+    timelinePos += length + (range.holdAfter?.seconds ?? 0);
   });
 
   lines.push(`  >`, `>`);
@@ -387,6 +391,7 @@ export function serializeSamplitudeEdl(options: TimelineExportOptions): string {
 
   let playIn = 0;
   keepRanges.forEach((range, index) => {
+    playIn += Math.round((range.holdBefore?.seconds ?? 0) * rate);
     const lengthSec = Math.max(range.end - range.start, 1 / rate);
     const lengthSamples = Math.max(1, Math.round(lengthSec * rate));
     const recordIn = Math.round(range.start * rate);
@@ -405,7 +410,7 @@ export function serializeSamplitudeEdl(options: TimelineExportOptions): string {
         `"${clipName}"`,
       ].join(" ")
     );
-    playIn = playOut;
+    playIn = playOut + Math.round((range.holdAfter?.seconds ?? 0) * rate);
   });
 
   return lines.join("\n") + "\n";
@@ -415,13 +420,28 @@ export async function serializeTimelineAaf(
   options: TimelineExportOptions
 ): Promise<Blob> {
   return writeAafComposition({
-    keepRanges: options.keepRanges,
+    keepRanges: joinTouching(options.keepRanges),
     duration: options.duration,
     mediaFileName: options.mediaFileName,
     frameRate: options.frameRate,
     withVideo: options.withVideo,
     withAudio: options.withAudio,
   });
+}
+
+/**
+ * The ranges with the splits pauses made joined back up: an AAF's clips sit
+ * back to back, so it leaves pauses out rather than spending its clip budget
+ * on the pieces.
+ */
+export function joinTouching(ranges: readonly HeldRange[]): TimeRange[] {
+  const out: TimeRange[] = [];
+  for (const r of ranges) {
+    const last = out[out.length - 1];
+    if (last && Math.abs(r.start - last.end) < 1e-6) last.end = r.end;
+    else out.push({ start: r.start, end: r.end });
+  }
+  return out;
 }
 
 /**

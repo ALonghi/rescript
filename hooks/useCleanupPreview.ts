@@ -2,7 +2,12 @@
 
 import { useEffect, type RefObject } from "react";
 import { useEditorStore } from "@/lib/store";
-import { selectCleanupRequest, selectFillCurves, selectRenderedCleanup } from "@/lib/audio/cleanupDerived";
+import {
+  pausesPlayRoomTone,
+  selectCleanupRequest,
+  selectFillCurves,
+  selectRenderedCleanup,
+} from "@/lib/audio/cleanupDerived";
 import type { CleanupRequest } from "@/lib/audio/cleanupGraph";
 import { resumePreviewAudio } from "@/lib/audio/previewGain";
 import {
@@ -22,14 +27,14 @@ const DEBOUNCE_MS = 450;
 
 type Job = { key: string; request: CleanupRequest; sample?: { start: number; end: number } };
 
-/** What the settings call for: the clean-up track and the room-tone cycle, each null for none. */
+/** What the settings call for: the clean-up track and the room-tone cycle (mutes or pauses to fill), each null for none. */
 function wanted(s: ReturnType<typeof useEditorStore.getState>): { track: Job | null; room: Job | null } {
   if (!s.videoFile || !s.hasAudio) return { track: null, room: null };
   const rendered = selectRenderedCleanup(s);
   const track = rendered ? { key: JSON.stringify(rendered), request: rendered } : null;
   const request = selectCleanupRequest(s);
   const room =
-    request?.sample && selectFillCurves(s).roomTone
+    request?.sample && (selectFillCurves(s).roomTone || pausesPlayRoomTone(s))
       ? { key: JSON.stringify(request), request, sample: request.sample }
       : null;
   return { track, room };
@@ -230,7 +235,8 @@ export function useCleanupPreview(mediaRef: RefObject<HTMLMediaElement | null>, 
         s.channelStats !== prev.channelStats ||
         s.audioAnalysis !== prev.audioAnalysis ||
         s.words !== prev.words ||
-        s.volumeRegions !== prev.volumeRegions
+        s.volumeRegions !== prev.volumeRegions ||
+        s.insertions !== prev.insertions
       ) {
         schedule();
       }

@@ -6,7 +6,8 @@ import {
   wrapCueLines,
   type Cue,
 } from "./captionCues";
-import { getCutRanges, originalToEdited } from "./edits";
+import { getCutRanges } from "./edits";
+import { editClock, type PlacedInsertion } from "./insertions";
 import { speakerLabel, speakersFromWords } from "./speakers";
 import { groupWordsBySpeaker } from "./transcript";
 import type { SpeakerInfo, TimeRange, Word } from "./types";
@@ -34,6 +35,12 @@ export interface SerializeOptions {
    * times match the media export. Falls back to word-derived cuts when omitted.
    */
   cuts?: TimeRange[];
+  /**
+   * Pauses added to the edit, placed against those cuts
+   * (`placeInsertions`): they push everything after them later, as in the
+   * exported media.
+   */
+  pauses?: readonly PlacedInsertion[];
   /** Named speakers for labels in captions / documents / JSON. */
   speakers?: SpeakerInfo[];
   /** Prefix each speaker turn with its start time (document formats only). */
@@ -323,12 +330,15 @@ function prepareCaptionWords(
     getCutRanges(words, duration > 0 ? duration : Infinity);
 
   const kept = words.filter((w) => isWordKept(w, cuts));
-  if (!editedTimeline || kept.length === 0 || cuts.length === 0) return kept;
+  const pauses = options.pauses ?? [];
+  if (!editedTimeline || kept.length === 0 || (cuts.length === 0 && pauses.length === 0)) return kept;
 
+  // A word starting on a pause's point is said after it; one ending there, before.
+  const clock = editClock(cuts, pauses);
   return kept.map((w) => ({
     ...w,
-    start: originalToEdited(w.start, cuts),
-    end: originalToEdited(w.end, cuts),
+    start: clock.toEdited(w.start, "after"),
+    end: clock.toEdited(w.end, "before"),
   }));
 }
 

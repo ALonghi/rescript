@@ -1,0 +1,209 @@
+/**
+ * The timeline's context menu and what it acts on: hit-testing with pauses
+ * taking room on the track (components/timeline/targets.ts), which entries
+ * apply to each target with their shortcuts and previews, the playhead
+ * shortcuts, and carrying a choice out (components/timeline/timelineMenu.ts).
+ * Run: bun tests/timeline-menu-test.ts
+ */
+import { trackScale } from "../components/timeline/geometry";
+import { targetSpanX, timelineTargetAt, wordChipAt, type TargetScene } from "../components/timeline/targets";
+import {
+  playheadCommand,
+  runTimelineCommand,
+  timelineMenu,
+  type MenuEntry,
+  type MenuState,
+  type TimelineActions,
+} from "../components/timeline/timelineMenu";
+import { getClipSegments, getCutRanges, getKeepRanges } from "../lib/edits";
+import { placeInsertions, trackClock } from "../lib/insertions";
+import type { Insertion, SceneBoundary, Word } from "../lib/types";
+
+function assert(cond: unknown, msg: string): asserts cond {
+  if (!cond) throw new Error(msg);
+}
+function eq<T>(a: T, b: T, msg: string) {
+  assert(JSON.stringify(a) === JSON.stringify(b), `${msg}: ${JSON.stringify(a)} vs ${JSON.stringify(b)}`);
+}
+
+const word = (id: number, start: number, end: number, deleted = false): Word => ({
+  id,
+  text: `w${id}`,
+  start,
+  end,
+  speaker: 0,
+  deleted,
+});
+const pause = (id: number, at: number, duration: number): Insertion => ({ id, at, duration, fill: { kind: "pause" } });
+
+// 10 s of media: words every second, word 5 (4–5 s) cut, a split at 7 s, a 1 s pause at 2.5 s.
+const DURATION = 10;
+const words = [
+  word(1, 0.2, 0.9),
+  word(2, 1.1, 1.9),
+  word(3, 2.6, 3.4),
+  word(4, 3.5, 3.9),
+  word(5, 4, 5, true),
+  word(6, 5.2, 6.8),
+  word(7, 7.1, 7.9),
+  word(8, 8.2, 9.5),
+];
+const sceneBoundaries: SceneBoundary[] = [{ id: 1, time: 7 }];
+const cuts = getCutRanges(words, DURATION, []);
+const keeps = getKeepRanges(cuts, DURATION);
+const clips = getClipSegments(keeps, sceneBoundaries);
+const pauses = placeInsertions([pause(1, 2.5, 1)], cuts, DURATION);
+const PPS = 100;
+const scale = trackScale(trackClock(pauses, DURATION), PPS);
+const scene: TargetScene = { scale, words, clips, cuts, splits: sceneBoundaries };
+
+const base: Omit<MenuState, "target"> = {
+  words,
+  clips,
+  cuts,
+  sceneBoundaries,
+  pauses,
+  regions: [],
+  duration: DURATION,
+  playhead: 1.5,
+};
+const ids = (entries: MenuEntry[]) => entries.map((e) => (e.kind === "separator" ? "|" : e.kind === "item" ? e.id : e.kind));
+
+// --- hit-testing over a track with a pause on it ---------------------------------
+{
+  eq(cuts, [{ start: 4, end: 5 }], "the cut");
+  eq(timelineTargetAt(260, "track", scene), { kind: "pause", id: 1 }, "the pause's block, in any lane");
+  eq(timelineTargetAt(300, "words", scene).kind, "pause", "its block in the word lane too");
+  const clip = timelineTargetAt(150, "track", scene);
+  assert(clip.kind === "clip" && clip.index === 0 && Math.abs(clip.time - 1.5) < 1e-9, "a clip before the pause");
+  const later = timelineTargetAt(400, "track", scene);
+  assert(later.kind === "clip" && Math.abs(later.time - 3) < 1e-9, "past the pause: 1 s earlier in the media");
+  const cut = timelineTargetAt(560, "track", scene);
+  assert(cut.kind === "cut" && cut.index === 0, "the cut, shifted by the pause");
+  const split = timelineTargetAt(803, "track", scene);
+  assert(split.kind === "split" && split.id === 1, "a split, within reach");
+  assert(timelineTargetAt(803, "words", scene).kind !== "split", "splits are hit on the track lane");
+  eq(wordChipAt(140, scene)?.id, 2, "a word chip");
+  eq(wordChipAt(370, scene)?.id, 3, "a chip past the pause");
+  const empty = timelineTargetAt(1200, "track", scene);
+  assert(empty.kind === "empty", "past the end");
+  eq(targetSpanX({ kind: "pause", id: 1 }, scene), { left: 250, width: 100 }, "a pause's span");
+  eq(targetSpanX({ kind: "clip", index: 0, time: 1 }, scene), { left: 0, width: 500 }, "a clip's span (through its pause)");
+}
+
+// --- which entries apply ----------------------------------------------------------
+{
+  const clipMenu = timelineMenu({ ...base, target: { kind: "clip", index: 0, time: 0.5 } });
+  eq(
+    ids(clipMenu),
+    ["split", "lengths", "|", "trim-start", "trim-end", "|", "volume", "mute", "bleep", "|", "delete-clip"],
+    "a clip with the playhead in it"
+  );
+  const split = clipMenu[0];
+  assert(split.kind === "item" && split.command.type === "split" && split.command.at === 0.2, "split at the nearer word edge");
+  const del = clipMenu[clipMenu.length - 1];
+  assert(del.kind === "item" && del.destructive && del.shortcut === "⌫", "delete: destructive, ⌫");
+  eq(del.kind === "item" ? del.preview : null, { kind: "cut", ranges: [{ start: 0, end: 4 }] }, "delete previews the cut");
+  const trim = clipMenu.find((e) => e.kind === "item" && e.id === "trim-start");
+  eq(trim?.kind === "item" ? trim.command : null, { type: "trim", edge: "in", from: 0, to: 1.5 }, "trim start to the playhead");
+  eq(trim?.kind === "item" ? trim.shortcut : null, "Q", "trim start: Q");
+
+  const outside = timelineMenu({ ...base, playhead: 6, target: { kind: "clip", index: 0, time: 0.5 } });
+  assert(!ids(outside).includes("trim-start"), "no trims when the playhead isn't in the clip");
+  const inPause = timelineMenu({ ...base, playhead: null, target: { kind: "clip", index: 0, time: 0.5 } });
+  assert(!ids(inPause).includes("trim-start"), "no trims while the playhead is in a pause");
+
+  // Lengths add a pause between words, at the nearer edge.
+  const lengths = clipMenu[1];
+  assert(lengths.kind === "lengths" && lengths.shortcut === "P", "pause lengths, P");
+  eq(lengths.kind === "lengths" ? lengths.options.map((o) => o.command) : [], [
+    { type: "add-pause", at: 0.2, seconds: 0.5 },
+    { type: "add-pause", at: 0.2, seconds: 1 },
+    { type: "add-pause", at: 0.2, seconds: 2 },
+  ], "add-pause commands");
+
+  eq(ids(timelineMenu({ ...base, target: { kind: "pause", id: 1 } })), ["lengths", "|", "delete-pause"], "a pause");
+  const lengthsOfPause = timelineMenu({ ...base, target: { kind: "pause", id: 1 } })[0];
+  eq(
+    lengthsOfPause.kind === "lengths" ? lengthsOfPause.options.map((o) => [o.seconds, o.current]) : [],
+    [[0.5, false], [1, true], [2, false]],
+    "its own length checked"
+  );
+
+  eq(ids(timelineMenu({ ...base, target: { kind: "cut", index: 0, time: 4.5 } })), ["restore"], "a cut");
+  eq(ids(timelineMenu({ ...base, target: { kind: "split", id: 1, time: 7 } })), ["lengths", "|", "join"], "a split");
+  eq(
+    ids(timelineMenu({ ...base, target: { kind: "word", wordId: 2, time: 1.2 } })),
+    ["split", "lengths", "|", "volume", "mute", "bleep", "|", "delete-word"],
+    "a kept word"
+  );
+  eq(ids(timelineMenu({ ...base, target: { kind: "word", wordId: 5, time: 4.5 } })), ["restore-word"], "a cut word");
+  eq(timelineMenu({ ...base, target: { kind: "empty", time: 11 } }), [], "nothing past the end");
+  eq(timelineMenu({ ...base, target: { kind: "pause", id: 99 } }), [], "a pause that's gone");
+
+  // A pause sitting on a split offers the join too.
+  const onSplit = placeInsertions([pause(2, 7, 1)], cuts, DURATION);
+  eq(ids(timelineMenu({ ...base, pauses: onSplit, target: { kind: "pause", id: 2 } })), ["lengths", "|", "join", "|", "delete-pause"], "pause on a split");
+}
+
+// --- sound on a clip: stepper, mute, bleep ----------------------------------------------
+{
+  const range = { start: 0, end: 4 };
+  const muted = timelineMenu({
+    ...base,
+    regions: [{ id: 1, start: 0, end: 4, gainDb: 0, muted: true }],
+    target: { kind: "clip", index: 0, time: 0.5 },
+  });
+  const mute = muted.find((e) => e.kind === "item" && e.id === "mute");
+  assert(mute?.kind === "item" && mute.checked, "mute checked when the clip is muted");
+  eq(mute.command, { type: "range-volume", range, change: { gainDb: 0, muted: false } }, "unmutes");
+  const vol = timelineMenu({
+    ...base,
+    regions: [{ id: 1, start: 0, end: 4, gainDb: 12, muted: false }],
+    target: { kind: "clip", index: 0, time: 0.5 },
+  }).find((e) => e.kind === "volume");
+  assert(vol?.kind === "volume" && vol.up === null && vol.down !== null, "louder disabled at the top");
+  eq(vol.down, { type: "range-volume", range, change: { gainDb: 11, muted: false } }, "a decibel down");
+}
+
+// --- the playhead shortcuts ---------------------------------------------------------------
+{
+  const s = { words, clips, pauses, currentTime: 1.5, pausePlayhead: null };
+  eq(playheadCommand("p", { ...s, currentTime: 2.2 }), { type: "add-pause", at: 2.2, seconds: 1 }, "P between words");
+  eq(playheadCommand("p", { ...s, currentTime: 1.2 }), { type: "add-pause", at: 1.1, seconds: 1 }, "P inside a word: its edge");
+  eq(playheadCommand("p", { ...s, pausePlayhead: { id: 1 } }), { type: "add-pause", at: 2.5, seconds: 1 }, "P in a pause lengthens it");
+  eq(playheadCommand("q", s), { type: "trim", edge: "in", from: 0, to: 1.5 }, "Q");
+  eq(playheadCommand("w", s), { type: "trim", edge: "out", from: 4, to: 1.5 }, "W");
+  eq(playheadCommand("q", { ...s, currentTime: 4.5 }), null, "Q in a cut: nothing");
+  eq(playheadCommand("w", { ...s, pausePlayhead: { id: 1 } }), null, "W in a pause: nothing");
+}
+
+// --- carrying a choice out ----------------------------------------------------------------------
+{
+  const calls: string[] = [];
+  const log =
+    (name: string) =>
+    (...args: unknown[]) => {
+      calls.push(`${name}(${args.map((a) => JSON.stringify(a)).join(",")})`);
+      return true as never;
+    };
+  const actions = new Proxy({} as TimelineActions, { get: (_, key) => log(String(key)) });
+  runTimelineCommand({ type: "delete-clip", index: 2 }, actions);
+  runTimelineCommand({ type: "add-pause", at: 3, seconds: 2 }, actions);
+  runTimelineCommand({ type: "word-volume", id: 4, change: { gainDb: 0, muted: true, bleep: true } }, actions);
+  runTimelineCommand({ type: "restore-cut", index: 0 }, actions);
+  eq(
+    calls,
+    [
+      "setSelectedClipIndex(2)",
+      "deleteSelectedClip()",
+      "addPause(3,2)",
+      'setWordsVolume([4],{"gainDb":0,"muted":true,"bleep":true})',
+      "setSelectedCutIndex(0)",
+      "restoreSelectedCut()",
+    ],
+    "through the store's actions"
+  );
+}
+
+console.log("ALL TIMELINE MENU TESTS PASSED");

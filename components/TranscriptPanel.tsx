@@ -53,6 +53,9 @@ import RetakeReviewPanel from "./retakes/RetakeReviewPanel";
 import { RETAKE_KEEP_UNDERLINE, retakeWordClass, underlinesOwnText } from "./retakes/retakeStyles";
 import { useRetakeTranscriptMarks } from "@/hooks/useRetakeTranscriptMarks";
 import { useAudioTranscriptMarks } from "@/hooks/useAudioTranscriptMarks";
+import { selectPlacedInsertions } from "@/lib/editPlan";
+import { mapPausesToWords } from "@/lib/insertions";
+import TranscriptPauseMark from "./TranscriptPauseMark";
 
 const WordSpan = memo(function WordSpan({
   word,
@@ -170,6 +173,12 @@ export default function TranscriptPanel() {
 
   // Splits get a joinable edit boundary in the transcript, like the timeline's
   // marker. Splits at the edge of a skipped region are inert and hidden in both.
+  // Pauses the edit adds sit in front of the word they come before (the next one shown).
+  const placedPauses = useEditorStore(selectPlacedInsertions);
+  const pausesBeforeWordId = useMemo(
+    () => mapPausesToWords(showDeleted ? words : words.filter((w) => !cutOutIds.has(w.id)), placedPauses),
+    [words, placedPauses, showDeleted, cutOutIds]
+  );
   const splitBeforeWordId = useMemo(
     () =>
       mapSplitsToWords(
@@ -531,6 +540,7 @@ export default function TranscriptPanel() {
                         const mark = retakeMarks?.get(w.id);
                         return (
                           <React.Fragment key={w.id}>
+                            {pausesBeforeWordId.get(w.id)?.map((p) => <TranscriptPauseMark key={`pause-${p.id}`} pause={p} />)}
                             {split && (
                               <SplitMarker boundaryId={split.id} onJoin={removeSceneBoundary} />
                             )}

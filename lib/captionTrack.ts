@@ -43,7 +43,8 @@ import {
   type FrameSize,
 } from "./captionStyle";
 import { isDisfluencyPlaceholder } from "./disfluencies";
-import type { TimeRange, Word } from "./types";
+import { editClock, placeInsertions, type PlacedInsertion } from "./insertions";
+import type { Insertion, TimeRange, Word } from "./types";
 
 /** Whether any of `text` falls back to `font` under `style`. */
 function fontNeeded(text: string, style: CaptionStyle, font: RunFont): boolean {
@@ -73,49 +74,10 @@ const LINGER = 0.4;
 const MAX_CUE_DURATION: Record<1 | 2, number> = { 1: 2.5, 2: 5 };
 
 /**
- * `originalToEdited` and "is this inside a cut" for many times at once:
- * binary search over prefix sums instead of a scan of every cut per word,
- * which matters once "Remove silences" has left thousands of cuts.
- * Same results as `originalToEdited` / `cutRangeAt` in lib/edits.ts.
+ * `originalToEdited` and "is this inside a cut" for many times at once, with
+ * the edit's pauses added (lib/insertions.ts `editClock`, which is this).
  */
-export function editedClock(cuts: TimeRange[]) {
-  const sorted = [...cuts].sort((a, b) => a.start - b.start);
-  const removedBefore: number[] = [];
-  let total = 0;
-  for (const c of sorted) {
-    removedBefore.push(total);
-    total += c.end - c.start;
-  }
-  /** Index of the last cut starting at or before `t`, or -1. */
-  const lastStartingBy = (t: number) => {
-    let lo = 0;
-    let hi = sorted.length - 1;
-    let found = -1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      if (sorted[mid].start <= t) {
-        found = mid;
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
-      }
-    }
-    return found;
-  };
-  return {
-    toEdited(t: number): number {
-      const i = lastStartingBy(t);
-      if (i < 0) return Math.max(0, t);
-      const c = sorted[i];
-      const removed = removedBefore[i] + Math.min(c.end, t) - c.start;
-      return Math.max(0, t - removed);
-    },
-    inCut(t: number): boolean {
-      const i = lastStartingBy(t);
-      return i >= 0 && t < sorted[i].end;
-    },
-  };
-}
+export { editClock as editedClock } from "./insertions";
 
 /**
  * The words captions show, on the edited timeline: not deleted, not a `...`
@@ -125,9 +87,9 @@ export function editedClock(cuts: TimeRange[]) {
 export function captionWords(
   words: Word[],
   cuts: TimeRange[],
-  { uppercase = false }: { uppercase?: boolean } = {}
+  { uppercase = false, pauses = [] }: { uppercase?: boolean; pauses?: readonly PlacedInsertion[] } = {}
 ): CaptionWord[] {
-  const clock = editedClock(cuts);
+  const clock = editClock(cuts, pauses);
   const out: CaptionWord[] = [];
   for (const w of words) {
     if (w.deleted || isDisfluencyPlaceholder(w.text)) continue;
@@ -136,8 +98,8 @@ export function captionWords(
     if (clock.inCut((w.start + w.end) / 2)) continue;
     out.push({
       text: uppercase ? text.toLocaleUpperCase() : text,
-      start: clock.toEdited(w.start),
-      end: clock.toEdited(w.end),
+      start: clock.toEdited(w.start, "after"),
+      end: clock.toEdited(w.end, "before"),
       speaker: w.speaker,
       sourceStart: w.start,
       sourceEnd: w.end,
@@ -212,9 +174,10 @@ export function buildCaptionTrack(
   words: Word[],
   cuts: TimeRange[],
   style: CaptionStyle,
-  frame: FrameSize
+  frame: FrameSize,
+  pauses: readonly PlacedInsertion[] = []
 ): CaptionTrack {
-  const kept = captionWords(words, cuts, style);
+  const kept = captionWords(words, cuts, { uppercase: style.uppercase, pauses });
   const allText = kept.map((w) => w.text).join("");
   const layout = captionCueLayout(style, frame, { wide: hasWideChars(allText) });
   const cues = buildCues(splitLongWords(kept, layout.lineChars), layout);
@@ -267,13 +230,12 @@ export function captionBurnIn(
   words: Word[],
   cuts: TimeRange[],
   style: CaptionStyle,
-  frame: FrameSize
+  frame: FrameSize,
+  pauses: readonly PlacedInsertion[] = []
 ): CaptionBurnIn | null {
   if (!(frame.width >= 2 && frame.height >= 2)) return null;
-  const track = buildCaptionTrack(words, cuts, style, {
-    width: Math.round(frame.width),
-    height: Math.round(frame.height),
-  });
+  const size = { width: Math.round(frame.width), height: Math.round(frame.height) };
+  const track = buildCaptionTrack(words, cuts, style, size, pauses);
   return track.cues.length > 0 ? { style, track } : null;
 }
 
@@ -282,15 +244,18 @@ export function captionBurnIn(
  * out for the source frame — or null when they're off or there's no video.
  */
 export function exportCaptions(
-  { captions, words }: { captions: CaptionSettings; words: Word[] },
+  {
+    captions,
+    words,
+    insertions = [],
+    duration = 0,
+  }: { captions: CaptionSettings; words: Word[]; insertions?: Insertion[]; duration?: number },
   cuts: TimeRange[],
   video: { videoWidth: number; videoHeight: number } | null
 ): CaptionBurnIn | null {
   if (!captions.enabled || !video) return null;
-  return captionBurnIn(words, cuts, captions.style, {
-    width: video.videoWidth,
-    height: video.videoHeight,
-  });
+  const frame = { width: video.videoWidth, height: video.videoHeight };
+  return captionBurnIn(words, cuts, captions.style, frame, placeInsertions(insertions, cuts, duration));
 }
 
 /**

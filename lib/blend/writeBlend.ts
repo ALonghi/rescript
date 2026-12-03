@@ -18,8 +18,7 @@
  */
 
 import { BlendFile, StructView, truncateUtf8, type BlendBlock } from "./blendFile";
-import type { FrameRate } from "../exportArgs";
-import type { TimeRange } from "../types";
+import type { FrameRate, HeldRange } from "../exportArgs";
 
 const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
 const SCAFFOLD_URL = `${BASE_PATH}/vendor/blend/scaffold.blend`;
@@ -37,7 +36,8 @@ const AUDIO_ONLY_FRAME_RATE: FrameRate = { num: 1000, den: 1 };
 const LINK_POINTERS = new Set(["next", "prev", "seq1", "seq2", "seq3"]);
 
 export interface BlendExportInput {
-  keepRanges: TimeRange[];
+  /** Kept ranges; a pause held around one holds its frame here too (lib/insertions.ts). */
+  keepRanges: HeldRange[];
   /** Original media duration in seconds. */
   duration: number;
   mediaFileName: string;
@@ -78,7 +78,7 @@ export interface BlendTimelinePlan {
  * streams ends, and the encoder rounds that onto the output frame grid.
  */
 export function planBlendStrips(
-  keepRanges: TimeRange[],
+  keepRanges: HeldRange[],
   rate: FrameRate,
   sourceFrames: number,
   withAudio: boolean
@@ -88,6 +88,8 @@ export function planBlendStrips(
   const clips: BlendStripPlan[] = [];
   let elapsed = 0; // concat's output position, in fractional frames
   for (const r of keepRanges) {
+    // A pause opening the edit leaves the timeline empty until the first clip.
+    elapsed += (r.holdBefore?.seconds ?? 0) * fps;
     const start = Number(r.start.toFixed(3));
     const end = Number(r.end.toFixed(3));
     const sourceIn = Math.max(0, firstFrameAtOrAfter(start));
@@ -103,7 +105,8 @@ export function planBlendStrips(
       soundIn: start * fps,
       soundFrames: Math.floor(audioFrames + 1e-6),
     });
-    elapsed += Math.max(frames, audioFrames);
+    // A pause after it: the clip's last frame stays up through it (`holdFrames`, below).
+    elapsed += Math.max(frames, audioFrames) + (r.holdAfter?.seconds ?? 0) * fps;
   }
   const length = Math.ceil(elapsed - 1e-6);
   // Each clip's last frame stays up until the next clip with video starts.

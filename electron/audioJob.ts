@@ -6,7 +6,7 @@
  * curve and target (`parseAudioRequest`), never a path or an argument.
  */
 import { open, unlink, writeFile } from "node:fs/promises";
-import { progressRatio, type TimeRange } from "../lib/exportArgs";
+import { progressRatio, type HeldRange } from "../lib/exportArgs";
 import type { AudioRequest } from "../lib/audio/exportGraph";
 import { prepareAudioGraph, type PreparedAudio } from "../lib/audio/exportJob";
 import { floatWavHeader } from "../lib/audio/wav";
@@ -29,7 +29,7 @@ export interface NativeAudioOptions {
   bin: string;
   /** The source on disk. */
   input: string;
-  keepRanges: TimeRange[];
+  keepRanges: HeldRange[];
   editedDuration: number;
   request: AudioRequest | undefined;
   /** A fresh temp path with the given extension. */
