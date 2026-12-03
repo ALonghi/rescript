@@ -94,7 +94,7 @@ const ICONS: Record<MenuItemId, LucideIcon> = {
 };
 
 /** What `aria-keyshortcuts` names a shortcut glyph as. */
-const ARIA_KEYS: Record<string, string> = { "⌫": "Backspace", "⇧/": "Shift+?", "↵": "Enter" };
+const ARIA_KEYS: Record<string, string> = { "⌫": "Backspace", "⇧/": "Shift+?", "↵": "Enter", "⇧M": "Shift+M", "⇧B": "Shift+B" };
 
 /** Every focusable control in the menu, in reading order. */
 const FOCUSABLE = "[data-menu-focus]:not(:disabled)";

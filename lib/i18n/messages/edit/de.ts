@@ -68,4 +68,11 @@ export const editDe: Record<EditMessageKey, string> = {
   "chapters.untitled": "Kapitel {n}",
   "chapters.intro": "Intro",
   "transcript.copied": "Kopie: {text}",
+  "export.carriesFcpx": "Geschwindigkeit wird als Retime übertragen, Pausen als Lücken, Marker als Kapitelmarker.",
+  "export.carriesPremiere": "Geschwindigkeit wird als Zeitverzerrung übertragen, Pausen als Lücken, Marker in der Sequenz.",
+  "export.carriesResolve": "Geschwindigkeit wird als Retime übertragen, Pausen als Lücken, Marker in der Timeline.",
+  "export.carriesReaper": "Geschwindigkeit wird als Abspielrate jedes Items übertragen (Tonhöhe bleibt), Pausen als Lücken, Marker als Projektmarker.",
+  "export.carriesAaf": "Pausen werden als Füller übertragen. Geschwindigkeit nicht: Ein schnellerer oder langsamerer Clip behält Position und Länge und läuft mit 1×. Keine Marker.",
+  "export.carriesSamplitude": "Pausen werden zu Lücken. Geschwindigkeit wird nicht übertragen: Ein schnellerer oder langsamerer Clip behält Position und Länge und läuft mit 1×. Keine Marker.",
+  "export.carriesBlender": "Pausen halten das Bild. Geschwindigkeit wird nicht übertragen: Ein schnellerer oder langsamerer Clip behält Position und Länge und läuft mit 1×. Keine Marker.",
 };

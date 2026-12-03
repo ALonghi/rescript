@@ -70,6 +70,13 @@ export const editEn = {
   "chapters.untitled": "Chapter {n}",
   "chapters.intro": "Intro",
   "transcript.copied": "Copy: {text}",
+  "export.carriesFcpx": "Speed travels as retimed clips, pauses as gaps, markers as chapter markers.",
+  "export.carriesPremiere": "Speed travels as Time Remap, pauses as gaps, markers on the sequence.",
+  "export.carriesResolve": "Speed travels as Time Remap, pauses as gaps, markers on the timeline.",
+  "export.carriesReaper": "Speed travels as each item’s play rate (pitch kept), pauses as gaps, markers as project markers.",
+  "export.carriesAaf": "Pauses travel as filler. Speed doesn’t: a faster or slower clip keeps its place and length, playing at 1×. No markers.",
+  "export.carriesSamplitude": "Pauses leave gaps. Speed doesn’t travel: a faster or slower clip keeps its place and length, playing at 1×. No markers.",
+  "export.carriesBlender": "Pauses hold the frame. Speed doesn’t travel: a faster or slower clip keeps its place and length, playing at 1×. No markers.",
 } as const;
 
 export type EditMessageKey = keyof typeof editEn;

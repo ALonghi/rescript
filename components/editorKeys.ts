@@ -9,8 +9,8 @@
  *   or end to it, M adds a marker.
  * - Selection: I and O set a range's in and out at the playhead, X takes
  *   the clip under it, Esc lets go.
- * - On the selection: ⌫ deletes, D duplicates, Return names the selected
- *   marker.
+ * - On the selection: ⌫ deletes, D duplicates, ⇧M mutes and ⇧B bleeps it
+ *   (again: back on), Return names the selected marker.
  * - / plays the selection round and round; ? (⇧/) plays around it.
  */
 import type { ClipAction } from "./timeline/clipActions";
@@ -72,6 +72,8 @@ export function editorKeyAction(e: KeyPress, place: KeyPlace): EditorKey | null 
   // By the character typed, so a layout that types "/" with Shift still plays the range.
   if (e.key === "/") return { kind: "clip", action: "play-range" };
   if (e.key === "?") return { kind: "clip", action: "play-around" };
+  if (e.shiftKey && (e.key === "M" || e.key === "m")) return { kind: "clip", action: "mute" };
+  if (e.shiftKey && (e.key === "B" || e.key === "b")) return { kind: "clip", action: "bleep" };
   const letter = LETTERS[e.key.toLowerCase()];
   return letter ? { kind: "clip", action: letter } : null;
 }

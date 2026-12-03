@@ -68,4 +68,11 @@ export const editIt: Record<EditMessageKey, string> = {
   "chapters.untitled": "Capitolo {n}",
   "chapters.intro": "Intro",
   "transcript.copied": "Copia: {text}",
+  "export.carriesFcpx": "La velocità passa come clip riscalate, le pause come spazi vuoti, i marcatori come marcatori di capitolo.",
+  "export.carriesPremiere": "La velocità passa come Rimappatura tempo, le pause come spazi vuoti, i marcatori sulla sequenza.",
+  "export.carriesResolve": "La velocità passa come Retime, le pause come spazi vuoti, i marcatori sulla timeline.",
+  "export.carriesReaper": "La velocità passa come velocità di riproduzione di ogni elemento (tonalità mantenuta), le pause come spazi vuoti, i marcatori come marcatori di progetto.",
+  "export.carriesAaf": "Le pause passano come riempitivo. La velocità no: una clip più veloce o più lenta mantiene posizione e durata, riprodotta a 1×. Nessun marcatore.",
+  "export.carriesSamplitude": "Le pause lasciano spazi vuoti. La velocità non passa: una clip più veloce o più lenta mantiene posizione e durata, riprodotta a 1×. Nessun marcatore.",
+  "export.carriesBlender": "Le pause fermano il fotogramma. La velocità non passa: una clip più veloce o più lenta mantiene posizione e durata, riprodotta a 1×. Nessun marcatore.",
 };

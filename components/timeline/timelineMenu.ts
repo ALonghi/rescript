@@ -26,6 +26,7 @@ import {
   baseRange,
   insertionRange,
   rangeParts,
+  rangeSoundSpans,
   rangeTrack,
   type RangeParts,
   type TrackRange,
@@ -138,6 +139,8 @@ export const SHORTCUTS = {
   playRange: "/",
   playAround: "⇧/",
   rename: "↵",
+  mute: "⇧M",
+  bleep: "⇧B",
 } as const;
 
 /** A volume stepper's step, dB (as on a change's own popover). */
@@ -179,8 +182,8 @@ function soundEntries(
       down: db <= VOLUME_MIN_DB && !level.muted ? null : step(-1),
       up: db >= VOLUME_MAX_DB && !level.muted ? null : step(1),
     },
-    { kind: "item", id: "mute", checked: muted, command: apply(muted ? UNMUTE : MUTE) },
-    { kind: "item", id: "bleep", checked: bleeped, command: apply(bleeped ? UNMUTE : BLEEP) },
+    { kind: "item", id: "mute", shortcut: SHORTCUTS.mute, checked: muted, command: apply(muted ? UNMUTE : MUTE) },
+    { kind: "item", id: "bleep", shortcut: SHORTCUTS.bleep, checked: bleeped, command: apply(bleeped ? UNMUTE : BLEEP) },
   ];
 }
 
@@ -220,16 +223,6 @@ export function rangeRate(clock: TrackClock, parts: RangeParts): number | null {
   return rates.length > 0 && rates.every((r) => Math.abs(r - rates[0]) < 1e-3) ? rates[0] : null;
 }
 
-/** What a range sounds like: the recording's stretch, and what the copies in it play. */
-function soundSpans(parts: RangeParts): TimeRange[] {
-  const spans: TimeRange[] = parts.base ? [parts.base] : [];
-  for (const c of parts.inserts) {
-    const i = c.span.insertion;
-    if (isCopy(i)) spans.push({ start: i.fill.start + c.from * i.fill.rate, end: i.fill.start + c.to * i.fill.rate });
-  }
-  return spans;
-}
-
 function speedEntry(range: TrackRange, current: number | null): MenuEntry {
   return {
     kind: "speed",
@@ -255,7 +248,7 @@ function rangeEntries(state: MenuState, range: TrackRange): MenuEntry[] {
   const base = parts.base;
   const anyCut = !!base && cuts.some((c) => c.end > base.start + EPS && c.start < base.end - EPS);
   const plays = end - start > 1e-3;
-  const sound = soundSpans(parts);
+  const sound = rangeSoundSpans(parts);
   const media = sound.length > 0;
   return tidy([
     ...(plays

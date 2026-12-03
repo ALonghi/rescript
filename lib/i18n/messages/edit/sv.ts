@@ -68,4 +68,11 @@ export const editSv: Record<EditMessageKey, string> = {
   "chapters.untitled": "Kapitel {n}",
   "chapters.intro": "Intro",
   "transcript.copied": "Kopia: {text}",
+  "export.carriesFcpx": "Hastighet följer med som omtajmade klipp, pauser som luckor, markörer som kapitelmarkörer.",
+  "export.carriesPremiere": "Hastighet följer med som Time Remap, pauser som luckor, markörer i sekvensen.",
+  "export.carriesResolve": "Hastighet följer med som Retime, pauser som luckor, markörer i tidslinjen.",
+  "export.carriesReaper": "Hastighet följer med som varje objekts uppspelningshastighet (tonhöjden behålls), pauser som luckor, markörer som projektmarkörer.",
+  "export.carriesAaf": "Pauser följer med som utfyllnad. Hastighet gör det inte: ett snabbare eller långsammare klipp behåller plats och längd och spelas i 1×. Inga markörer.",
+  "export.carriesSamplitude": "Pauser blir luckor. Hastighet följer inte med: ett snabbare eller långsammare klipp behåller plats och längd och spelas i 1×. Inga markörer.",
+  "export.carriesBlender": "Pauser fryser bilden. Hastighet följer inte med: ett snabbare eller långsammare klipp behåller plats och längd och spelas i 1×. Inga markörer.",
 };

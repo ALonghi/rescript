@@ -68,4 +68,11 @@ export const editPt: Record<EditMessageKey, string> = {
   "chapters.untitled": "Capítulo {n}",
   "chapters.intro": "Intro",
   "transcript.copied": "Cópia: {text}",
+  "export.carriesFcpx": "A velocidade vai como clipes reajustados, as pausas como lacunas e os marcadores como marcadores de capítulo.",
+  "export.carriesPremiere": "A velocidade vai como Remapeamento de tempo, as pausas como lacunas e os marcadores na sequência.",
+  "export.carriesResolve": "A velocidade vai como Retime, as pausas como lacunas e os marcadores na timeline.",
+  "export.carriesReaper": "A velocidade vai como a taxa de reprodução de cada item (tom mantido), as pausas como lacunas e os marcadores como marcadores do projeto.",
+  "export.carriesAaf": "As pausas vão como preenchimento. A velocidade não: um clipe mais rápido ou mais lento mantém posição e duração, tocando a 1×. Sem marcadores.",
+  "export.carriesSamplitude": "As pausas deixam lacunas. A velocidade não vai: um clipe mais rápido ou mais lento mantém posição e duração, tocando a 1×. Sem marcadores.",
+  "export.carriesBlender": "As pausas congelam o quadro. A velocidade não vai: um clipe mais rápido ou mais lento mantém posição e duração, tocando a 1×. Sem marcadores.",
 };

@@ -68,4 +68,11 @@ export const editEs: Record<EditMessageKey, string> = {
   "chapters.untitled": "Capítulo {n}",
   "chapters.intro": "Intro",
   "transcript.copied": "Copia: {text}",
+  "export.carriesFcpx": "La velocidad pasa como clips reajustados, las pausas como huecos y los marcadores como marcadores de capítulo.",
+  "export.carriesPremiere": "La velocidad pasa como Reasignación de tiempo, las pausas como huecos y los marcadores en la secuencia.",
+  "export.carriesResolve": "La velocidad pasa como Retime, las pausas como huecos y los marcadores en la línea de tiempo.",
+  "export.carriesReaper": "La velocidad pasa como la tasa de reproducción de cada ítem (con el tono intacto), las pausas como huecos y los marcadores como marcadores del proyecto.",
+  "export.carriesAaf": "Las pausas pasan como relleno. La velocidad no: un clip más rápido o más lento conserva su posición y duración, a 1×. Sin marcadores.",
+  "export.carriesSamplitude": "Las pausas dejan huecos. La velocidad no pasa: un clip más rápido o más lento conserva su posición y duración, a 1×. Sin marcadores.",
+  "export.carriesBlender": "Las pausas congelan el fotograma. La velocidad no pasa: un clip más rápido o más lento conserva su posición y duración, a 1×. Sin marcadores.",
 };

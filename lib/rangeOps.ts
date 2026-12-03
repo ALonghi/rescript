@@ -171,8 +171,10 @@ export function deleteRange(s: RangeEditState, range: TrackRange): RangeEdit | n
 /** Restore: whatever's cut inside the range comes back. */
 export function restoreRange(s: RangeEditState, range: TrackRange): RangeEdit | null {
   const r = resolve(s, range);
-  if (!r?.parts.base) return null;
-  const result = restoreRangesResult(s.words, s.manualCuts, [r.parts.base], s.nextManualCutId);
+  const base = r?.parts.base;
+  // Nothing cut in it: nothing to restore (and no empty undo step).
+  if (!base || !r.scene.cuts.some((c) => c.end > base.start + EPS && c.start < base.end - EPS)) return null;
+  const result = restoreRangesResult(s.words, s.manualCuts, [base], s.nextManualCutId);
   if (!result) return null;
   return { words: result.words, manualCuts: result.manualCuts, nextManualCutId: result.nextCutId };
 }

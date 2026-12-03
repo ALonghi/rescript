@@ -15,7 +15,7 @@ import {
 } from "@/lib/serializeTimeline";
 import { useEditorStore } from "@/lib/store";
 import { useI18n } from "../I18nProvider";
-import { TIMELINE_HELP_KEY } from "./options";
+import { TIMELINE_CARRIES_KEY, TIMELINE_HELP_KEY } from "./options";
 
 /** The edit and the project, as the timeline export needs them. */
 export interface TimelineTabProject {
@@ -139,7 +139,7 @@ export default function TimelineTab({
           </div>
         )}
         <p className="text-xs text-zinc-500 dark:text-zinc-400">
-          {t("export.timelineHelp")} {t(TIMELINE_HELP_KEY[format])}
+          {t("export.timelineHelp")} {t(TIMELINE_HELP_KEY[format])} {t(TIMELINE_CARRIES_KEY[format])}
         </p>
         {aafOverCap && (
           <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">

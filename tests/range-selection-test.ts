@@ -110,6 +110,7 @@ const span = (r: TrackRange | null) => (r ? rangeTrack(clock, r) : null);
   };
   eq(["i", "o", "x", "d", "m", "s", "p", "q", "w"].map((k) => action(press(k))), ["mark-in", "mark-out", "select-clip", "duplicate", "add-marker", "split", "add-pause", "trim-start", "trim-end"], "letters");
   eq(action(press("I", { shiftKey: true })), "mark-in", "with Shift too");
+  eq([action(press("M", { shiftKey: true })), action(press("B", { shiftKey: true })), action(press("b"))], ["mute", "bleep", null], "⇧M mutes, ⇧B bleeps; B alone is nothing");
   eq([action(press("/")), action(press("?", { shiftKey: true }))], ["play-range", "play-around"], "/ and ⇧/");
   eq([action(press("Escape")), action(press("Backspace")), action(press("Delete"))], ["clear-selection", "delete", "delete"], "Esc, ⌫");
   eq(action(press("Enter")), "rename-marker", "Return names the marker");
@@ -235,6 +236,13 @@ async function throughTheStore() {
   s().seekTo(1);
   assert(runClipAction("add-marker", s()) && s().markers.length === 1 && s().selectedMarkerId === s().markers[0].id, "M");
   assert(runClipAction("delete", s()) && s().markers.length === 0, "⌫ deletes the marker");
+  // ⇧M mutes the selection, again unmutes; ⇧B bleeps it.
+  s().setTimeRange(baseRange({ start: 2, end: 4 }));
+  assert(runClipAction("mute", s()) && s().volumeRegions.some((r) => r.muted && !r.bleep && r.start === 2 && r.end === 4), "⇧M: muted");
+  assert(runClipAction("mute", s()) && !s().volumeRegions.some((r) => r.muted), "⇧M again: back on");
+  assert(runClipAction("bleep", s()) && s().volumeRegions.some((r) => r.muted && r.bleep), "⇧B: bleeped");
+  eq(s().past[s().past.length - 1].label, "history.bleep", "named Bleep");
+  s().setTimeRange(null);
   // Speed from the menu bar: the clip under the playhead at 2×.
   s().seekTo(6);
   assert(runClipAction("speed-2", s()), "speed 2×");

@@ -55,7 +55,7 @@ function TimelineRange({
           {ghost.target !== null && (
             <div
               aria-hidden
-              className="pointer-events-none absolute top-0 bottom-0 z-[13] w-0.5 -translate-x-1/2 rounded-full bg-indigo-500 shadow-[0_0_0_3px_rgba(99,102,241,0.22)] transition-[left] duration-75 ease-out dark:bg-indigo-400"
+              className="pointer-events-none absolute top-0 bottom-0 z-[13] w-0.5 -translate-x-1/2 rounded-full bg-indigo-500 shadow-[0_0_0_3px_rgba(99,102,241,0.22)] transition-[left] duration-75 ease-out motion-reduce:transition-none dark:bg-indigo-400"
               style={{ left: ghost.target }}
             >
               <span className="absolute -top-px left-1/2 h-2 w-2.5 -translate-x-1/2 rounded-b-sm bg-indigo-500 dark:bg-indigo-400" />

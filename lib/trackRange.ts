@@ -8,7 +8,7 @@
  */
 import { editClock, trackClock, type EditClock, type InsertSpan, type TrackClock } from "./clocks";
 import { getCutRanges, getKeepRanges } from "./edits";
-import { placeInsertions, type PlacedInsertion, type Side } from "./insertions";
+import { isCopy, placeInsertions, type PlacedInsertion, type Side } from "./insertions";
 import { editSequence, type EditSequence } from "./sequence";
 import { rateMap } from "./speed";
 import type { Insertion, ManualCut, SpeedRegion, TimeRange, Word } from "./types";
@@ -209,4 +209,14 @@ export function playedBetween(sequence: EditSequence, e0: number, e1: number): P
 export function wordsCovered(words: readonly Word[], base: TimeRange | null): number[] {
   if (!base) return [];
   return words.filter((w) => w.start >= base.start - 1e-3 && w.end <= base.end + 1e-3).map((w) => w.id);
+}
+
+/** What a range sounds like: the recording's stretch, and what the copies in it play (each from its source). */
+export function rangeSoundSpans(parts: RangeParts): TimeRange[] {
+  const spans: TimeRange[] = parts.base ? [parts.base] : [];
+  for (const c of parts.inserts) {
+    const i = c.span.insertion;
+    if (isCopy(i)) spans.push({ start: i.fill.start + c.from * i.fill.rate, end: i.fill.start + c.to * i.fill.rate });
+  }
+  return spans;
 }

@@ -68,4 +68,11 @@ export const editJa: Record<EditMessageKey, string> = {
   "chapters.untitled": "チャプター {n}",
   "chapters.intro": "イントロ",
   "transcript.copied": "コピー：{text}",
+  "export.carriesFcpx": "速度はリタイムしたクリップ、間はギャップ、マーカーはチャプターマーカーとして書き出されます。",
+  "export.carriesPremiere": "速度はタイムリマップ、間はギャップ、マーカーはシーケンスマーカーとして書き出されます。",
+  "export.carriesResolve": "速度はリタイム、間はギャップ、マーカーはタイムラインのマーカーとして書き出されます。",
+  "export.carriesReaper": "速度は各アイテムの再生レート（ピッチ維持）、間はギャップ、マーカーはプロジェクトマーカーとして書き出されます。",
+  "export.carriesAaf": "間はフィラーとして書き出されます。速度は書き出されず、速くした（遅くした）クリップは位置と長さを保ったまま 1× で再生されます。マーカーはありません。",
+  "export.carriesSamplitude": "間はギャップになります。速度は書き出されず、速くした（遅くした）クリップは位置と長さを保ったまま 1× で再生されます。マーカーはありません。",
+  "export.carriesBlender": "間ではフレームが静止します。速度は書き出されず、速くした（遅くした）クリップは位置と長さを保ったまま 1× で再生されます。マーカーはありません。",
 };

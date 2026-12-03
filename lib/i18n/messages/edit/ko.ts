@@ -68,4 +68,11 @@ export const editKo: Record<EditMessageKey, string> = {
   "chapters.untitled": "챕터 {n}",
   "chapters.intro": "인트로",
   "transcript.copied": "복사본: {text}",
+  "export.carriesFcpx": "속도는 리타임된 클립으로, 쉼은 빈 공간으로, 마커는 챕터 마커로 전달됩니다.",
+  "export.carriesPremiere": "속도는 시간 다시 매핑으로, 쉼은 빈 공간으로, 마커는 시퀀스 마커로 전달됩니다.",
+  "export.carriesResolve": "속도는 리타임으로, 쉼은 빈 공간으로, 마커는 타임라인 마커로 전달됩니다.",
+  "export.carriesReaper": "속도는 각 아이템의 재생 속도(음높이 유지)로, 쉼은 빈 공간으로, 마커는 프로젝트 마커로 전달됩니다.",
+  "export.carriesAaf": "쉼은 필러로 전달됩니다. 속도는 전달되지 않아, 빠르거나 느리게 한 클립은 위치와 길이를 유지한 채 1×로 재생됩니다. 마커는 없습니다.",
+  "export.carriesSamplitude": "쉼은 빈 공간이 됩니다. 속도는 전달되지 않아, 빠르거나 느리게 한 클립은 위치와 길이를 유지한 채 1×로 재생됩니다. 마커는 없습니다.",
+  "export.carriesBlender": "쉼에서는 프레임이 멈춥니다. 속도는 전달되지 않아, 빠르거나 느리게 한 클립은 위치와 길이를 유지한 채 1×로 재생됩니다. 마커는 없습니다.",
 };

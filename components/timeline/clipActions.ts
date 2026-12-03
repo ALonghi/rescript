@@ -22,11 +22,13 @@ import {
 import { markIn, markOut, rangeAt } from "@/lib/rangeSelection";
 import { aroundSpanWindow, aroundWindow, rangeWindow, type PlayWindow } from "@/lib/sequencePlayback";
 import type { EditorState } from "@/lib/store";
+import { volumeOfSpans } from "@/lib/audio/regions";
 import {
   anchorEdited,
   baseRange,
   insertionRange,
   rangeParts,
+  rangeSoundSpans,
   rangeTrack,
   type TrackRange,
 } from "@/lib/trackRange";
@@ -61,6 +63,8 @@ export type ClipAction =
   | "add-marker"
   | "play-range"
   | "play-around"
+  | "mute"
+  | "bleep"
   | SpeedAction;
 
 function clipsOf(s: EditorState): ClipSegment[] {
@@ -176,6 +180,19 @@ export function clearSelection(s: EditorState): boolean {
   return true;
 }
 
+/**
+ * ⇧M / ⇧B: mute or bleep the range (the selection, or what's under the
+ * playhead); one that's muted (bleeped) already comes back on.
+ */
+export function toggleRangeSound(s: EditorState, range: TrackRange, bleep: boolean): boolean {
+  const clock = selectTrackClock(s);
+  const span = rangeTrack(clock, range);
+  if (!span) return false;
+  const level = volumeOfSpans(s.volumeRegions, rangeSoundSpans(rangeParts(clock, span.start, span.end)));
+  const on = level.muted && !level.mixed && !!level.bleep === bleep;
+  return s.setTimeRangeVolume(on ? { gainDb: 0, muted: false } : { gainDb: 0, muted: true, ...(bleep ? { bleep: true } : {}) }, range);
+}
+
 const PLAYHEAD_KEYS = { "add-pause": "p", "trim-start": "q", "trim-end": "w" } as const;
 
 /** Carry out `action` on the editor as it stands; returns whether it applied. */
@@ -229,6 +246,9 @@ export function runClipAction(action: ClipAction, s: EditorState): boolean {
       return onRange((r) => s.moveTimeRangeToStart(r));
     case "add-marker":
       return s.addMarker() !== null;
+    case "mute":
+    case "bleep":
+      return onRange((r) => toggleRangeSound(s, r, action === "bleep"));
     case "play-range":
       return onRange((r) => {
         const span = editedSpan(s, r);
