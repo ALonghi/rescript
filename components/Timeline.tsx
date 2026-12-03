@@ -3,7 +3,6 @@
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -41,15 +40,12 @@ import { paintTimeline } from "./timeline/paintTimeline";
 import TimelineAudioMarks from "./timeline/TimelineAudioMarks";
 import TimelineRetakeMarkers from "./timeline/TimelineRetakeMarkers";
 import TimelineTransport from "./timeline/TimelineTransport";
+import { MAX_ZOOM, MIN_ZOOM, useTimelineViewport } from "./timeline/useTimelineViewport";
 
 /** Pixels-per-second below which the timeline is considered "small". */
 const SMALL_PPS = 22;
 /** Pixels-per-second above which edge handles appear on words. */
 const HANDLE_VIS_PPS = 40;
-const MIN_ZOOM = 1;
-const MAX_ZOOM = 256;
-/** Wheel-zoom sensitivity (higher = faster zoom per scroll tick). */
-const ZOOM_SPEED = 0.0028;
 /** How close (px) the pointer must be to a split marker to reveal its join button. */
 const SPLIT_HOVER_PX = 10;
 
@@ -92,26 +88,17 @@ export default function Timeline() {
     [sceneBoundaries, keeps]
   );
 
-  const outerRef = useRef<HTMLDivElement>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const { outerRef, scrollRef, width, height, scrollLeft, zoom, setZoom, pps, totalWidth, onScroll } =
+    useTimelineViewport({ duration, currentTime, playing });
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dragRef = useRef<DragKind | null>(null);
   const [dragging, setDragging] = useState(false);
-
-  const [width, setWidth] = useState(0);
-  const [height, setHeight] = useState(0);
-  const [scrollLeft, setScrollLeft] = useState(0);
-  const [zoom, setZoom] = useState(1);
   const [hoveredWordId, setHoveredWordId] = useState<number | null>(null);
   const [hoveredClipIndex, setHoveredClipIndex] = useState<number | null>(null);
   const [hoveredCutIndex, setHoveredCutIndex] = useState<number | null>(null);
   /** Id of the split marker under the pointer, if any. */
   const [hoveredSplitId, setHoveredSplitId] = useState<number | null>(null);
   const dark = useIsDark();
-
-  const fitPps = duration > 0 && width > 0 ? width / duration : 50;
-  const pps = fitPps * zoom;
-  const totalWidth = Math.max(width, duration * pps);
   const ready = status === "ready" && duration > 0;
   // Clip delete is for a clip-body click (no word selection). Clicking a word
   // also selects its clip for trim handles — don't treat that as "delete clip".
@@ -133,32 +120,6 @@ export default function Timeline() {
   const restoreOk =
     (selectedCutIndex != null && cuts[selectedCutIndex] != null) ||
     selectedWordsAllCutOut;
-
-  // Live mirrors for imperative wheel/drag handlers (avoid stale closures).
-  const ppsRef = useRef(pps);
-  const zoomRef = useRef(zoom);
-  const widthRef = useRef(width);
-  const durationRef = useRef(duration);
-  useEffect(() => {
-    ppsRef.current = pps;
-    zoomRef.current = zoom;
-    widthRef.current = width;
-    durationRef.current = duration;
-  });
-
-  // Scroll position to apply after a wheel-zoom re-renders the track width.
-  const pendingScrollRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    const el = outerRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver(() => {
-      setWidth(el.clientWidth);
-      setHeight(el.clientHeight);
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
 
   // Draw ruler + waveform + cut overlay + clip tint for the visible window.
   useEffect(() => {
@@ -201,69 +162,6 @@ export default function Timeline() {
     dark,
   ]);
 
-  // Panning or zooming during playback hands the window to the user until the
-  // next play/pause: `scrollLeft` the follow effect did not write is theirs.
-  const userScrolledRef = useRef(false);
-  const autoScrollRef = useRef<number | null>(null);
-  useEffect(() => {
-    userScrolledRef.current = false;
-  }, [playing]);
-
-  // Keep the playhead visible while playing.
-  useEffect(() => {
-    if (!playing || userScrolledRef.current) return;
-    const el = scrollRef.current;
-    if (!el) return;
-    const px = currentTime * pps;
-    if (px < el.scrollLeft + 24 || px > el.scrollLeft + width - 96) {
-      el.scrollLeft = Math.max(0, px - 96);
-      autoScrollRef.current = el.scrollLeft;
-    }
-  }, [currentTime, playing, pps, width]);
-
-  // Vertical wheel / pinch zooms (anchored at the pointer); horizontal
-  // trackpad side-scroll pans via native overflow-x. Non-passive so zoom
-  // can preventDefault.
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const onWheel = (e: WheelEvent) => {
-      if (durationRef.current <= 0) return;
-      // Horizontal intent → pan: don't preventDefault, let native scroll run.
-      if (!e.ctrlKey && Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-      e.preventDefault();
-      const curZoom = zoomRef.current;
-      const curPps = ppsRef.current;
-      if (curPps <= 0) return;
-      const rect = el.getBoundingClientRect();
-      const pointerX = e.clientX - rect.left;
-      const tAnchor = (el.scrollLeft + pointerX) / curPps;
-      const nextZoom = Math.min(
-        MAX_ZOOM,
-        Math.max(MIN_ZOOM, curZoom * Math.exp(-e.deltaY * ZOOM_SPEED))
-      );
-      if (nextZoom === curZoom) return;
-      const fit =
-        widthRef.current > 0 && durationRef.current > 0
-          ? widthRef.current / durationRef.current
-          : 50;
-      const nextPps = fit * nextZoom;
-      pendingScrollRef.current = Math.max(0, tAnchor * nextPps - pointerX);
-      setZoom(nextZoom);
-    };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, []);
-
-  // Apply the anchor-preserving scroll once wheel-zoom has re-rendered.
-  useLayoutEffect(() => {
-    const el = scrollRef.current;
-    if (!el || pendingScrollRef.current == null) return;
-    el.scrollLeft = pendingScrollRef.current;
-    pendingScrollRef.current = null;
-    setScrollLeft(el.scrollLeft);
-  }, [zoom]);
-
   const timeFromClientX = useCallback(
     (clientX: number) => {
       const el = scrollRef.current;
@@ -274,7 +172,7 @@ export default function Timeline() {
         duration
       );
     },
-    [pps, duration]
+    [pps, duration, scrollRef]
   );
 
   const seekTo = useCallback((t: number) => {
@@ -606,13 +504,7 @@ export default function Timeline() {
 
         <div
           ref={scrollRef}
-          onScroll={(e) => {
-            const next = e.currentTarget.scrollLeft;
-            if (autoScrollRef.current == null || Math.abs(next - autoScrollRef.current) > 1)
-              userScrolledRef.current = true;
-            autoScrollRef.current = null;
-            setScrollLeft(next);
-          }}
+          onScroll={onScroll}
           onPointerDown={onBackgroundPointerDown}
           onPointerMove={onPointerMove}
           onPointerLeave={onPointerLeave}
