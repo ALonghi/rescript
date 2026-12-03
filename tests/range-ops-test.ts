@@ -54,7 +54,8 @@ const pause = (id: number, at: number, duration: number): Insertion => ({ id, at
 /** The state with an edit's changes applied. */
 function apply(s: RangeEditState, edit: RangeEdit | null): RangeEditState {
   assert(edit, "an edit");
-  const { select: _select, ...changes } = edit;
+  const changes: Partial<RangeEdit> = { ...edit };
+  delete changes.select;
   return { ...s, ...changes };
 }
 const brief = (list: Insertion[]) =>
