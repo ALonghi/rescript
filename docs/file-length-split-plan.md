@@ -206,9 +206,11 @@ only so far), `paintTimeline.ts` with the waveform as heard in
 audio tools in `audio/` (each volume change's marks, their popover and the
 toolbar control, with the marks' layout in `audioMarks.ts`),
 `TimelineTransport.tsx` with play/skip, the speed control and the time
-readout, and `useTimelineViewport.ts` (size, zoom, scroll, wheel/pinch and
+readout, `TimelineZoom.tsx` with the zoom buttons and the scroll-to-zoom
+hint, and `useTimelineViewport.ts` (size, zoom, scroll, wheel/pinch and
 following the playhead; it returns `pps` and `scrollLeft` rather than a
-`timelineScale` for now).
+`timelineScale` for now). That took `Timeline.tsx` under the limit (713
+lines) and off the baseline; the rest of this plan still applies.
 
 **What's tangled:** one component is the canvas painter (lines 197–358), the
 viewport (size, zoom, scroll, wheel, follow-playhead), the pointer drag state

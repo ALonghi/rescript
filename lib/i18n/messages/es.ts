@@ -223,7 +223,7 @@ export const es: Record<MessageKey, string> = {
   "timeline.hesitationAdjust": "… vacilación detectada — arrastra los bordes para ajustar, o córtala con Quitar muletillas",
   "timeline.hesitationCut": "… vacilación detectada — córtala con Quitar muletillas",
   "timeline.dragTiming": "{word} — arrastra los bordes para ajustar el tiempo",
-  "timeline.scrollZoom": "Desplázate para acercar / alejar",
+  "timeline.scrollZoom": "Desplaza para hacer zoom",
   "speaker.moveStart": "Arrastra para mover dónde empieza este hablante",
   "speaker.moveLabel": "Mover etiqueta del hablante",
   "speaker.options": "Opciones del hablante",

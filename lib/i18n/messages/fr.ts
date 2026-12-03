@@ -223,7 +223,7 @@ export const fr: Record<MessageKey, string> = {
   "timeline.hesitationAdjust": "… hésitation détectée — faites glisser les bords pour ajuster, ou coupez avec Retirer les mots de remplissage",
   "timeline.hesitationCut": "… hésitation détectée — coupez avec Retirer les mots de remplissage",
   "timeline.dragTiming": "{word} — faites glisser les bords pour ajuster le timing",
-  "timeline.scrollZoom": "Faites défiler pour zoomer / dézoomer",
+  "timeline.scrollZoom": "Défiler pour zoomer",
   "speaker.moveStart": "Faites glisser pour déplacer le début de ce locuteur",
   "speaker.moveLabel": "Déplacer l’étiquette du locuteur",
   "speaker.options": "Options du locuteur",

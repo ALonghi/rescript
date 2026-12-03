@@ -47,9 +47,9 @@ name that says what it does.
 
 ### Grandfathered files (the ratchet)
 
-Six files were over the limit when the rule landed. `lib/align.ts` and
-`workers/transcription.worker.ts` have since been split. Four remain:
-`lib/store.ts`, `components/ProjectLibrary.tsx`, `components/Timeline.tsx`
+Six files were over the limit when the rule landed. `lib/align.ts`,
+`workers/transcription.worker.ts` and `components/Timeline.tsx` have since
+been split. Three remain: `lib/store.ts`, `components/ProjectLibrary.tsx`
 and `components/ExportDialog.tsx`.
 `scripts/file-length-baseline.json` lists them with the most lines each one
 may have. That file is the source of truth, not this list.

@@ -223,7 +223,7 @@ export const pt: Record<MessageKey, string> = {
   "timeline.hesitationAdjust": "… hesitação detectada — arraste as bordas para ajustar, ou corte-a com Remover vícios de linguagem",
   "timeline.hesitationCut": "… hesitação detectada — corte-a com Remover vícios de linguagem",
   "timeline.dragTiming": "{word} — arraste as bordas para ajustar o tempo",
-  "timeline.scrollZoom": "Role para aproximar / afastar",
+  "timeline.scrollZoom": "Role para dar zoom",
   "speaker.moveStart": "Arraste para mover onde este falante começa",
   "speaker.moveLabel": "Mover rótulo do falante",
   "speaker.options": "Opções do falante",

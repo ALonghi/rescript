@@ -223,7 +223,7 @@ export const ja: Record<MessageKey, string> = {
   "timeline.hesitationAdjust": "… ためらい音を検出 — 端をドラッグして調整するか、フィラー語を削除でカット",
   "timeline.hesitationCut": "… ためらい音を検出 — フィラー語を削除でカット",
   "timeline.dragTiming": "{word} — 端をドラッグしてタイミングを調整",
-  "timeline.scrollZoom": "スクロールして拡大 / 縮小",
+  "timeline.scrollZoom": "スクロールでズーム",
   "speaker.moveStart": "この話者が始まる位置をドラッグして移動",
   "speaker.moveLabel": "話者ラベルを移動",
   "speaker.options": "話者オプション",

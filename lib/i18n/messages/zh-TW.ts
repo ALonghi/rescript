@@ -223,7 +223,7 @@ export const zhTW: Record<MessageKey, string> = {
   "timeline.hesitationAdjust": "… 偵測到猶豫聲 — 拖曳邊緣調整，或用「移除填充詞」剪除",
   "timeline.hesitationCut": "… 偵測到猶豫聲 — 可用「移除填充詞」剪除",
   "timeline.dragTiming": "{word} — 拖曳邊緣可調整時間",
-  "timeline.scrollZoom": "捲動以放大 / 縮小",
+  "timeline.scrollZoom": "捲動以縮放",
   "speaker.moveStart": "拖曳以移動此說話人開始的位置",
   "speaker.moveLabel": "移動說話人標籤",
   "speaker.options": "說話人選項",

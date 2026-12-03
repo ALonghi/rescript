@@ -223,7 +223,7 @@ export const de: Record<MessageKey, string> = {
   "timeline.hesitationAdjust": "… Zögern erkannt — Kanten ziehen zum Anpassen oder mit Füllwörter entfernen schneiden",
   "timeline.hesitationCut": "… Zögern erkannt — mit Füllwörter entfernen schneiden",
   "timeline.dragTiming": "{word} — Kanten ziehen, um Timing anzupassen",
-  "timeline.scrollZoom": "Scrollen zum Vergrößern / Verkleinern",
+  "timeline.scrollZoom": "Scrollen zum Zoomen",
   "speaker.moveStart": "Ziehen, um zu verschieben, wo dieser Sprecher beginnt",
   "speaker.moveLabel": "Sprecherlabel verschieben",
   "speaker.options": "Sprecheroptionen",

@@ -221,7 +221,7 @@ export const sv: Record<MessageKey, string> = {
   "timeline.hesitationAdjust": "… upptäckt tvekan – dra i kanterna för att justera eller välj Ta bort utfyllnadsord för att klippa bort",
   "timeline.hesitationCut": "… upptäckt tvekan – klipp bort med Ta bort utfyllnadsord",
   "timeline.dragTiming": "{word} – dra i kanterna för att justera tidspositionen",
-  "timeline.scrollZoom": "Rulla för att zooma in eller ut",
+  "timeline.scrollZoom": "Rulla för att zooma",
   "speaker.moveStart": "Dra för att flytta var talaren börjar",
   "speaker.moveLabel": "Flytta talaretikett",
   "speaker.options": "Talaralternativ",

@@ -9,13 +9,10 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
-  Maximize2,
   Merge,
   RotateCcw,
   SquareSplitHorizontal,
   Trash2,
-  ZoomIn,
-  ZoomOut,
 } from "lucide-react";
 import { useEditorStore } from "@/lib/store";
 import {
@@ -39,10 +36,9 @@ import { useHeardGain } from "./timeline/audio/audioView";
 import ChangeMarks from "./timeline/audio/ChangeMarks";
 import TimelineRetakeMarkers from "./timeline/TimelineRetakeMarkers";
 import TimelineTransport, { TimelineTime } from "./timeline/TimelineTransport";
-import { MAX_ZOOM, MIN_ZOOM, useTimelineViewport } from "./timeline/useTimelineViewport";
+import TimelineZoom, { ZoomHint } from "./timeline/TimelineZoom";
+import { useTimelineViewport } from "./timeline/useTimelineViewport";
 
-/** Pixels-per-second below which the timeline is considered "small". */
-const SMALL_PPS = 22;
 /** Pixels-per-second above which edge handles appear on words. */
 const HANDLE_VIS_PPS = 40;
 /** How close (px) the pointer must be to a split marker to reveal its join button. */
@@ -342,6 +338,7 @@ export default function Timeline() {
         <div className="order-1 flex h-9 min-w-0 flex-1 items-center gap-2 sm:h-auto">
           <TimelineTime currentTime={currentTime} cuts={cuts} duration={duration} />
           <AudioChangesControl reveal={reveal} />
+          <ZoomHint pps={pps} ready={ready} />
         </div>
 
         <div className="order-3 -mx-2.5 flex h-9 w-[calc(100%+1.25rem)] items-center justify-center border-t border-zinc-100 sm:absolute sm:left-1/2 sm:top-1/2 sm:order-2 sm:mx-0 sm:h-auto sm:w-auto sm:-translate-x-1/2 sm:-translate-y-1/2 sm:border-t-0 dark:border-zinc-800">
@@ -445,37 +442,7 @@ export default function Timeline() {
             </kbd>
           </button>
 
-          <div className="mx-0.5 h-4 w-px bg-zinc-200 dark:bg-zinc-700" />
-
-          <div className="flex items-center gap-0.5">
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.max(MIN_ZOOM, z / 1.5))}
-              disabled={zoom <= MIN_ZOOM}
-              title={t("timeline.zoomOut")}
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-transparent dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 dark:disabled:text-zinc-600"
-            >
-              <ZoomOut size={14} />
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom(1)}
-              disabled={zoom === 1}
-              title={t("timeline.fit")}
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-transparent dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 dark:disabled:text-zinc-600"
-            >
-              <Maximize2 size={13} />
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.min(MAX_ZOOM, z * 1.5))}
-              disabled={zoom >= MAX_ZOOM}
-              title={t("timeline.zoomIn")}
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-transparent dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 dark:disabled:text-zinc-600"
-            >
-              <ZoomIn size={14} />
-            </button>
-          </div>
+          <TimelineZoom zoom={zoom} setZoom={setZoom} />
         </div>
       </div>
 
@@ -738,12 +705,6 @@ export default function Timeline() {
             style={{ transform: `translateX(${playheadX}px)` }}
           >
             <div className="absolute -top-px left-1/2 h-2.5 w-2.5 -translate-x-1/2 rounded-sm bg-zinc-900 shadow-sm shadow-zinc-900/30 [clip-path:polygon(0_0,100%_0,100%_55%,50%_100%,0_55%)] dark:bg-zinc-100 dark:shadow-black/40" />
-          </div>
-        )}
-
-        {pps < SMALL_PPS && ready && (
-          <div className="pointer-events-none absolute bottom-2 left-1/2 z-10 -translate-x-1/2 rounded-full bg-zinc-900/70 px-2.5 py-1 text-[10px] text-white/90 backdrop-blur-sm transition-opacity dark:bg-zinc-100/80 dark:text-zinc-900">
-            {t("timeline.scrollZoom")}
           </div>
         )}
       </div>

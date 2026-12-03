@@ -231,7 +231,7 @@ export const it: Record<MessageKey, string> = {
     "… esitazione rilevata — trascina i bordi per sistemare, oppure Rimuovi parole di riempimento per tagliare",
   "timeline.hesitationCut": "… esitazione rilevata — tagliala con Rimuovi parole di riempimento",
   "timeline.dragTiming": "{word} — trascina i bordi per sistemare i tempi",
-  "timeline.scrollZoom": "Scorri per aumentare/ridurre lo zoom",
+  "timeline.scrollZoom": "Scorri per lo zoom",
   "speaker.moveStart": "Trascina per spostare dove inizia questo parlante",
   "speaker.moveLabel": "Sposta l'etichetta del parlante",
   "speaker.options": "Opzioni del parlante",

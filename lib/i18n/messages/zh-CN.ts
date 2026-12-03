@@ -225,7 +225,7 @@ export const zhCN: Record<MessageKey, string> = {
   "timeline.hesitationAdjust": "检测到停顿语气 — 可拖动边缘调整，或用“移除语气词”剪除",
   "timeline.hesitationCut": "检测到停顿语气 — 可用“移除语气词”剪除",
   "timeline.dragTiming": "{word} — 拖动边缘可调整时间",
-  "timeline.scrollZoom": "滚动以缩放时间轴",
+  "timeline.scrollZoom": "滚动以缩放",
   "speaker.moveStart": "拖动以调整此说话人的起始位置",
   "speaker.moveLabel": "移动说话人标签",
   "speaker.options": "说话人选项",

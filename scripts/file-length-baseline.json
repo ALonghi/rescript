@@ -3,7 +3,6 @@
   "files": {
     "components/ExportDialog.tsx": 792,
     "components/ProjectLibrary.tsx": 1048,
-    "components/Timeline.tsx": 752,
     "lib/store.ts": 1115
   }
 }

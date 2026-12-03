@@ -223,7 +223,7 @@ export const ko: Record<MessageKey, string> = {
   "timeline.hesitationAdjust": "… 머뭇거림 감지됨 — 가장자리를 드래그해 조정하거나 필러 단어 제거로 컷",
   "timeline.hesitationCut": "… 머뭇거림 감지됨 — 필러 단어 제거로 컷",
   "timeline.dragTiming": "{word} — 가장자리를 드래그해 타이밍 조정",
-  "timeline.scrollZoom": "스크롤하여 확대 / 축소",
+  "timeline.scrollZoom": "스크롤하여 확대/축소",
   "speaker.moveStart": "이 화자가 시작되는 위치를 드래그해 이동",
   "speaker.moveLabel": "화자 라벨 이동",
   "speaker.options": "화자 옵션",
