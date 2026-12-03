@@ -14,6 +14,7 @@ import {
   parseExportRequest,
   parseVideoFrameRate,
   progressRatio,
+  progressSeconds,
   scaleFilter,
 } from "../lib/exportArgs";
 
@@ -304,6 +305,13 @@ function main() {
   eq(progressRatio(10, 3), 1, "progress ratio clamps high");
   eq(progressRatio(-1, 3), 0, "progress ratio clamps low");
   eq(progressRatio(1, 0), 1, "zero duration does not divide by zero");
+  eq(progressSeconds(1_500_000), 1.5, "progress microseconds to seconds");
+  eq(progressSeconds(0), 0, "progress at the start");
+  // ffmpeg.wasm's first progress event of a run: INT64_MAX, "no timestamp yet".
+  eq(progressSeconds(9223372036854775807), null, "no-timestamp sentinel ignored, not finished");
+  eq(progressSeconds(-23_000), null, "negative while the muxer settles ignored");
+  // Strict: JSON.stringify(NaN) is "null" too, so eq() would miss a NaN.
+  eq(progressSeconds(Number.NaN) === null, true, "N/A ignored");
 
   console.log("ALL EXPORT ARGS TESTS PASSED");
 }

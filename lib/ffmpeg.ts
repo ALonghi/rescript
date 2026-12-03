@@ -11,6 +11,7 @@ import {
   extractAudioArgs,
   parseVideoFrameRate,
   progressRatio,
+  progressSeconds,
   type AudioExportOptions,
   type EncoderTuning,
   type ExportPlan,
@@ -597,7 +598,10 @@ export async function execCollecting(
 ): Promise<{ code: number; log: string }> {
   const lines: string[] = [];
   const logHandler = ({ message }: { type: string; message: string }) => lines.push(message);
-  const progressHandler = ({ time }: { progress: number; time: number }) => onTime?.(time / 1e6);
+  const progressHandler = ({ time }: { progress: number; time: number }) => {
+    const seconds = progressSeconds(time);
+    if (seconds !== null) onTime?.(seconds);
+  };
   ffmpeg.on("log", logHandler);
   ffmpeg.on("progress", progressHandler);
   try {
@@ -662,7 +666,8 @@ async function renderPlan(
   const out = `output.${plan.ext}`;
   const progressHandler = ({ time }: { progress: number; time: number }) => {
     // `time` is the output timestamp in microseconds.
-    onProgress(progressRatio(time / 1e6, editedDuration));
+    const seconds = progressSeconds(time);
+    if (seconds !== null) onProgress(progressRatio(seconds, editedDuration));
   };
   ffmpeg.on("progress", progressHandler);
   try {
