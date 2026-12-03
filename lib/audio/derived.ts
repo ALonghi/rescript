@@ -42,6 +42,8 @@ export interface AudioStateView {
   mediaKind: "audio" | "video" | null;
   /** The source's per-channel scan (lib/audio/channelScan.ts), when the store has one. */
   channelStats?: ChannelStats[] | null;
+  /** What the clean-up does to loudness beyond centring, measured on its preview render, when known. */
+  cleanupLoudnessShiftDb?: number | null;
 }
 
 /** Cache the last call by argument identity. */
@@ -156,9 +158,10 @@ const readoutOf = memoLast((currentLufs: number | null, targetLufs: number | nul
 
 export function selectLoudness(s: AudioStateView): LoudnessReadout {
   const estimate = estimateOf(s.audioAnalysis, selectKeepRanges(s), selectGainCurve(s));
-  // The downmix the estimate reads under-reads a one-sided recording.
+  // The downmix the estimate reads under-reads a one-sided recording, and
+  // leaves out clarity's EQ and compression (measured on the preview render).
   const offset = downmixLoudnessOffsetDb(s.channelStats ?? null, s.audioSettings.cleanup.centre);
-  const current = estimate === null ? null : estimate + offset;
+  const current = estimate === null ? null : estimate + offset + (s.cleanupLoudnessShiftDb ?? 0);
   return readoutOf(current, loudnessTargetLufs(s.audioSettings.loudnessTarget));
 }
 

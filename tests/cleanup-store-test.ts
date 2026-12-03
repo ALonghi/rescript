@@ -88,6 +88,17 @@ async function main() {
   const exported = d.exportAudioRequestWithCleanup(s1);
   assert(exported?.cleanup === request && exported.duration === duration, "export carries the clean-up");
 
+  // The loudness estimate adds what the preview render measured the clean-up doing.
+  const { selectLoudness } = await import("../lib/audio/derived");
+  const plainLufs = selectLoudness(s1).currentLufs!;
+  const savesShift = saves;
+  store.getState().setCleanupLoudnessShift(0.6);
+  const shiftedLufs = selectLoudness(store.getState()).currentLufs!;
+  assert(Math.abs(shiftedLufs - plainLufs - 0.6) < 1e-9, `estimate takes the measured shift (${plainLufs} → ${shiftedLufs})`);
+  assert(saves === savesShift, "a measurement isn't saved");
+  store.getState().setCleanupLoudnessShift(null);
+  assert(selectLoudness(store.getState()).currentLufs === plainLufs, "unknown again: the plain estimate");
+
   // Clarity on and its amount clamped; no change, no save.
   store.getState().setClarity({ enabled: true, amount: 4 });
   assert(store.getState().audioSettings.cleanup.clarity.amount === 1, "amount clamped");
@@ -128,7 +139,8 @@ async function main() {
   // A new project starts clean.
   store.getState().reset();
   const fresh = store.getState();
-  assert(fresh.channelStats === null && fresh.cleanupPreview.status === "off", "reset clears the scan and preview");
+  assert(fresh.channelStats === null && fresh.cleanupPreview.status === "off" && fresh.cleanupLoudnessShiftDb === null,
+    "reset clears the scan, the preview and its measurement");
   assert(!fresh.audioSettings.cleanup.denoise.enabled, "reset clears the settings");
 
   console.log("ALL CLEANUP STORE TESTS PASSED");

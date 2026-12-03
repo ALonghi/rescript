@@ -34,6 +34,12 @@ export interface CleanupSlice {
   /** The source's per-channel scan, from extraction. Null until then, or when it couldn't be read. */
   channelStats: ChannelStats[] | null;
   cleanupPreview: CleanupPreviewState;
+  /**
+   * How much the clean-up changes loudness beyond centring, LU, as measured
+   * on the preview render (lib/audio/previewRender.ts); null when unknown or
+   * nothing is cleaned up. The loudness estimate adds it.
+   */
+  cleanupLoudnessShiftDb: number | null;
 
   setChannelStats: (stats: ChannelStats[] | null) => void;
   /** Switch clarity on or off and/or set its amount (0–1). */
@@ -43,6 +49,7 @@ export interface CleanupSlice {
   setCentre: (on: boolean) => void;
   setMuteFill: (fill: MuteFill) => void;
   setCleanupPreview: (state: CleanupPreviewState) => void;
+  setCleanupLoudnessShift: (db: number | null) => void;
   /**
    * Bleep the words `wordIds` (mute them with a tone over the mute), or take
    * the bleep and mute off again. One undo step.
@@ -58,9 +65,10 @@ export interface CleanupSlice {
 }
 
 /** Unsaved state for a fresh or newly opened project (spread by `loadVideo`, `openProject`, `reset`). */
-export const CLEANUP_INITIAL: Pick<CleanupSlice, "channelStats" | "cleanupPreview"> = {
+export const CLEANUP_INITIAL: Pick<CleanupSlice, "channelStats" | "cleanupPreview" | "cleanupLoudnessShiftDb"> = {
   channelStats: null,
   cleanupPreview: { status: "off", progress: null },
+  cleanupLoudnessShiftDb: null,
 };
 
 /**
@@ -94,6 +102,9 @@ export function createCleanupSlice(
         const current = get().cleanupPreview;
         if (current.status === cleanupPreview.status && current.progress === cleanupPreview.progress) return;
         set({ cleanupPreview });
+      },
+      setCleanupLoudnessShift: (db) => {
+        if (get().cleanupLoudnessShiftDb !== db) set({ cleanupLoudnessShiftDb: db });
       },
       setWordsBleeped: (wordIds, bleeped) => {
         get().setWordsVolume(wordIds, bleeped ? { gainDb: 0, muted: true, bleep: true } : { gainDb: 0, muted: false });

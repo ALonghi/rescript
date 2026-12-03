@@ -5,7 +5,14 @@ import { useEditorStore } from "@/lib/store";
 import { selectCleanupRequest, selectFillCurves, selectRenderedCleanup } from "@/lib/audio/cleanupDerived";
 import type { CleanupRequest } from "@/lib/audio/cleanupGraph";
 import { resumePreviewAudio } from "@/lib/audio/previewGain";
-import { prepareCleanupPreview, setPreviewCleanupTrack, setPreviewRoomTone } from "@/lib/audio/previewCleanup";
+import {
+  prepareCleanupPreview,
+  setPreviewCleanupTrack,
+  setPreviewCleanupWindow,
+  setPreviewRoomTone,
+  type RenderedSpan,
+} from "@/lib/audio/previewCleanup";
+import { previewWindow } from "@/lib/audio/previewWindow";
 import { renderCleanedTrack, renderRoomToneCycle } from "@/lib/audio/previewRender";
 import { reportError } from "@/lib/sentry";
 
@@ -29,9 +36,16 @@ function wanted(s: ReturnType<typeof useEditorStore.getState>): { track: Job | n
 
 /**
  * Keep the preview's clean-up renders (lib/audio/previewRender.ts) in step
- * with the settings: render the clean-up track and the room-tone cycle when
- * they change, one render at a time, newest settings winning, and hand them
- * to the playback graph (lib/audio/previewCleanup.ts). Progress goes to the
+ * with the settings and hand them to the playback graph
+ * (lib/audio/previewCleanup.ts). On a change, in order:
+ *
+ * 1. a window around the playhead (lib/audio/previewWindow.ts), heard a
+ *    second or two later — it also measures what the clean-up does to
+ *    loudness, for the estimate;
+ * 2. the room-tone cycle, if mutes need it;
+ * 3. the whole recording, which then replaces the window.
+ *
+ * One render at a time, newest settings winning. Progress goes to the
  * store's `cleanupPreview` for the UI.
  */
 export function useCleanupPreview(mediaRef: RefObject<HTMLMediaElement | null>, mediaUrl: string | null) {
@@ -40,23 +54,34 @@ export function useCleanupPreview(mediaRef: RefObject<HTMLMediaElement | null>, 
     let busy = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let track: { key: string; url: string } | null = null;
+    let win: (RenderedSpan & { key: string }) | null = null;
     let roomKey: string | null = null;
     let failedKey: string | null = null;
+    let windowFailedKey: string | null = null;
 
     const store = useEditorStore.getState;
     const setStatus = (status: "off" | "rendering" | "ready" | "error", progress: number | null = null) =>
       store().setCleanupPreview({ status, progress });
+    const setShift = (db: number | null) => store().setCleanupLoudnessShift(db);
 
+    // Load a new render into the graph now, so it's ready when (or while) the media plays.
+    const prepare = () => {
+      const el = mediaRef.current;
+      if (!el) return;
+      prepareCleanupPreview(el);
+      if (!el.paused) resumePreviewAudio();
+    };
     const installTrack = (next: { key: string; url: string } | null) => {
       if (track) URL.revokeObjectURL(track.url);
       track = next;
       setPreviewCleanupTrack(next?.url ?? null);
-      // Load the render into the graph now, so it's ready when (or while) the media plays.
-      const el = mediaRef.current;
-      if (next && el) {
-        prepareCleanupPreview(el);
-        if (!el.paused) resumePreviewAudio();
-      }
+      if (next) prepare();
+    };
+    const installWindow = (next: (RenderedSpan & { key: string }) | null) => {
+      if (win) URL.revokeObjectURL(win.url);
+      win = next;
+      setPreviewCleanupWindow(next);
+      if (next) prepare();
     };
 
     const pump = async () => {
@@ -72,48 +97,78 @@ export function useCleanupPreview(mediaRef: RefObject<HTMLMediaElement | null>, 
           // Not while preparing or transcribing either: the render's ffmpeg heap on
           // top of the model's is what kills tabs.
           const want = s.status === "ready" ? wanted(s) : { track: null, room: null };
-          if (!want.track && track) installTrack(null);
+          if (!want.track && (track || win)) {
+            installTrack(null);
+            installWindow(null);
+            setShift(null);
+          }
           if (!want.room && roomKey) {
             roomKey = null;
             setPreviewRoomTone(null);
           }
-          if (want.track && want.track.key !== track?.key && want.track.key !== failedKey) {
-            const job = want.track;
+          const job =
+            want.track && want.track.key !== track?.key && want.track.key !== failedKey ? want.track : null;
+
+          const span = job ? previewWindow(mediaRef.current?.currentTime ?? 0, s.duration) : null;
+          if (job && span && win?.key !== job.key && windowFailedKey !== job.key) {
             setStatus("rendering", 0);
             try {
-              const blob = await renderCleanedTrack(s.videoFile!, job.request, s.duration, (r) => {
+              const out = await renderCleanedTrack(s.videoFile!, job.request, s.duration, span, () => {});
+              if (disposed) return;
+              if (wanted(store()).track?.key !== job.key) continue;
+              installWindow({ key: job.key, url: URL.createObjectURL(out.audio), ...span });
+              if (out.loudnessShiftDb !== null) setShift(out.loudnessShiftDb);
+            } catch (err) {
+              if (disposed) return;
+              // The whole render still runs; its failure is the one reported.
+              windowFailedKey = job.key;
+              console.warn("Clean-up preview window failed:", err);
+            }
+            continue;
+          }
+
+          if (want.room && want.room.key !== roomKey) {
+            const room = want.room;
+            try {
+              const wav = await renderRoomToneCycle(s.videoFile!, room.request, room.sample!);
+              if (disposed) return;
+              roomKey = room.key;
+              setPreviewRoomTone(wav);
+            } catch (err) {
+              if (disposed) return;
+              // Mutes then play as plain silence in the preview; the export still renders it.
+              roomKey = room.key;
+              console.error("Room tone preview render failed:", err);
+            }
+            continue;
+          }
+
+          if (job) {
+            setStatus("rendering", 0);
+            try {
+              const out = await renderCleanedTrack(s.videoFile!, job.request, s.duration, null, (r) => {
                 if (!disposed) setStatus("rendering", r);
               });
               if (disposed) return;
               // Settings moved on while rendering: go round again.
               if (wanted(store()).track?.key !== job.key) continue;
-              installTrack({ key: job.key, url: URL.createObjectURL(blob) });
+              installTrack({ key: job.key, url: URL.createObjectURL(out.audio) });
+              // The whole recording covers the window now.
+              if (win?.key === job.key) installWindow(null);
+              if (out.loudnessShiftDb !== null) setShift(out.loudnessShiftDb);
             } catch (err) {
               if (disposed) return;
               failedKey = job.key;
               console.error("Clean-up preview render failed:", err);
               reportError(err, "cleanup-preview");
               installTrack(null);
+              installWindow(null);
+              setShift(null);
               setStatus("error");
-              continue;
             }
             continue;
           }
-          if (want.room && want.room.key !== roomKey) {
-            const job = want.room;
-            try {
-              const wav = await renderRoomToneCycle(s.videoFile!, job.request, job.sample!);
-              if (disposed) return;
-              roomKey = job.key;
-              setPreviewRoomTone(wav);
-            } catch (err) {
-              if (disposed) return;
-              // Mutes then play as plain silence in the preview; the export still renders it.
-              roomKey = job.key;
-              console.error("Room tone preview render failed:", err);
-            }
-            continue;
-          }
+
           setStatus(want.track ? (want.track.key === failedKey ? "error" : "ready") : "off");
           return;
         }
@@ -144,6 +199,7 @@ export function useCleanupPreview(mediaRef: RefObject<HTMLMediaElement | null>, 
       if (timer) clearTimeout(timer);
       unsubscribe();
       installTrack(null);
+      installWindow(null);
       setPreviewRoomTone(null);
     };
   }, [mediaRef, mediaUrl]);

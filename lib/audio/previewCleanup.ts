@@ -4,17 +4,31 @@
  * Clean-up in preview playback, on top of the gain-curve graph
  * (lib/audio/previewGain.ts):
  *
- *   media element ─┐ (silenced, still pulled, while a render stands in)
- *   clean-up render (hidden <audio>) ─┴─ gain curve ─┐
- *   room-tone loop ─ room-tone curve ─────────────────┼─ limiter ─ speakers
- *   1 kHz oscillator ─ bleep curve ───────────────────┘
+ *   media element ──────── level ─┐
+ *   clean-up render ────── level ─┼─ gain curve ─┐
+ *   render of a window ─── level ─┘              │
+ *   room-tone loop ─ room-tone curve ────────────┼─ limiter ─ speakers
+ *   1 kHz oscillator ─ bleep curve ──────────────┘
  *
- * The clean-up render (lib/audio/previewRender.ts) plays in a hidden audio
- * element slaved to the media element: it follows play, pause, speed and
+ * The clean-up renders (lib/audio/previewRender.ts) play in hidden audio
+ * elements slaved to the media element: they follow play, pause, speed and
  * every seek (cut skips are seeks), and small drift is pulled in by nudging
- * its speed rather than seeking, which would click. Room tone and the bleep
- * are mixed after the gain curve, as in the export, each scheduled by the
- * same function as the gain curve so cut skips and speed treat them alike.
+ * their speed rather than seeking, which would click. Two can be loaded:
+ * the whole recording, and a short window of it around the playhead, which
+ * renders in a second or two and so is heard long before the whole one is
+ * ready (after opening a project, or after a change of settings). Inside the
+ * window its render plays; outside it, the whole-recording render (the
+ * previous settings', until the new one is ready) or the media's own audio.
+ *
+ * All three sources stay connected and playing; which one is heard is just
+ * their levels, crossfaded over a few milliseconds. That's also what keeps
+ * the silent ones running: a media element source with nothing downstream
+ * stalls its element (Chromium: its clock stops), and the video and the
+ * playhead follow the media element.
+ *
+ * Room tone and the bleep are mixed after the gain curve, as in the export,
+ * each scheduled by the same function as the gain curve so cut skips and
+ * speed treat them alike.
  *
  * The renders are set from useCleanupPreview; the media element's tick
  * (hooks/usePreviewAudio.ts) calls {@link tickCleanupPreview} every frame.
@@ -23,29 +37,68 @@ import { attachPreviewGraph, schedulePreviewGain, type PreviewFrame, type Previe
 import type { GainCurve } from "./envelope";
 import { BLEEP_HZ, type FillCurves } from "./muteFill";
 
-/** Drift (seconds) the render is allowed before its speed is nudged… */
+/** Drift (seconds) a render is allowed before its speed is nudged… */
 const NUDGE_DRIFT_S = 0.012;
 /** …and before it's re-seeked outright (a cut skip or a seek). */
 const SEEK_DRIFT_S = 0.08;
-/** The most the render's speed is nudged, as a fraction. */
+/** The most a render's speed is nudged, as a fraction. */
 const MAX_NUDGE = 0.04;
+/** Crossfade between sources, seconds: short enough to pass unnoticed, long enough not to click. */
+const CROSSFADE_S = 0.015;
+/** Leave a window this long before its end, so the switch never meets its last frames. */
+const WINDOW_EDGE_S = 0.1;
+/**
+ * Seeking a render isn't instant (up to ~0.1 s for a long WAV), and a
+ * render re-seeked to where the media is *now* arrives behind it — every
+ * time, if a seek takes longer than a frame. So it's seeked ahead by about
+ * its last seek's time and started when the media gets there.
+ */
+const INITIAL_LEAD_S = 0.2;
+const MIN_LEAD_S = 0.03;
+const MAX_LEAD_S = 1.5;
+/** How long a heard render may be out of step (seeking) before the media's own audio takes over. */
+const STEP_GRACE_S = 0.25;
+/** A seek landing up to this far behind the media still starts there; the rest is nudged out. */
+const START_TOLERANCE_S = 0.03;
 
 const SILENT: GainCurve = { times: [0], gains: [0] };
 
-interface Playback {
-  shadow: HTMLAudioElement;
-  shadowSource: MediaElementAudioSourceNode;
+/** A rendered stretch of the recording, in media time; the whole one ends at Infinity. */
+export interface RenderedSpan {
+  url: string;
+  start: number;
+  end: number;
+}
+
+type SourceName = "media" | "full" | "window";
+
+interface Shadow {
+  el: HTMLAudioElement;
+  level: GainNode;
+  span: RenderedSpan | null;
+  /** Loaded far enough to play since its last change of render. */
+  loaded: boolean;
+  /** The media element it follows. */
+  media: HTMLMediaElement;
   /**
-   * Where the media's own audio goes while the render stands in: silenced,
-   * but still pulled. A media element source with nothing downstream stalls
-   * the element (Chromium: its clock stops), and the video and the playhead
-   * follow that element.
+   * How far ahead of the media to seek it, seconds: its last seek's time,
+   * with a margin. It then waits there for the media to arrive.
    */
-  mediaSink: GainNode;
-  /** The render the shadow element plays, or null when the media plays itself. */
-  url: string | null;
-  /** The shadow is loaded and wired in place of the media element. */
-  live: boolean;
+  leadS: number;
+  /** When the seek under way started (performance.now()), 0 for none. */
+  seekStarted: number;
+  /** The timer starting it as the media arrives. */
+  startTimer: ReturnType<typeof setTimeout> | null;
+  /** Since when (audio clock) it's been out of step with the media, or null. */
+  outOfStepSince: number | null;
+}
+
+interface Playback {
+  mediaLevel: GainNode;
+  full: Shadow;
+  window: Shadow;
+  /** The source heard now. */
+  heard: SourceName;
   roomToneGain: GainNode;
   roomToneSource: AudioBufferSourceNode | null;
   roomToneBuffer: AudioBuffer | null;
@@ -55,14 +108,20 @@ interface Playback {
 
 const playbacks = new WeakMap<HTMLMediaElement, Playback>();
 
-let trackUrl: string | null = null;
+let fullTrack: RenderedSpan | null = null;
+let windowTrack: RenderedSpan | null = null;
 let roomToneWav: Blob | null = null;
 let roomToneDecoded: { from: Blob; buffer: AudioBuffer } | null = null;
 let decoding: Blob | null = null;
 
-/** The clean-up render playback should use (a blob URL), or null for the media's own audio. */
+/** The clean-up render of the whole recording (a blob URL), or null for none. */
 export function setPreviewCleanupTrack(url: string | null): void {
-  trackUrl = url;
+  fullTrack = url ? { url, start: 0, end: Infinity } : null;
+}
+
+/** A render of a window of the recording, heard inside it in place of the whole one; null for none. */
+export function setPreviewCleanupWindow(span: RenderedSpan | null): void {
+  windowTrack = span;
 }
 
 /** The room-tone cycle to loop under mutes (a WAV), or null. */
@@ -72,19 +131,66 @@ export function setPreviewRoomTone(wav: Blob | null): void {
 
 /** Whether clean-up needs the Web Audio graph: a render to play, or mutes to fill. */
 export function cleanupPreviewActive(curves: FillCurves): boolean {
-  return trackUrl !== null || curves.roomTone !== null || curves.bleep !== null;
+  return fullTrack !== null || windowTrack !== null || curves.roomTone !== null || curves.bleep !== null;
+}
+
+function shadowFor(ctx: AudioContext, into: AudioNode, media: HTMLMediaElement): Shadow {
+  const el = document.createElement("audio");
+  el.preload = "auto";
+  const level = ctx.createGain();
+  level.gain.value = 0;
+  ctx.createMediaElementSource(el).connect(level).connect(into);
+  const sh: Shadow = {
+    el, level, span: null, loaded: false, media,
+    leadS: INITIAL_LEAD_S, seekStarted: 0, startTimer: null, outOfStepSince: null,
+  };
+  el.addEventListener("seeked", () => landed(sh));
+  return sh;
+}
+
+function cancelStart(sh: Shadow): void {
+  if (sh.startTimer) clearTimeout(sh.startTimer);
+  sh.startTimer = null;
+}
+
+/**
+ * Start `sh` in `wait` seconds, when the media reaches where it's parked.
+ * A timer rather than the next frames: frames can be far enough apart (a
+ * busy or background tab) to miss the moment every time.
+ */
+function startIn(sh: Shadow, wait: number): void {
+  cancelStart(sh);
+  const go = () => {
+    sh.startTimer = null;
+    if (sh.media.paused) return;
+    sh.el.playbackRate = sh.media.playbackRate;
+    void sh.el.play().catch(() => {});
+  };
+  if (wait <= 0) go();
+  else sh.startTimer = setTimeout(go, wait * 1000);
+}
+
+/** A seek ahead has landed: learn how long it took, and start when the media gets here. */
+function landed(sh: Shadow): void {
+  if (!sh.seekStarted) return;
+  const took = (performance.now() - sh.seekStarted) / 1000;
+  sh.seekStarted = 0;
+  sh.leadS = Math.max(MIN_LEAD_S, Math.min(MAX_LEAD_S, took * 1.5));
+  if (!sh.span || sh.media.paused) return;
+  const rate = Math.max(0.01, sh.media.playbackRate);
+  const wait = (sh.el.currentTime + sh.span.start - sh.media.currentTime) / rate;
+  // Already passed: the next frame seeks again, further ahead.
+  if (wait >= -START_TOLERANCE_S) startIn(sh, wait);
 }
 
 function playbackFor(el: HTMLMediaElement, graph: PreviewGraph): Playback {
   let p = playbacks.get(el);
   if (p) return p;
   const { ctx } = graph;
-  const shadow = document.createElement("audio");
-  shadow.preload = "auto";
-  const shadowSource = ctx.createMediaElementSource(shadow);
-  const mediaSink = ctx.createGain();
-  mediaSink.gain.value = 0;
-  mediaSink.connect(ctx.destination);
+  // The media's own audio reaches the gain curve through a level of its own.
+  const mediaLevel = ctx.createGain();
+  graph.source.disconnect();
+  graph.source.connect(mediaLevel).connect(graph.gain);
   // Mixed in after the gain curve and limited with it, as in the export.
   const roomToneGain = ctx.createGain();
   roomToneGain.gain.value = 0;
@@ -93,7 +199,10 @@ function playbackFor(el: HTMLMediaElement, graph: PreviewGraph): Playback {
   bleepGain.gain.value = 0;
   bleepGain.connect(graph.output);
   p = {
-    shadow, shadowSource, mediaSink, url: null, live: false,
+    mediaLevel,
+    full: shadowFor(ctx, graph.gain, el),
+    window: shadowFor(ctx, graph.gain, el),
+    heard: "media",
     roomToneGain, roomToneSource: null, roomToneBuffer: null,
     bleepGain, bleep: null,
   };
@@ -101,73 +210,131 @@ function playbackFor(el: HTMLMediaElement, graph: PreviewGraph): Playback {
   return p;
 }
 
-/** Swap the media's own audio and the render in the gain graph. */
-function wire(p: Playback, graph: PreviewGraph, live: boolean): void {
-  if (p.live === live) return;
-  graph.source.disconnect();
-  if (live) {
-    graph.source.connect(p.mediaSink);
-    p.shadowSource.connect(graph.gain);
-  } else {
-    p.shadowSource.disconnect();
-    graph.source.connect(graph.gain);
+/** Point a hidden element at its render (or clear it), so it loads before it's needed. */
+function load(sh: Shadow, span: RenderedSpan | null): void {
+  if (sh.span?.url === span?.url) {
+    sh.span = span;
+    return;
   }
-  p.live = live;
-}
-
-/** Point the hidden element at the current render (or clear it), so it loads before it's needed. */
-function loadTrack(p: Playback, graph: PreviewGraph): void {
-  if (p.url !== trackUrl) {
-    p.url = trackUrl;
-    if (trackUrl) {
-      // Keep the media's own audio until the render can play in its place.
-      p.shadow.src = trackUrl;
-      p.shadow.load();
-    } else {
-      wire(p, graph, false);
-      p.shadow.pause();
-      p.shadow.removeAttribute("src");
-      p.shadow.load();
-    }
+  sh.span = span;
+  sh.loaded = false;
+  sh.seekStarted = 0;
+  cancelStart(sh);
+  if (span) {
+    sh.el.src = span.url;
+    sh.el.load();
+  } else {
+    sh.el.pause();
+    sh.el.removeAttribute("src");
+    sh.el.load();
   }
 }
 
 /**
- * Build `el`'s graph and start loading the current render now, rather than
+ * Build `el`'s graph and start loading the current renders now, rather than
  * on the next play: otherwise the first second of that play is the
- * unprocessed recording while the render loads. Safe before any user
- * gesture — the context then starts suspended, and the media's `play`
- * resumes it.
+ * unprocessed recording while they load. Safe before any user gesture — the
+ * context then starts suspended, and the media's `play` resumes it.
  */
 export function prepareCleanupPreview(el: HTMLMediaElement): void {
   const graph = attachPreviewGraph(el);
-  if (graph) loadTrack(playbackFor(el, graph), graph);
+  if (!graph) return;
+  const p = playbackFor(el, graph);
+  load(p.full, fullTrack);
+  load(p.window, windowTrack);
 }
 
-function syncTrack(el: HTMLMediaElement, p: Playback, graph: PreviewGraph, frame: PreviewFrame): void {
-  loadTrack(p, graph);
-  if (!p.url) return;
-  const ready = p.shadow.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA;
-  if (!ready) return;
-  wire(p, graph, true);
-  const s = p.shadow;
+/** Whether `t` is inside the window, clear of its end. */
+function covers(span: RenderedSpan | null, t: number): boolean {
+  return !!span && t >= span.start && t < span.end - WINDOW_EDGE_S;
+}
+
+/**
+ * Keep a hidden element in step with the media at media time `t`; returns
+ * whether it's playing in step (so switching to it won't be heard).
+ */
+function follow(sh: Shadow, el: HTMLMediaElement, frame: PreviewFrame): boolean {
+  const span = sh.span;
+  if (!span) return false;
+  if (!sh.loaded) sh.loaded = sh.el.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA;
+  if (!sh.loaded) return false;
+  const s = sh.el;
+  const length = span.end - span.start;
+  const at = Math.max(0, Math.min(length, frame.t - span.start));
+  const inside = frame.t >= span.start && frame.t < span.end;
   s.preservesPitch = el.preservesPitch;
-  const drift = s.currentTime - frame.t;
-  if (!frame.playing) {
+  if (!frame.playing || !inside) {
+    // Paused, or waiting outside its window: parked where playback will meet it.
+    cancelStart(sh);
     if (!s.paused) s.pause();
-    if (Math.abs(drift) > 0.005) s.currentTime = frame.t;
+    if (Math.abs(s.currentTime - at) > 0.005) s.currentTime = at;
     s.playbackRate = frame.rate;
-    return;
+    return !frame.playing;
   }
-  if (s.paused || frame.jumped || Math.abs(drift) > SEEK_DRIFT_S * Math.max(1, frame.rate)) {
-    s.currentTime = el.currentTime;
+  if (s.seeking) return false;
+  const rate = Math.max(0.01, frame.rate);
+  const drift = s.currentTime - at;
+  const seekAhead = () => {
+    cancelStart(sh);
+    s.pause();
     s.playbackRate = frame.rate;
-    if (s.paused) void s.play().catch(() => {});
-    return;
+    s.currentTime = Math.min(length, at + sh.leadS * rate);
+    sh.seekStarted = performance.now();
+  };
+  if (s.paused) {
+    // Parked ahead and timed to start as the media arrives…
+    if (sh.startTimer) return false;
+    // …or start now (or soon) if it's about there; else seek ahead again.
+    if (drift > -SEEK_DRIFT_S * Math.max(1, rate) && drift < (sh.leadS + 0.25) * rate) startIn(sh, drift / rate);
+    else seekAhead();
+    return false;
+  }
+  if (frame.jumped || Math.abs(drift) > SEEK_DRIFT_S * Math.max(1, rate)) {
+    seekAhead();
+    return false;
   }
   const nudge = Math.abs(drift) > NUDGE_DRIFT_S ? Math.max(-MAX_NUDGE, Math.min(MAX_NUDGE, -drift * 2)) : 0;
-  const rate = frame.rate * (1 + nudge);
-  if (Math.abs(s.playbackRate - rate) > 1e-3) s.playbackRate = rate;
+  const nudged = frame.rate * (1 + nudge);
+  if (Math.abs(s.playbackRate - nudged) > 1e-3) s.playbackRate = nudged;
+  return true;
+}
+
+/**
+ * Which source to hear: the window inside it, else the whole render, else
+ * the media. Switching to a render waits until it's playing in step. Once
+ * heard, it stays heard through a brief loss of step — its own seek at a cut
+ * skip — but not a long one: past {@link STEP_GRACE_S} the media plays
+ * instead, so a render that can't keep up (a busy tab) is never silence.
+ */
+function choose(p: Playback, t: number, inStep: Record<"full" | "window", boolean>, now: number): SourceName {
+  const usable = (name: "full" | "window") => {
+    const sh = p[name];
+    if (inStep[name]) sh.outOfStepSince = null;
+    else sh.outOfStepSince ??= now;
+    return sh.loaded && (inStep[name] || (p.heard === name && now - sh.outOfStepSince! < STEP_GRACE_S));
+  };
+  const inWindow = covers(p.window.span, t) && usable("window");
+  const full = !!p.full.span && usable("full");
+  return inWindow ? "window" : full ? "full" : "media";
+}
+
+function crossfade(ctx: AudioContext, level: GainNode, on: boolean): void {
+  const now = ctx.currentTime;
+  level.gain.cancelScheduledValues(now);
+  level.gain.setValueAtTime(level.gain.value, now);
+  level.gain.linearRampToValueAtTime(on ? 1 : 0, now + CROSSFADE_S);
+}
+
+function syncTracks(el: HTMLMediaElement, p: Playback, graph: PreviewGraph, frame: PreviewFrame): void {
+  load(p.full, fullTrack);
+  load(p.window, windowTrack);
+  const inStep = { full: follow(p.full, el, frame), window: follow(p.window, el, frame) };
+  const heard = choose(p, frame.t, inStep, graph.ctx.currentTime);
+  if (heard === p.heard) return;
+  crossfade(graph.ctx, p.mediaLevel, heard === "media");
+  crossfade(graph.ctx, p.full.level, heard === "full");
+  crossfade(graph.ctx, p.window.level, heard === "window");
+  p.heard = heard;
 }
 
 function syncRoomTone(p: Playback, graph: PreviewGraph): void {
@@ -212,8 +379,8 @@ function scheduleFill(graph: PreviewGraph, gain: GainNode, curve: GainCurve | nu
 }
 
 /**
- * Per frame, from the media element's tick: keep the render in step with the
- * media and schedule the room tone and bleep levels.
+ * Per frame, from the media element's tick: keep the renders in step with
+ * the media, pick the one to hear, and schedule the room tone and bleep levels.
  */
 export function tickCleanupPreview(
   el: HTMLMediaElement,
@@ -222,7 +389,7 @@ export function tickCleanupPreview(
   curves: FillCurves
 ): void {
   const p = playbackFor(el, graph);
-  syncTrack(el, p, graph, frame);
+  syncTracks(el, p, graph, frame);
   syncRoomTone(p, graph);
   if (curves.bleep && !p.bleep) {
     const osc = graph.ctx.createOscillator();
@@ -238,15 +405,20 @@ export function tickCleanupPreview(
 // DevTools / Playwright: inspect the clean-up playback, as lib/store.ts exposes the store.
 if (typeof window !== "undefined" && process.env.NODE_ENV === "development") {
   (window as unknown as { __rescriptCleanupPreview?: object }).__rescriptCleanupPreview = {
-    track: () => trackUrl,
+    track: () => fullTrack?.url ?? null,
+    window: () => windowTrack,
     roomTone: () => roomToneWav,
     playback: (el: HTMLMediaElement) => {
       const p = playbacks.get(el);
-      return p && {
-        live: p.live,
-        drift: p.shadow.currentTime - el.currentTime,
-        paused: p.shadow.paused,
-        rate: p.shadow.playbackRate,
+      if (!p) return undefined;
+      const sh = p.heard === "window" ? p.window : p.full;
+      return {
+        heard: p.heard,
+        live: p.heard !== "media",
+        drift: sh.el.currentTime + (sh.span?.start ?? 0) - el.currentTime,
+        paused: sh.el.paused,
+        rate: sh.el.playbackRate,
+        seekLead: { full: p.full.leadS, window: p.window.leadS },
         roomTone: p.roomToneBuffer?.duration ?? null,
         bleep: p.bleep !== null,
       };

@@ -195,15 +195,17 @@ export function sampleInputArgs(sample: { start: number; end: number }, sourcePa
   return ["-ss", start.toFixed(3), "-t", (end - start).toFixed(3), "-i", sourcePath];
 }
 
+/** The filter putting the live channel on both sides, or null when the request doesn't centre. */
+export function centreFilter(request: CleanupRequest): string | null {
+  return request.centreFrom !== undefined ? `pan=stereo|c0=c${request.centreFrom}|c1=c${request.centreFrom}` : null;
+}
+
 /**
  * Filtergraph parts taking `input.source` through the clean-up to `[to]`.
  * Empty when the request changes nothing (then the caller reads the source).
  */
 export function cleanupParts(request: CleanupRequest, input: CleanupGraphInput, to: string): string[] {
-  const centre =
-    request.centreFrom !== undefined
-      ? `pan=stereo|c0=c${request.centreFrom}|c1=c${request.centreFrom}`
-      : null;
+  const centre = centreFilter(request);
   const chain: string[] = [];
   const parts: string[] = [];
   let from = input.source;
