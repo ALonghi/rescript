@@ -159,7 +159,10 @@ export function gridVideoParts(grid: FrameGrid, sourceOf: (i: number) => VideoSo
     // from the first frame it reads, the keyframe before its seek. `fps` rounds every frame from its
     // `start_time`, which off a grid frame's own time would move them all. Then its last frame held as far as
     // its windows reach (made only should the media end first).
-    const placed = source.seekMs > 0 ? `setpts=PTS+${msText(source.seekMs)}/TB,fps=${rate.num}/${rate.den}` : `fps=${rate.num}/${rate.den}:start_time=0`;
+    // A seeked reader's times are shifted by the seek rounded to its stream's time base (1/600 on an
+    // iPhone's): adding the exact seek back is off by up to half a unit, so it's rounded back onto the
+    // source's own clock, or a frame stored on a half slot lands on the slot before.
+    const placed = source.seekMs > 0 ? `setpts=round(PTS+${msText(source.seekMs)}/TB),fps=${rate.num}/${rate.den}` : `fps=${rate.num}/${rate.den}:start_time=0`;
     parts.push(`${source.label}${placed},tpad=stop_mode=clone:stop_duration=${us(reach.get(source.label)! * frameS)}${out}`);
     onGrid.set(source.label, out);
   }

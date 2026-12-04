@@ -131,7 +131,7 @@ const FAST = ranges([{ start: 0, end: 8 }], [], [], rateMap([{ id: 1, start: 2, 
   // (lib/videoGraph.ts); its window from its first frame (source 2 s) to the one after its last, on whole
   // frames, each frame's number its time in frames.
   assert(
-    plan.filter.includes("[1:v]setpts=PTS+1.500/TB,fps=30/1,tpad=stop_mode=clone:stop_duration=3.000000[gc1]") &&
+    plan.filter.includes("[1:v]setpts=round(PTS+1.500/TB),fps=30/1,tpad=stop_mode=clone:stop_duration=3.000000[gc1]") &&
       plan.filter.includes("[gc1]trim=start=2.000000:end=3.000000,setpts='st(0,0+ceil((2*round(T*30/1)-121)/2))"),
     `the copy's frames on the source's clock:\n${plan.filter}`
   );
