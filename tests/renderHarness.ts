@@ -97,6 +97,11 @@ export interface RenderJob {
   editedDuration: number;
   /** FFMETADATA chapters to put next to the source (passed to `plan` as `chaptersPath`). */
   chapters?: string;
+  /**
+   * The core's log lines and progress events (microseconds) during the
+   * render itself, as lib/ffmpeg.ts gets them (wasm only).
+   */
+  watch?: { log: (message: string) => void; progress: (time: number) => void };
 }
 
 /** Render `job` from `src`; resolves the output file, and the render's peak memory in bytes. */
@@ -107,6 +112,8 @@ export interface WasmCore {
   FS: { writeFile(p: string, d: Uint8Array): void; readFile(p: string): Uint8Array; unlink(p: string): void };
   exec(...args: string[]): number;
   setLogger(fn: (e: { message: string }) => void): void;
+  /** Its progress events: `time` is the output time in microseconds, as lib/ffmpeg.ts gets them. */
+  setProgress(fn: (e: { progress: number; time: number }) => void): void;
   HEAPU8: Uint8Array;
 }
 
@@ -131,7 +138,14 @@ export async function wasmRender(dir: string): Promise<Render> {
   return async (src, job) => {
     const core = await loadWasmCore();
     let lines: string[] = [];
-    core.setLogger((e) => lines.push(e.message));
+    let watching = false;
+    core.setLogger((e) => {
+      lines.push(e.message);
+      if (watching) job.watch?.log(e.message);
+    });
+    core.setProgress((e) => {
+      if (watching) job.watch?.progress(e.time);
+    });
     const exec = (args: string[]) => {
       lines = [];
       return { code: core.exec(...args), log: lines.join("\n") };
@@ -164,7 +178,9 @@ export async function wasmRender(dir: string): Promise<Render> {
     }
     const plan = job.plan(graph, { sourcePath: "/input_video", chaptersPath });
     const out = `/output.${plan.ext}`;
+    watching = true;
     const r = exec(["-i", "/input_video", ...plan.inputArgs, "-filter_complex", plan.filter, ...plan.streamArgs, ...plan.codecArgs, "-y", out, ...(plan.extraOutputs ?? [])]);
+    watching = false;
     assert(r.code === 0, `wasm render failed:\n${r.log.slice(-3000)}`);
     const file = join(dir, `wasm-${++n}.${plan.ext}`);
     writeFileSync(file, core.FS.readFile(out));

@@ -2,9 +2,10 @@
  * The export argv is shared by ffmpeg.wasm and the desktop app's native
  * ffmpeg (lib/exportArgs.ts). Pin it against the commands export has always
  * run, so moving it out of lib/ffmpeg.ts can't change what either engine
- * renders — plus the request validation the main process relies on, the
- * `-progress` parser, and where a video's picture ends (lib/pictureEnd.ts):
- * ffmpeg's packet listing read, the frames counted from it.
+ * renders — plus the request validation the main process relies on, and
+ * where a video's picture ends (lib/pictureEnd.ts): ffmpeg's packet listing
+ * read, the frames counted from it (progress parsing:
+ * tests/export-progress-test.ts).
  */
 import {
   buildAudioExport,
@@ -18,7 +19,6 @@ import { captionLayers, captionTracksByLayer } from "../lib/captionReaders";
 import { assignReaders, MAX_READERS } from "../lib/exportReaders";
 import { parseExportRequest } from "../lib/exportRequest";
 import { WASM_ENCODER_TUNING } from "../lib/ffmpeg";
-import { createProgressParser, progressRatio, progressSeconds } from "../lib/ffmpegProgress";
 import { mediaFrames, pictureFrames } from "../lib/frameGrid";
 import { measurePictureEnd, parsePictureEnd, pictureEndArgs } from "../lib/pictureEnd";
 
@@ -328,35 +328,6 @@ function main() {
     });
     eq(extra?.options, video.options, "unknown option keys are dropped");
   }
-
-  // -progress parsing: split across chunks, N/A and negative values ignored.
-  {
-    const times: number[] = [];
-    let ended = 0;
-    const feed = createProgressParser(
-      (s) => times.push(s),
-      () => ended++
-    );
-    feed("frame=0\nout_time_us=N/A\nout_time_ms=N/A\nprogress=continue\n");
-    feed("out_time_us=-23220\nprogress=cont");
-    feed("inue\nout_time_us=1500");
-    feed("000\nout_time_ms=1500000\nprogress=continue\r\n");
-    feed("out_time_us=3250000\nprogress=end\n");
-    eq(times, [1.5, 1.5, 3.25], "progress timestamps");
-    eq(ended, 1, "progress=end reported once");
-  }
-
-  eq(progressRatio(1.5, 3), 0.5, "progress ratio");
-  eq(progressRatio(10, 3), 1, "progress ratio clamps high");
-  eq(progressRatio(-1, 3), 0, "progress ratio clamps low");
-  eq(progressRatio(1, 0), 1, "zero duration does not divide by zero");
-  eq(progressSeconds(1_500_000), 1.5, "progress microseconds to seconds");
-  eq(progressSeconds(0), 0, "progress at the start");
-  // ffmpeg.wasm's first progress event of a run: INT64_MAX, "no timestamp yet".
-  eq(progressSeconds(9223372036854775807), null, "no-timestamp sentinel ignored, not finished");
-  eq(progressSeconds(-23_000), null, "negative while the muxer settles ignored");
-  // Strict: JSON.stringify(NaN) is "null" too, so eq() would miss a NaN.
-  eq(progressSeconds(Number.NaN) === null, true, "N/A ignored");
 
   // Burned-in captions past the reader cap. 26 copies, each played before its source, then the
   // whole recording: the readers run out, and the first takes the last copies and the recording,

@@ -91,7 +91,10 @@ export async function prepareNativeAudio(options: NativeAudioOptions): Promise<N
           const outcome = await runFFmpeg(bin, nativeExportArgs(input, graphPath, plan, "-"), {
             signal,
             onStderrLine: (l) => lines.push(l),
-            onProgress: (seconds) => onRatio(progressRatio(seconds, editedDuration)),
+            // Audio alone: its output time is the measured audio's.
+            onProgress: ({ seconds }) => {
+              if (seconds !== null) onRatio(progressRatio(seconds, editedDuration));
+            },
           });
           if (!outcome.ok) throw new AudioJobError(outcome);
           return lines.join("\n");

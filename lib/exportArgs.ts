@@ -196,6 +196,11 @@ export interface ExportPlan {
   ext: string;
   /** Arguments for further outputs, after the main one's file name (a null output the graph needs). */
   extraOutputs?: string[];
+  /**
+   * A video export's frames, its frame grid's (lib/frameGrid.ts): what its
+   * progress counts (lib/ffmpegProgress.ts `renderRatio`). Absent for audio.
+   */
+  frames?: number;
   mime: string;
 }
 
@@ -549,6 +554,7 @@ export function buildVideoExport(
     codecArgs,
     // The silence the frames are joined by (lib/videoGraph.ts) goes nowhere.
     extraOutputs: ["-map", PACING, "-f", "null", "-"],
+    frames: grid.frames,
     ext: format === "webm" ? "webm" : "mp4",
     mime: format === "webm" ? "video/webm" : "video/mp4",
   };

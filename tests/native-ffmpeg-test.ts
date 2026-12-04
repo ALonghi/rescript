@@ -38,6 +38,7 @@ import {
 import { runRenderJob } from "../electron/exportRender";
 import { CAPTION_PRESETS } from "../lib/captionStyle";
 import * as fetchScript from "../scripts/fetch-ffmpeg.mjs";
+import { renderRatio, type ProgressReport } from "../lib/ffmpegProgress";
 import { frameGrid } from "../lib/frameGrid";
 
 function assert(value: unknown, message: string): asserts value {
@@ -200,13 +201,13 @@ async function render(
   input: string,
   plan: ExportPlan,
   name: string
-): Promise<{ out: string; progress: number[] }> {
+): Promise<{ out: string; progress: ProgressReport[] }> {
   const graph = join(dir, `${name}.txt`);
   writeFileSync(graph, plan.filter);
   const out = join(dir, `${name}.${plan.ext}`);
-  const progress: number[] = [];
+  const progress: ProgressReport[] = [];
   const outcome = await runFFmpeg(bin, nativeExportArgs(input, graph, plan, out), {
-    onProgress: (s) => progress.push(s),
+    onProgress: (r) => progress.push(r),
   });
   assert(outcome.ok, `${name} failed: ${outcome.ok ? "" : outcome.detail}\n${outcome.stderrTail.slice(-2000)}`);
   assert(statSync(out).size > 0, `${name} wrote output`);
@@ -284,7 +285,13 @@ async function main() {
         `${name}: expected ~${kept}s, got ${duration}s`
       );
       assert(progress.length > 0, `${name}: reported progress`);
-      assert(progress.every((s) => s >= 0), `${name}: progress is never negative`);
+      assert(progress.every((r) => r.seconds === null || r.seconds >= 0), `${name}: progress is never negative`);
+      // A video export counts its frames, never past the grid's; an audio one its time. Either only moves on.
+      if (plan.frames !== undefined) {
+        assert(progress.every((r) => r.frame !== null && r.frame <= plan.frames!), `${name}: frames counted, never past the grid's ${plan.frames}`);
+      }
+      const ratios = progress.map((r) => renderRatio(r, plan.frames, kept)).filter((r) => r !== null);
+      assert(ratios.length > 0 && ratios.every((r, i) => i === 0 || r >= ratios[i - 1]), `${name}: progress only moves on (${ratios})`);
     }
 
     // A silent source renders without its (missing) audio track.
@@ -538,11 +545,11 @@ async function main() {
       const graph = join(dir, "vt.txt");
       writeFileSync(graph, plan.filter);
       const out = join(dir, "vt.mp4");
-      const progress: number[] = [];
+      const progress: ProgressReport[] = [];
       const outcome = await runFFmpeg(
         bin,
         nativeExportArgs(hevc, graph, plan, out, { hardwareDecode: true }),
-        { onProgress: (s) => progress.push(s) }
+        { onProgress: (r) => progress.push(r) }
       );
       assert(outcome.ok, `VideoToolbox export: ${outcome.ok ? "" : outcome.stderrTail.slice(-1500)}`);
       const result = await probeVideoStream(bin, out);

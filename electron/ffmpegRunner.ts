@@ -11,7 +11,7 @@ import { captionFontFiles, type CaptionBurnIn } from "../lib/captionAss";
 import { captionScripts } from "../lib/captionReaders";
 import { FALLBACK_FONTS, type FallbackKey } from "../lib/captionFonts";
 import { type CaptionFiles, type ExportPlan, type FrameRate, type HeldRange } from "../lib/exportArgs";
-import { createProgressParser } from "../lib/ffmpegProgress";
+import { createProgressParser, type ProgressReport } from "../lib/ffmpegProgress";
 import { measurePictureEnd } from "../lib/pictureEnd";
 
 /**
@@ -31,8 +31,8 @@ export type RunOutcome =
   | { ok: false; code: RunFailure; detail: string; stderrTail: string };
 
 export interface RunOptions {
-  /** Output timestamp in seconds, from `-progress`. */
-  onProgress?: (seconds: number) => void;
+  /** Each `-progress` update: frames and seconds written. */
+  onProgress?: (report: ProgressReport) => void;
   /** Each complete stderr line (ffmpeg's log). */
   onStderrLine?: (line: string) => void;
   signal?: AbortSignal;

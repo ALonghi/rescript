@@ -8,7 +8,7 @@
 import { stat, unlink, writeFile } from "node:fs/promises";
 import { ffmetadata } from "../lib/chapters";
 import type { ExportRequest } from "../lib/exportRequest";
-import { progressRatio } from "../lib/ffmpegProgress";
+import { renderRatio } from "../lib/ffmpegProgress";
 import { renderProgress } from "../lib/audio/exportJob";
 import { UNPROCESSED_AUDIO } from "../lib/audio/exportGraph";
 import {
@@ -122,8 +122,11 @@ export async function runRenderJob(job: RenderJob): Promise<RenderJobResult> {
     const { outcome, used, fallbacks } = await runAttempts(bin, attempts, {
       signal,
       ...(captionJob ? { cwd: captionJob.cwd, env: captionJob.env } : {}),
-      onProgress: (seconds) => {
-        const ratio = renderProgress(progressStart, progressRatio(seconds, request.editedDuration));
+      onProgress: (report) => {
+        // Every config renders the same frames.
+        const rendered = renderRatio(report, configs[0].plan.frames, request.editedDuration);
+        if (rendered === null) return;
+        const ratio = renderProgress(progressStart, rendered);
         // A few hundred updates per export is plenty for a progress bar.
         if (ratio - lastSent < 0.002 && ratio < 1) return;
         sendProgress(ratio);

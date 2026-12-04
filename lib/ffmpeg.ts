@@ -19,7 +19,7 @@ import {
   type FrameRate,
   type VideoExportOptions,
 } from "./exportArgs";
-import { progressRatio, progressSeconds } from "./ffmpegProgress";
+import { progressRatio, progressSeconds, wasmRenderProgress } from "./ffmpegProgress";
 import { setChannelStats, setPictureEnd, setVideoFrameRate } from "./media";
 import { measurePictureEnd } from "./pictureEnd";
 import { createChannelScanParser } from "./audio/channelScan";
@@ -631,11 +631,12 @@ async function renderPlan(
   failureKey: "error.videoExport" | "error.audioExport"
 ): Promise<Blob> {
   const out = `output.${plan.ext}`;
-  const progressHandler = ({ time }: { progress: number; time: number }) => {
-    // `time` is the output timestamp in microseconds.
-    const seconds = progressSeconds(time);
-    if (seconds !== null) onProgress(progressRatio(seconds, editedDuration));
-  };
+  // A video export counts frames, which only the stats lines in the log carry;
+  // an audio one, the output time both have (lib/ffmpegProgress.ts).
+  const progress = wasmRenderProgress(plan.frames, editedDuration, onProgress);
+  const logHandler = ({ message }: { type: string; message: string }) => progress.log(message);
+  const progressHandler = ({ time }: { progress: number; time: number }) => progress.progress(time);
+  ffmpeg.on("log", logHandler);
   ffmpeg.on("progress", progressHandler);
   try {
     const code = await execWithWatchdog(ffmpeg, [
@@ -653,6 +654,7 @@ async function renderPlan(
     const buf = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
     return new Blob([buf as ArrayBuffer], { type: plan.mime });
   } finally {
+    ffmpeg.off("log", logHandler);
     ffmpeg.off("progress", progressHandler);
   }
 }
