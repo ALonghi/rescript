@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
 import { BlendFile, StructView, truncateUtf8, type BlendBlock } from "../lib/blend/blendFile";
-import { planBlend, RETIME_CONTENT, type BlendTimelinePlan } from "../lib/blend/blendPlan";
+import { audioOnlyRate, planBlend, RETIME_CONTENT, type BlendTimelinePlan } from "../lib/blend/blendPlan";
 import { blenderFps, writeBlendProject, type BlendExportInput } from "../lib/blend/writeBlend";
 import { parseVideoFrameRate, type FrameRate, type HeldRange } from "../lib/exportArgs";
 import { frameGrid, gridSourceFrames, TICKS_PER_SECOND } from "../lib/frameGrid";
@@ -328,7 +328,7 @@ async function main() {
     console.log("video + audio project: ok");
   }
 
-  // Audio-only: sound strips on a 1000 fps (1 ms) grid; silent video: no sound datablock.
+  // Audio-only: sound strips on a 100 fps grid; silent video: no sound datablock.
   {
     const audio = await parse(
       await writeBlendProject({ ...base, withVideo: false, mediaFileName: "talk.mp3" })
@@ -337,7 +337,18 @@ async function main() {
     eq(list.length, 4, "one sound strip per keep");
     assert(list.every((s) => s.getInt("type") === 4), "sound strips only");
     const sc = new StructView(audio.sdna, "Scene", audio.blocks.find((b) => b.code === "SC")!);
-    eq(sc.getShort("r.frs_sec"), 1000, "audio-only 1 ms grid");
+    eq(sc.getShort("r.frs_sec"), 100, "audio-only: 100 fps");
+    // Its rate: 100 fps, or the finest that fits Blender's timeline (which ends on frame 1,048,574) — 2.9 hours at 100.
+    const edit = (seconds: number) => [{ start: 0, end: seconds }];
+    eq([audioOnlyRate(edit(60), 60), audioOnlyRate(edit(10_000), 10_000), audioOnlyRate(edit(11_000), 11_000), audioOnlyRate(edit(50_000), 50_000), audioOnlyRate(edit(200_000), 200_000)].map((r) => r.num), [100, 100, 50, 10, 10], "audio-only rates by length");
+    // A video edit Blender's timeline can't hold at its rate: refused, not cut short.
+    let refused = "";
+    try {
+      await writeBlendProject({ ...base, keepRanges: edit(18_000), duration: 18_000, frameRate: { num: 60, den: 1 } });
+    } catch (err) {
+      refused = err instanceof Error ? err.message : String(err);
+    }
+    assert(refused.includes("too long") && refused.includes("1048574"), `a 5-hour 60 fps edit: ${refused}`);
 
     const silent = await parse(await writeBlendProject({ ...base, withAudio: false }));
     eq(strips(silent).length, 4, "one movie strip per keep");

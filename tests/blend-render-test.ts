@@ -15,7 +15,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { planBlend, type BlendStripPlan, type BlendTimelinePlan } from "../lib/blend/blendPlan";
+import { audioOnlyRate, planBlend, type BlendStripPlan, type BlendTimelinePlan } from "../lib/blend/blendPlan";
 import { writeBlendProject } from "../lib/blend/writeBlend";
 import { buildVideoExport, frameRateArgs, type HeldRange } from "../lib/exportArgs";
 import { frameGrid, gridSourceFrames, TICKS_PER_SECOND, type FrameGrid, type GridSegment } from "../lib/frameGrid";
@@ -193,10 +193,10 @@ function soundOff(
 /**
  * Where the source's whole seconds play in `file` against where the render
  * plays them, at most: each is a jump in the time code (its left channel's
- * sawtooth wrapping from +0.9 to −0.9), found as the steepest zero crossing
- * within 40 ms of where the render plays it, at most 8 ms (a quarter of a
- * frame) off that. A phase vocoder keeps a jump's place, even where it bends
- * the levels around it: at 1 ms frames (an audio-only project) Blender's
+ * sawtooth wrapping from +0.9 to −0.9), found as the zero crossing with the
+ * steepest fall around it within 40 ms of where the render plays it, at most
+ * 8 ms (a quarter of a frame) off that. A phase vocoder keeps a jump's place, even where it bends
+ * the levels around it: in an audio-only project Blender's
  * stretch scales and shifts the code's levels after one, which the level
  * reading in {@link soundOff} can't read through. Not within 50 ms of a cut.
  */
@@ -214,7 +214,8 @@ function jumpsOff(bin: string, file: string, grid: FrameGrid, what: (s: string) 
       let best: { slope: number; t: number } | null = null;
       for (let i = Math.round((at - 0.04) * 48000); i < Math.round((at + 0.04) * 48000); i++) {
         if (left(i) > 0 === left(i + 1) > 0) continue;
-        const slope = Math.abs(left(i + 48) - left(i - 48));
+        // Its fall across 10 ms: the sawtooth's own climbs 0.04 a speed, a jump (smeared by the stretch's window) 1.8.
+        const slope = Math.abs(left(i + 240) - left(i - 240));
         if (!best || slope > best.slope) best = { slope, t: (i + left(i) / (left(i) - left(i + 1))) / 48000 };
       }
       assert(best && best.slope > 0.8, what(`no jump where the render plays ${second} s of the source (${at.toFixed(4)} s)`));
@@ -290,8 +291,8 @@ async function main() {
 
       blender(blend, MIXDOWN, join(work, "mix.wav"));
       const worst = soundOff(bin, join(work, "mix.wav"), grid, plan, FPS, what);
-      // The same sound in an audio-only project, its strips on 1 ms frames.
-      const audioRate = { num: 1000, den: 1 };
+      // The same sound in an audio-only project, its strips on its own frames (100 fps).
+      const audioRate = audioOnlyRate(ranges, MEDIA_S);
       const audioOnly = join(work, "audio.blend");
       const sounds = await writeBlendProject({ keepRanges: ranges, markers, duration: MEDIA_S, mediaFileName: "source.mov", frameRate: RATE, withVideo: false, withAudio: true, width: 320, height: 48 });
       writeFileSync(audioOnly, Buffer.from(await sounds.arrayBuffer()));
@@ -299,7 +300,7 @@ async function main() {
       const audioPlan = planBlend(ranges, audioRate, MEDIA_S, { video: false, audio: true });
       const audioGrid = frameGrid(ranges, audioRate, MEDIA_S);
       const atOne = (g: GridSegment) => g.speed.p === g.speed.q;
-      const worstAudio = soundOff(bin, join(work, "audio.wav"), audioGrid, audioPlan, 1000, (s) => what(`audio only: ${s}`), 0.005, atOne);
+      const worstAudio = soundOff(bin, join(work, "audio.wav"), audioGrid, audioPlan, audioRate.num, (s) => what(`audio only: ${s}`), 0.005, atOne);
       const jumps = jumpsOff(bin, join(work, "mix.wav"), grid, what);
       const audioJumps = jumpsOff(bin, join(work, "audio.wav"), audioGrid, (s) => what(`audio only: ${s}`));
       const wander = soundOff(bin, out.file, grid, plan, FPS, (s) => s, Infinity);

@@ -16,7 +16,7 @@
  */
 
 import { BlendFile, StructView, truncateUtf8, type BlendBlock } from "./blendFile";
-import { blendMarkerFrames, planBlend, type BlendStripPlan, type BlendStripRole } from "./blendPlan";
+import { audioOnlyRate, BLENDER_MAX_FRAME, blendMarkerFrames, planBlend, type BlendStripPlan, type BlendStripRole } from "./blendPlan";
 import type { FrameRate, HeldRange } from "../exportArgs";
 import type { NleMarker } from "../interchange/nleExtras";
 
@@ -33,9 +33,6 @@ const AUDIO_CHANNEL = 1;
 const SEQ_SHOW_RETIMING = 1 << 19;
 /** DNA `SEQ_CACHE_STORE_RAW`: the sequencer's source image cache (see `noSourceCache` in ./blendPlan.ts). */
 const SEQ_CACHE_STORE_RAW = 1 << 0;
-
-/** Audio-only projects have no frame rate; on a 1 ms grid every cut lands on a frame. */
-const AUDIO_ONLY_FRAME_RATE: FrameRate = { num: 1000, den: 1 };
 
 /** Pointer fields that link strips together rather than to data they own. */
 const LINK_POINTERS = new Set(["next", "prev", "seq1", "seq2", "seq3"]);
@@ -203,9 +200,12 @@ export async function writeBlendProject(input: BlendExportInput): Promise<Blob> 
   const editing = file.blocks.find((b) => b.code === "DATA" && file.typeOf(b) === "Editing");
   if (!scene || !sound || !editing) throw new Error("Unexpected Blender scaffold");
 
-  const rate = withVideo ? input.frameRate : AUDIO_ONLY_FRAME_RATE;
+  const rate = withVideo ? input.frameRate : audioOnlyRate(keepRanges, duration);
   const fps = rate.num / rate.den;
   const plan = planBlend(keepRanges, rate, duration, { video: withVideo, audio: withAudio });
+  if (plan.frames > BLENDER_MAX_FRAME) {
+    throw new Error(`This edit is too long for a Blender scene at ${Math.round(fps * 1000) / 1000} fps (Blender's timeline ends at frame ${BLENDER_MAX_FRAME}).`);
+  }
   const linkedPath = `//${mediaFileName}`;
 
   const created: BlendBlock[] = [];

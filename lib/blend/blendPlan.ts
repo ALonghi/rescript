@@ -43,6 +43,29 @@ import type { NleMarker } from "../interchange/nleExtras";
 /** Content frames a retimed strip may have, times q: Blender's float error stays under half of 1/2q (see the module comment). */
 export const RETIME_CONTENT = 2 ** 19;
 
+/** The last frame a Blender scene can have (DNA `MAXFRAME`): its playhead stops there. */
+export const BLENDER_MAX_FRAME = 1_048_574;
+
+/** Frame rates an audio-only project can take, finest first. */
+const AUDIO_ONLY_RATES = [100, 50, 25, 10];
+
+/**
+ * An audio-only project's frame rate (it has none of its own): 100 fps, or
+ * — for an edit longer than Blender's timeline holds at that (2.9 hours) —
+ * the finest that holds it. Its sound strips start and stop on whole frames,
+ * inside the render's sound (at most 10 ms of it left out at each end at
+ * 100 fps). Not finer: audaspace mixes a scene frame by frame, so a 1 ms grid
+ * makes a long edit's playback and mixdown crawl (18 minutes of it didn't
+ * mix down in 5 minutes), and Blender's timeline ends 17.5 minutes in.
+ */
+export function audioOnlyRate(keepRanges: readonly HeldRange[], mediaSeconds: number): FrameRate {
+  for (const num of AUDIO_ONLY_RATES) {
+    const rate = { num, den: 1 };
+    if (frameGrid(keepRanges, rate, mediaSeconds).frames <= BLENDER_MAX_FRAME) return rate;
+  }
+  return { num: AUDIO_ONLY_RATES[AUDIO_ONLY_RATES.length - 1], den: 1 };
+}
+
 /** At strip frame `frame` (timeline frames from its content's start), its content at `factor` × its length. */
 export interface BlendRetimingKey {
   frame: number;
