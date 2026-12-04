@@ -18,7 +18,7 @@ import type { HeldRange } from "./exportArgs";
 import type { CaptionBurnIn } from "./captionAss";
 import type { AudioRequest } from "./audio/exportGraph";
 import type { Chapter } from "./chapters";
-import { videoFrameRateFor } from "./media";
+import { pictureEndFor, videoFrameRateFor } from "./media";
 import {
   disableNativeMedia,
   nativeExtractAudio,
@@ -43,7 +43,11 @@ export type MediaExportOptions = (
       withAudio: boolean;
       format: VideoExportFormat;
       resolution: VideoExportResolution;
-      /** The source's duration, in seconds: no frame past its last is shown (lib/frameGrid.ts). */
+      /**
+       * The source's duration in seconds, its sound's. No frame past its
+       * picture's last is shown (lib/frameGrid.ts): where that ends was read
+       * with its audio (lib/pictureEnd.ts), and both engines are given it.
+       */
       duration: number;
       /** Captions to burn in (`captionBurnIn` in lib/captionTrack.ts); null for none. */
       captions?: CaptionBurnIn | null;
@@ -105,8 +109,10 @@ export async function exportMedia(
   onProgress: (ratio: number) => void,
   options: MediaExportOptions
 ): Promise<MediaExportResult> {
-  // Read while extracting the audio; both engines keep it in the output.
+  // Read while extracting the audio; both engines keep the frame rate in the output, and show no frame past
+  // the picture's end (which can come before the sound's: lib/pictureEnd.ts).
   const frameRate = options.kind === "video" ? videoFrameRateFor(file) : null;
+  const pictureEnd = options.kind === "video" ? pictureEndFor(file) : null;
   if ((await activeMediaEngine()) === "native") {
     const request: ExportRequest =
       options.kind === "video"
@@ -120,6 +126,7 @@ export async function exportMedia(
               resolution: options.resolution,
               frameRate,
               duration: options.duration,
+              pictureEnd,
             },
             ...(options.captions ? { captions: options.captions } : {}),
             ...(options.audio ? { audio: options.audio } : {}),
@@ -165,6 +172,7 @@ export async function exportMedia(
             resolution: options.resolution,
             frameRate,
             duration: options.duration,
+            pictureEnd,
           },
           options.captions ?? null,
           options.audio,

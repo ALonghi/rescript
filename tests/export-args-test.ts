@@ -2,8 +2,9 @@
  * The export argv is shared by ffmpeg.wasm and the desktop app's native
  * ffmpeg (lib/exportArgs.ts). Pin it against the commands export has always
  * run, so moving it out of lib/ffmpeg.ts can't change what either engine
- * renders — plus the request validation the main process relies on, and the
- * `-progress` parser.
+ * renders — plus the request validation the main process relies on, the
+ * `-progress` parser, and where a video's picture ends (lib/pictureEnd.ts):
+ * ffmpeg's packet listing read, the frames counted from it.
  */
 import {
   buildAudioExport,
@@ -18,6 +19,8 @@ import { assignReaders, MAX_READERS } from "../lib/exportReaders";
 import { parseExportRequest } from "../lib/exportRequest";
 import { WASM_ENCODER_TUNING } from "../lib/ffmpeg";
 import { createProgressParser, progressRatio, progressSeconds } from "../lib/ffmpegProgress";
+import { mediaFrames, pictureFrames } from "../lib/frameGrid";
+import { measurePictureEnd, parsePictureEnd, pictureEndArgs } from "../lib/pictureEnd";
 
 function assert(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
@@ -259,16 +262,17 @@ function main() {
         resolution: "720",
         frameRate: { num: 30000, den: 1001 },
         duration: 4,
+        pictureEnd: 3.97,
       },
     };
     eq(parseExportRequest(video), video, "valid video request round-trips");
-    const unknownRate = { ...video, options: { ...video.options, frameRate: null } };
-    eq(parseExportRequest(unknownRate), unknownRate, "an unknown frame rate round-trips");
+    const unknownRate = { ...video, options: { ...video.options, frameRate: null, pictureEnd: null } };
+    eq(parseExportRequest(unknownRate), unknownRate, "an unknown frame rate and picture end round-trip");
     const withoutRate = { withAudio: true, format: "mp4", resolution: "720", duration: 4 };
     eq(
       parseExportRequest({ ...video, options: withoutRate })?.options,
       unknownRate.options,
-      "a missing frame rate reads as unknown"
+      "a missing frame rate and picture end read as unknown"
     );
     const audio = {
       kind: "audio",
@@ -304,6 +308,12 @@ function main() {
       { ...video, options: { ...video.options, duration: Number.POSITIVE_INFINITY } },
       { ...video, options: { ...video.options, duration: 24 * 3600 + 1 } },
       { ...video, options: { ...video.options, duration: "4" } },
+      // Where the picture ends (lib/pictureEnd.ts): a time, when it's there.
+      { ...video, options: { ...video.options, pictureEnd: 0 } },
+      { ...video, options: { ...video.options, pictureEnd: -1 } },
+      { ...video, options: { ...video.options, pictureEnd: Number.NaN } },
+      { ...video, options: { ...video.options, pictureEnd: 24 * 3600 + 1 } },
+      { ...video, options: { ...video.options, pictureEnd: "3.97" } },
       { ...audio, options: { format: "flac" } },
       { ...video, keepRanges: Array.from({ length: 20_001 }, (_, i) => ({ start: i, end: i + 0.5 })) },
     ];
@@ -390,7 +400,68 @@ function main() {
     eq(captionLayers(dup, assignReaders(dup)), [{ reader: 0, ranges: [0, 2] }, { reader: 1, ranges: [1] }], "a duplicate: one layer per reader");
   }
 
-  console.log("ALL EXPORT ARGS TESTS PASSED");
+  console.log("export args: ok");
+}
+
+/** A framecrc listing (as ffmpeg writes it) of packets [dts, pts, duration, flags?] in time base `tb`. */
+function listing(tb: string, packets: Array<[number | string, number | string, number, string?]>): string {
+  const head = ["#software: Lavf61.1.100", `#tb 0: ${tb}`, "#media_type 0: video", "#codec_id 0: h264", "#dimensions 0: 320x48", "#sar 0: 1/1"];
+  return [...head, ...packets.map(([dts, pts, d, flags]) => `0, ${String(dts).padStart(10)}, ${String(pts).padStart(10)}, ${String(d).padStart(8)}, 57, 0x05101c2f${flags ? `, ${flags}` : ""}`)].join("\n") + "\n";
+}
+
+/** Where a picture ends (lib/pictureEnd.ts), from listings of each kind ffmpeg writes, and the frames it has. */
+async function pictureEnds() {
+  // MOV, B-frames: shown out of decode order; the last shown ends at 122880/15360 = 8 s (240 frames at 30 fps).
+  // A keyframe's flags go unprinted.
+  const mov = listing("1/15360", [[119808, 120832, 512, "F=0x0"], [120320, 121344, 512, "F=0x0"], [120832, 122368, 512], [121344, 121856, 512, "F=0x0"]]);
+  eq(parsePictureEnd(mov), 8, "MOV: the latest end of a frame, whatever the decode order");
+  // An edit list: the frames ahead of its start, and any after its end, flagged discard (0x4) — never shown.
+  const edited = listing("1/15360", [[-8704, -7680, 512, "F=0x5"], [-8192, -6656, 512, "F=0x4"], [97792, 98816, 512, "F=0x0"], [98304, 99328, 512, "F=0x0"], [98816, 99840, 512, "F=0x4"]]);
+  eq(parsePictureEnd(edited), 99840 / 15360, "an edit list: its last shown frame's end (6.5 s), not a discarded one's");
+  // Matroska without block durations: a frame lasts as long as the steps between them.
+  eq(parsePictureEnd(listing("1/1000", [[7900, 7900, 0], [7933, 7933, 0], [7967, 7967, 0]])), 8.001, "Matroska: the last frame a step (34 ms here: their median) long");
+  eq(parsePictureEnd(listing("1/1000", [[7967, 7967, 0]]), { num: 30, den: 1 }), 7.967 + 1 / 30, "one frame with no duration: a frame of the rate");
+  // No timestamp (AV_NOPTS_VALUE), no packet, no listing.
+  eq(parsePictureEnd(listing("1/1000", [["-9223372036854775808", "-9223372036854775808", 33], [100, 100, 33]])), 0.133, "a packet with no timestamp is passed over");
+  eq([parsePictureEnd(listing("1/1000", [])), parsePictureEnd(""), parsePictureEnd(edited.replace(/F=0x0/g, "F=0x4"))], [null, null, null], "nothing shown: unknown");
+
+  eq(pictureEndArgs("/in.mov", "/out.crc"), ["-sseof", "-3", "-copyts", "-start_at_zero", "-i", "/in.mov", "-map", "0:V:0", "-c", "copy", "-f", "framecrc", "-y", "/out.crc"], "its last 3 s' video packets, timestamps kept on the media's clock");
+  eq(pictureEndArgs("/in.mov", "/out.crc", null).slice(0, 4), ["-copyts", "-start_at_zero", "-i", "/in.mov"], "or all of them");
+  // Its last seconds first; with nothing shown there, the whole file; a failure (no video stream) is final.
+  const runs: string[][] = [];
+  const scan = (results: Array<string | null>) => async (args: string[]) => {
+    runs.push(args);
+    return results[runs.length - 1];
+  };
+  eq(await measurePictureEnd(scan([mov]), "/in", "/out"), 8, "from its tail");
+  eq(runs.length, 1, "one read when the tail shows a frame");
+  runs.length = 0;
+  eq(await measurePictureEnd(scan([listing("1/15360", []), mov]), "/in", "/out"), 8, "else the whole file");
+  eq(runs.map((r) => r.includes("-sseof")), [true, false], "tail, then all");
+  runs.length = 0;
+  eq(await measurePictureEnd(scan([null, mov]), "/in", "/out"), null, "no video stream: none");
+  eq(runs.length, 1, "and not read again");
+
+  // Its frames: those whose middle it reaches. 239 NTSC frames are 239 (in MOV's exact 1/30000 or Matroska's 7.975 s);
+  // 240 at 30 fps under 8.01 s of sound are 240 — where the duration's frames (mediaFrames) were 241.
+  const ntsc = { num: 30000, den: 1001 };
+  eq([pictureFrames((239 * 1001) / 30000, ntsc), pictureFrames(7.975, ntsc), pictureFrames(7.974, ntsc)], [239, 239, 239], "NTSC: 239 frames, whatever the rounding");
+  eq([pictureFrames(8, { num: 30, den: 1 }), mediaFrames(8.01, { num: 30, den: 1 }), pictureFrames(8.01, { num: 30, den: 1 })], [240, 241, 240], "240 frames under 8.01 s of sound");
+  eq([pictureFrames(7.6667, { num: 30, den: 1 }), pictureFrames(0.001, { num: 30, den: 1 })], [230, 1], "a variable rate's last frame early; at least one");
+
+  // The render's grid ends at the picture's last frame: as if the media ended there.
+  const atEnd = [{ start: 5, end: 8 }];
+  const picture = (239 * 1001) / 30000;
+  const graph = (options: { duration: number; pictureEnd?: number }) => buildVideoExport(atEnd, { withAudio: true, frameRate: ntsc, ...options }).filter;
+  eq(graph({ duration: 8, pictureEnd: picture }), graph({ duration: picture }), "the grid on the picture's frames");
+  assert(graph({ duration: 8, pictureEnd: picture }) !== graph({ duration: 8 }), "not the duration's");
+  console.log("picture end: ok");
 }
 
 main();
+pictureEnds()
+  .then(() => console.log("ALL EXPORT ARGS TESTS PASSED"))
+  .catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });

@@ -20,16 +20,21 @@ import { assert, run } from "./renderHarness";
 const WIDTH = 320;
 const STRIPE_ROWS = 24;
 
-/** Write a `seconds`-long stripe clip at `fps` (integer or "30000/1001") to `path` (.mov). */
-export function makeStripeClip(bin: string, path: string, seconds: number, fps: string): void {
+/**
+ * Write a `seconds`-long stripe clip at `fps` (integer or "30000/1001") to
+ * `path` (.mov) — or, with `frames`, that many frames of picture under
+ * `seconds` of sound, which can run on past them (lib/pictureEnd.ts).
+ */
+export function makeStripeClip(bin: string, path: string, seconds: number, fps: string, frames?: number): void {
   const video =
-    `color=c=black:s=${WIDTH}x48:r=${fps}:d=${seconds},format=gray,` +
-    `geq=lum='if(lt(Y,${STRIPE_ROWS}),16+219*mod(floor(N/pow(2,floor(X/32))),2),70)',format=yuv420p`;
+    `color=c=black:s=${WIDTH}x48:r=${fps}:d=${frames === undefined ? seconds : seconds + 2},format=gray,` +
+    `geq=lum='if(lt(Y,${STRIPE_ROWS}),16+219*mod(floor(N/pow(2,floor(X/32))),2),70)',format=yuv420p` +
+    (frames === undefined ? "" : `,trim=end_frame=${frames}`);
   const audio = `aevalsrc=exprs='0.9*(2*(t-floor(t))-1)|-0.9+0.075*floor(t)':s=48000:c=stereo:d=${seconds}`;
   const made = run(bin, [
     "-v", "error", "-y", "-f", "lavfi", "-i", video, "-f", "lavfi", "-i", audio,
     "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-g", "30", "-pix_fmt", "yuv420p",
-    "-c:a", "pcm_s24le", "-shortest", path,
+    "-c:a", "pcm_s24le", ...(frames === undefined ? ["-shortest"] : []), path,
   ]);
   assert(made.status === 0, `stripe clip: ${made.stderr}`);
 }

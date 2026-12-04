@@ -20,7 +20,8 @@ import {
   type VideoExportOptions,
 } from "./exportArgs";
 import { progressRatio, progressSeconds } from "./ffmpegProgress";
-import { setChannelStats, setVideoFrameRate } from "./media";
+import { setChannelStats, setPictureEnd, setVideoFrameRate } from "./media";
+import { measurePictureEnd } from "./pictureEnd";
 import { createChannelScanParser } from "./audio/channelScan";
 import { UNPROCESSED_AUDIO, type AudioRequest } from "./audio/exportGraph";
 import { prepareAudioGraph, renderProgress, type PreparedAudio } from "./audio/exportJob";
@@ -395,11 +396,37 @@ export async function ensureInput(ffmpeg: FFmpeg, file: File): Promise<string> {
   return inputPath;
 }
 
+/** Where the picture-end scan writes its listing (lib/pictureEnd.ts). */
+const PICTURE_LISTING = "picture_end.crc";
+
+/** Where `input`'s picture ends (lib/pictureEnd.ts), read by this core; null for none, or should that fail. */
+async function measureWasmPictureEnd(ffmpeg: FFmpeg, input: string, frameRate: FrameRate | null): Promise<number | null> {
+  try {
+    return await measurePictureEnd(
+      async (args) => {
+        try {
+          if ((await execWithWatchdog(ffmpeg, args)) !== 0) return null;
+          const data = await ffmpeg.readFile(PICTURE_LISTING, "utf8");
+          return typeof data === "string" ? data : new TextDecoder().decode(data);
+        } finally {
+          await ffmpeg.deleteFile(PICTURE_LISTING).catch(() => {});
+        }
+      },
+      input,
+      PICTURE_LISTING,
+      frameRate
+    );
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Extract the audio track as mono 16 kHz float PCM — the exact format
  * Whisper expects, and what we render the timeline waveform from.
  * Works for both video and audio-only files. Resolves to null when the file
  * has no audio track — those still open for editing with an empty transcript.
+ * Also notes the video's frame rate and where its picture ends.
  */
 export async function extractAudio(file: File): Promise<Float32Array | null> {
   // Prefer the multi-threaded core for decode speed; getFFmpeg falls back to
@@ -424,16 +451,17 @@ export async function extractAudio(file: File): Promise<Float32Array | null> {
   }
   if (frameRate) setVideoFrameRate(file, frameRate);
   setChannelStats(file, scan.result());
-  if (code !== 0) {
-    if (!sawAudioStream) return null;
-    throw new Error(en["error.extractAudio"]);
+  if (code !== 0 && sawAudioStream) throw new Error(en["error.extractAudio"]);
+  let samples: Float32Array | null = null;
+  if (code === 0) {
+    const data = (await ffmpeg.readFile(out)) as Uint8Array;
+    await ffmpeg.deleteFile(out);
+    // Copy into a fresh buffer so byteOffset/alignment is clean.
+    if (data.byteLength >= 4) samples = new Float32Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer);
   }
-  const data = (await ffmpeg.readFile(out)) as Uint8Array;
-  await ffmpeg.deleteFile(out);
-  if (data.byteLength < 4) return null;
-  // Copy into a fresh buffer so byteOffset/alignment is clean.
-  const buf = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
-  return new Float32Array(buf as ArrayBuffer);
+  // With the audio out first: a scan that fails costs only the picture's end (the duration stands in).
+  setPictureEnd(file, await measureWasmPictureEnd(ffmpeg, input, frameRate));
+  return samples;
 }
 
 /**
@@ -448,17 +476,13 @@ export async function exportVideo(
   keepRanges: HeldRange[],
   editedDuration: number,
   onProgress: (ratio: number) => void,
-  {
-    withAudio = true,
-    format = "mp4",
-    resolution = "original",
-    frameRate = null,
-    duration,
-  }: VideoExportOptions = {},
+  options: VideoExportOptions = {},
   captions: CaptionBurnIn | null = null,
   audio?: AudioRequest,
   chapters?: readonly Chapter[]
 ): Promise<Blob> {
+  // The options go to buildVideoExport whole, as the desktop's request does: its defaults, and nothing dropped.
+  const { withAudio = true } = options;
   if (keepRanges.length === 0) {
     throw new Error(en["error.nothingToExport"]);
   }
@@ -477,7 +501,7 @@ export async function exportVideo(
       : { graph: UNPROCESSED_AUDIO, progressStart: 0 };
     const plan = buildVideoExport(
       keepRanges,
-      { withAudio, format, resolution, frameRate, duration },
+      options,
       WASM_ENCODER_TUNING,
       captionJob?.files ?? null,
       prepared.graph,

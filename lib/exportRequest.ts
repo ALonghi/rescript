@@ -78,6 +78,12 @@ function parseHold(value: unknown): Hold | null | undefined {
   return { seconds, tone };
 }
 
+/** Where the source's picture ends (lib/pictureEnd.ts), from across a process boundary: null (unknown) or seconds; undefined when malformed. */
+function parsePictureEnd(value: unknown): number | null | undefined {
+  if (value === null || value === undefined) return null;
+  return isFiniteNonNegative(value) && value > 0 && value <= MAX_AUDIO_DURATION_S ? value : undefined;
+}
+
 /** A frame rate from across a process boundary: null (unknown) or a positive ratio. */
 function parseFrameRate(value: unknown): FrameRate | null | undefined {
   if (value === null || value === undefined) return null;
@@ -131,10 +137,12 @@ export function parseExportRequest(value: unknown): ExportRequest | null {
   if (chapters === null) return null;
   const audioField = { ...(audio ? { audio } : {}), ...(chapters && chapters.length > 0 ? { chapters } : {}) };
   if (kind === "video") {
-    const { withAudio, format, resolution, duration } = opts;
+    const { withAudio, format, resolution, duration, pictureEnd } = opts;
     if (typeof withAudio !== "boolean") return null;
-    // The source's duration, which the frame grid holds its last frame at (lib/frameGrid.ts).
+    // The source's duration, and where its picture ends: the frame grid holds the picture's last frame (lib/frameGrid.ts).
     if (!isFiniteNonNegative(duration) || duration <= 0 || duration > MAX_AUDIO_DURATION_S) return null;
+    const picture = parsePictureEnd(pictureEnd);
+    if (picture === undefined) return null;
     const frameRate = parseFrameRate(opts.frameRate);
     if (frameRate === undefined) return null;
     if (!VIDEO_FORMATS.includes(format as VideoExportFormat)) return null;
@@ -152,6 +160,7 @@ export function parseExportRequest(value: unknown): ExportRequest | null {
         resolution: resolution as VideoExportResolution,
         frameRate,
         duration,
+        pictureEnd: picture,
       },
       ...(captions ? { captions } : {}),
       ...audioField,

@@ -11,18 +11,20 @@
  *   which Avid and OpenTimelineIO take the exact speed from — the offset map
  *   a line from the render's position on its first frame. A pause is Filler
  *   as long as the render holds its frame, and so is a range's run past the
- *   media's end.
+ *   picture's end (lib/pictureEnd.ts), which can come before the sound's.
  * - Sound: AAF has no speed for sound — the Edit Protocol's speed effect is
  *   for picture alone (12.3) — so each clip plays its own audio at 1× from
  *   where its picture starts: a slowed clip's, then Filler for the rest of
  *   its place; a sped-up clip's first part, as much as its place holds.
- *   Never audio the edit cut.
+ *   Never audio the edit cut, nor past the media's duration; where the
+ *   picture has ended, the sound still plays.
  * - Markers: each on the frame its time rounds to, as every timeline format
  *   puts them, never past the composition's last.
  */
 import type { FrameRate, HeldRange } from "../exportArgs";
-import { floorDiv, frameGrid, sourceFrameAt, type GridSegment } from "../frameGrid";
+import { floorDiv, frameGrid, mediaFrames, sourceFrameAt, type GridSegment } from "../frameGrid";
 import type { NleMarker } from "../interchange/nleExtras";
+import { pictureSeconds, type MediaExtent } from "../pictureEnd";
 import { aafRational, type Rational } from "./aafProperties";
 
 /** A clip on the picture: its source at 1×, its source at its speed (Motion Control), or Filler. */
@@ -69,14 +71,14 @@ function pushItem<T extends { kind: string; length: number }>(items: T[], item: 
   else items.push(item);
 }
 
-/** Segment `s`'s own frames on the picture: as many as the media shows, then Filler. */
-function picture(s: GridSegment, media: number, first: number, shown: number): AafPictureItem[] {
+/** Segment `s`'s own frames on the picture: as many as the picture (`pictureLength` frames) shows, then Filler. */
+function picture(s: GridSegment, pictureLength: number, first: number, shown: number): AafPictureItem[] {
   const { p, q } = s.speed;
   if (shown <= 0) return [{ kind: "filler", length: s.frames }];
   const rest: AafPictureItem = { kind: "filler", length: s.frames - shown };
   if (p === q) return [{ kind: "clip", start: first, length: shown }, rest];
   // The render shows ⌊(2·phase + 1 + 2jp) / 2q⌋ at frame j (lib/frameGrid.ts): from `first`, offset (2·phase + 1 − 2q·first) / 2q.
-  const last = Math.min(media - 1, floorDiv(2 * s.phase + 1 + 2 * (shown - 1) * p, 2 * q));
+  const last = Math.min(pictureLength - 1, floorDiv(2 * s.phase + 1 + 2 * (shown - 1) * p, 2 * q));
   const offset = 2 * s.phase + 1 - 2 * q * first;
   const sourceLength = last - first + 1;
   return [
@@ -96,26 +98,35 @@ function picture(s: GridSegment, media: number, first: number, shown: number): A
 
 /**
  * The AAF composition of `ranges` (in play order, at their speed, with their
- * pauses: lib/sequence.ts `exportRanges`) at `rate`, for media
- * `mediaSeconds` long, with `markers` (edited seconds).
+ * pauses: lib/sequence.ts `exportRanges`) at `rate`, from `media` — its
+ * picture's frames on the picture, its duration's on the sound — with
+ * `markers` (edited seconds).
  */
-export function aafPlan(ranges: readonly HeldRange[], rate: FrameRate, mediaSeconds: number, markers: readonly NleMarker[] = []): AafPlan {
-  const grid = frameGrid(ranges, rate, mediaSeconds);
-  const media = grid.mediaFrames;
+export function aafPlan(ranges: readonly HeldRange[], rate: FrameRate, media: MediaExtent, markers: readonly NleMarker[] = []): AafPlan {
+  const grid = frameGrid(ranges, rate, pictureSeconds(media));
+  // Frames of picture and of sound the source has.
+  const pictureLength = grid.pictureFrames;
+  const soundLength = mediaFrames(media.duration, rate);
   const plan: AafPlan = { picture: [], sound: [], markers: [], frames: grid.frames };
   for (const s of grid.segments) {
     pushItem(plan.picture, { kind: "filler", length: s.lead });
     pushItem(plan.sound, { kind: "filler", length: s.lead });
     if (s.frames > 0) {
       const { p, q } = s.speed;
+      // The render's source at its frame j is ⌊(2·phase + 1 + 2jp) / 2q⌋: the frames of it before source frame `end`.
+      const before = (end: number) => Math.max(0, Math.min(s.frames, -floorDiv(-(2 * q * end - 2 * s.phase - 1), 2 * p)));
+      const at = (j: number) => floorDiv(2 * s.phase + 1 + 2 * j * p, 2 * q);
       const first = sourceFrameAt(grid, s, 0);
-      // Its frames showing a frame of the media (⌊(2·phase + 1 + 2jp) / 2q⌋ < media); the rest are past its end.
-      const shown = Math.max(0, Math.min(s.frames, -floorDiv(-(2 * q * media - 2 * s.phase - 1), 2 * p)));
-      for (const item of picture(s, media, first, shown)) pushItem(plan.picture, item);
-      // Its own audio at 1×: the source frames its picture spans (at 1×, those it shows), as many as its place holds.
-      const span = p === q ? shown : shown > 0 ? Math.min(media - 1, floorDiv(2 * s.phase + 1 + 2 * (shown - 1) * p, 2 * q)) - first + 1 : 0;
+      // Its frames showing a frame of the picture; the rest are past its end.
+      const shown = before(pictureLength);
+      for (const item of picture(s, pictureLength, first, shown)) pushItem(plan.picture, item);
+      // Its own audio at 1×, from its first frame's source (the picture's, where there's a picture): the
+      // source frames its frames span (at 1×, one each), as many as its place holds and the sound has.
+      const start = Math.min(soundLength - 1, at(0));
+      const audible = before(soundLength);
+      const span = audible === 0 ? 0 : p === q ? audible : Math.min(soundLength - 1, at(audible - 1)) - start + 1;
       const heard = Math.min(s.frames, span);
-      pushItem(plan.sound, { kind: "clip", start: first, length: heard });
+      pushItem(plan.sound, { kind: "clip", start, length: heard });
       pushItem(plan.sound, { kind: "filler", length: s.frames - heard });
     }
     pushItem(plan.picture, { kind: "filler", length: s.hold });

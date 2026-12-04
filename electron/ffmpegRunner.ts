@@ -5,13 +5,14 @@
  * Node (tests/native-ffmpeg-test.ts). The IPC surface lives in ./media.ts.
  */
 import { spawn } from "node:child_process";
-import { access, copyFile, mkdir, rm, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { captionFontFiles, type CaptionBurnIn } from "../lib/captionAss";
 import { captionScripts } from "../lib/captionReaders";
 import { FALLBACK_FONTS, type FallbackKey } from "../lib/captionFonts";
-import { type CaptionFiles, type ExportPlan, type HeldRange } from "../lib/exportArgs";
+import { type CaptionFiles, type ExportPlan, type FrameRate, type HeldRange } from "../lib/exportArgs";
 import { createProgressParser } from "../lib/ffmpegProgress";
+import { measurePictureEnd } from "../lib/pictureEnd";
 
 /**
  * Why a run didn't produce output.
@@ -457,6 +458,39 @@ export function parseVideoStream(log: string): VideoStreamInfo | null {
     }
   }
   return null;
+}
+
+/**
+ * Where `path`'s picture ends, in seconds (lib/pictureEnd.ts), or null for
+ * none (audio only, or unreadable): ffmpeg's listing of its last packets,
+ * written to `listing` and removed again. `frameRate` times a last frame
+ * with no duration.
+ */
+export async function probePictureEnd(
+  bin: string,
+  path: string,
+  listing: string,
+  { signal, frameRate = null }: { signal?: AbortSignal; frameRate?: FrameRate | null } = {}
+): Promise<number | null> {
+  try {
+    return await measurePictureEnd(
+      async (args) => {
+        try {
+          const outcome = await runFFmpeg(bin, args, { signal });
+          // eslint-disable-next-line security/detect-non-literal-fs-filename -- a temp path the main process made (tempPath), never a renderer path
+          return outcome.ok ? await readFile(listing, "utf8") : null;
+        } finally {
+          // eslint-disable-next-line security/detect-non-literal-fs-filename -- the same temp path
+          await unlink(listing).catch(() => {});
+        }
+      },
+      path,
+      listing,
+      frameRate
+    );
+  } catch {
+    return null;
+  }
 }
 
 /** Describe `path`'s video stream (null for audio-only or unreadable files). */

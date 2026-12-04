@@ -21,7 +21,12 @@
  *   exact half frames, pauses, copies, 1.5× and 0.5×, at 30 and 29.97 fps —
  *   every output frame the grid's source frame (read from a stripe that
  *   numbers each source frame), stored on its own frame, the same on both
- *   engines, and the sound within half a frame of the picture.
+ *   engines, and the sound within half a frame of the picture;
+ * - where a source's picture ends (lib/pictureEnd.ts), read alike by both
+ *   engines from every kind of file that puts it somewhere its duration
+ *   doesn't say; and sources whose picture ends before their sound (239
+ *   NTSC frames under 8 s, 240 frames under 8.01 s) rendered on that
+ *   picture's grid, edits running to their end frame for frame.
  * The render part skips when native ffmpeg hasn't been fetched.
  * Run: bun tests/sequence-export-test.ts
  */
@@ -59,6 +64,7 @@ import {
 } from "./renderHarness";
 import { blenderPicture } from "./blenderRetiming";
 import { heardSourceTimes, makeStripeClip, shownFrames } from "./stripeClip";
+import { nativePictureEnd, pictureEndCases, wasmPictureEnd } from "./pictureEndMedia";
 
 function eq(actual: unknown, expected: unknown, message: string) {
   const a = JSON.stringify(actual);
@@ -200,7 +206,7 @@ const FAST = ranges([{ start: 0, end: 8 }], [], [], rateMap([{ id: 1, start: 2, 
     kind: "video",
     keepRanges: [{ start: 5, end: 6, rate: 1.5 }, { start: 0, end: 5 }],
     editedDuration: 5.67,
-    options: { withAudio: true, format: "mp4", resolution: "original", frameRate: null, duration: 8 },
+    options: { withAudio: true, format: "mp4", resolution: "original", frameRate: null, duration: 8, pictureEnd: 7.97 },
     chapters: [{ start: 0, title: "Teaser" }, { start: 0.67, title: "Intro" }],
   };
   eq(parseExportRequest(request), request, "out of order, at a speed, with chapters: through as sent");
@@ -322,7 +328,7 @@ async function slowedLate(bin: string, render: Render, src: string, source: stri
         assert(plays(at, from), what(`FCPXML: frame ${at} is source frame ${from}`));
       });
       // Blender, retimed: by its own arithmetic (./blenderRetiming.ts), every frame the render's.
-      const blend = planBlend(keeps, { num: FPS, den: 1 }, 8, { video: true, audio: withAudio });
+      const blend = planBlend(keeps, { num: FPS, den: 1 }, { duration: 8 }, { video: true, audio: withAudio });
       assert(blend.frames === rendered.length, what(`Blender's timeline ${blend.frames} frames, the render ${rendered.length}`));
       blenderPicture(blend).forEach((from, at) => assert(plays(at, from), what(`Blender: frame ${at} is source frame ${from}`)));
     }
@@ -478,6 +484,7 @@ async function renders() {
       console.log(`${name}: duplicate, move, mute in the copy, speed, slowed late (placed as rendered) and chapters rendered`);
     }
 
+    await pictureEnds(bin, dir);
     await onTheGrid(bin, [["native", nativeRender(bin, dir)], ["wasm", await wasmRender(dir)]], dir);
     await memory(bin, dir);
   } finally {
@@ -523,6 +530,17 @@ async function memory(bin: string, dir: string) {
   );
 }
 
+/** Where each kind of file's picture ends, read by each engine as the app reads it (lib/pictureEnd.ts). */
+async function pictureEnds(bin: string, dir: string) {
+  for (const c of pictureEndCases(bin, dir)) {
+    for (const [engine, end] of [["native", await nativePictureEnd(bin, c.path, dir)], ["wasm", await wasmPictureEnd(c.path)]] as const) {
+      if (c.end === null) eq(end, null, `${engine}, ${c.name}: no picture`);
+      else near(end ?? Number.NaN, c.end, `${engine}, ${c.name}: where the picture ends`, c.tolerance);
+    }
+  }
+  console.log("picture end: both engines, every kind of file");
+}
+
 /** Edits whose cuts fall anywhere in a frame, on an 8 s source. */
 const GRID_EDITS: Array<[string, HeldRange[]]> = [
   ["two cuts on exact half frames", [{ start: 0.25, end: 1.1 }, { start: 2.25, end: 3.1 }, { start: 4, end: 5 }]],
@@ -532,6 +550,12 @@ const GRID_EDITS: Array<[string, HeldRange[]]> = [
   ["a pause opening the edit, and the media's end", [{ start: 3.05, end: 3.6, holdBefore: { seconds: 0.4 } }, { start: 7.25, end: 8, holdAfter: { seconds: 0.3 } }]],
 ];
 
+/** Edits running to the end of a source whose picture ends before its sound: the review's. */
+const END_EDITS: Array<[string, HeldRange[]]> = [
+  ["to the end at 1×", [{ start: 0, end: 3 }, { start: 5, end: 8 }]],
+  ["0.5× to the end, a pause after", [{ start: 0, end: 3 }, { start: 6, end: 8, rate: 0.5, holdAfter: { seconds: 0.3 } }]],
+];
+
 /**
  * Every edit of {@link GRID_EDITS} rendered by each engine from a stripe clip
  * (tests/stripeClip.ts): what a player shows at each frame is the grid's
@@ -539,19 +563,32 @@ const GRID_EDITS: Array<[string, HeldRange[]]> = [
  * early, none left for the player to hold), both engines alike — and the
  * sound heard in the middle of each frame is from that frame (within half a
  * frame of its middle, and a little for `atempo`'s own timing at a speed).
+ * And sources whose picture ends before their sound ({@link END_EDITS}), on
+ * the grid of the picture each engine reads (lib/pictureEnd.ts): no frame
+ * past its last, the last held.
  */
 async function onTheGrid(bin: string, engines: Array<[string, Render]>, dir: string) {
-  const grids: Array<[string, FrameRate, Array<[string, HeldRange[]]>]> = [
-    ["30", { num: 30, den: 1 }, GRID_EDITS],
-    ["30000/1001", { num: 30000, den: 1001 }, GRID_EDITS.slice(1, 3)],
+  // `frames`: the picture's (an 8 s clip cut to its shortest stream has 239 at 29.97 fps); `sound`: sound running past it.
+  const grids: Array<{ text: string; rate: FrameRate; seconds: number; frames: number; sound?: boolean; edits: Array<[string, HeldRange[]]> }> = [
+    { text: "30", rate: { num: 30, den: 1 }, seconds: 8, frames: 240, edits: GRID_EDITS },
+    { text: "30000/1001", rate: { num: 30000, den: 1001 }, seconds: 8, frames: 239, edits: GRID_EDITS.slice(1, 3) },
+    { text: "30000/1001", rate: { num: 30000, den: 1001 }, seconds: 8, frames: 239, sound: true, edits: END_EDITS },
+    { text: "30", rate: { num: 30, den: 1 }, seconds: 8.01, frames: 240, sound: true, edits: [["0.5× to the end", [{ start: 0, end: 3 }, { start: 7, end: 8.01, rate: 0.5 }]]] },
   ];
-  for (const [text, rate, edits] of grids) {
+  for (const { text, rate, seconds, frames, sound, edits } of grids) {
     const fps = rate.num / rate.den;
-    const src = join(dir, `stripe-${rate.num}.mov`);
-    makeStripeClip(bin, src, 8, text);
+    const src = join(dir, `stripe-${rate.num}-${seconds}${sound ? "-sound" : ""}.mov`);
+    makeStripeClip(bin, src, seconds, text, sound ? frames : undefined);
+    // Where its picture ends, each engine's reading.
+    const native = await nativePictureEnd(bin, src, dir);
+    const wasm = await wasmPictureEnd(src);
+    near(native ?? Number.NaN, (frames * rate.den) / rate.num, `${text} fps, ${frames} frames: the picture's end`);
+    near(wasm ?? Number.NaN, native ?? Number.NaN, `${text} fps: both engines read it alike`, 1e-9);
+    const pictureEnd = native!;
     for (const [name, keeps] of edits) {
-      const grid = frameGrid(keeps, rate, 8);
+      const grid = frameGrid(keeps, rate, pictureEnd);
       const want = gridSourceFrames(grid);
+      if (sound) assert(Math.max(...want) === frames - 1, `${text} fps, ${name}: to the picture's last frame, ${frames - 1}`);
       const edited = grid.segments.reduce((sum, g) => sum + g.timing.ticks / TICKS_PER_SECOND + (g.timing.beforeMs + g.timing.afterMs) / 1000, 0);
       const seen: string[] = [];
       for (const [engine, render] of engines) {
@@ -559,7 +596,7 @@ async function onTheGrid(bin: string, engines: Array<[string, Render]>, dir: str
         const out = await render(src, {
           request: undefined,
           plan: (g, sources) => ({
-            ...buildVideoExport(keeps, { withAudio: true, format: "mp4", frameRate: rate, duration: 8 }, WASM_ENCODER_TUNING, null, g, sources),
+            ...buildVideoExport(keeps, { withAudio: true, format: "mp4", frameRate: rate, duration: seconds, pictureEnd }, WASM_ENCODER_TUNING, null, g, sources),
             codecArgs: [...frameRateArgs(rate), "-c:v", "ffv1", "-c:a", "pcm_s16le"],
             ext: "mkv",
           }),
@@ -569,7 +606,10 @@ async function onTheGrid(bin: string, engines: Array<[string, Render]>, dir: str
         const shown = shownFrames(bin, out.file, fps);
         eq(shown.frames, want, what("the grid's source frame at every frame"));
         assert(shown.stored === want.length && shown.gaps.length === 0 && shown.offGrid === 0, what(`every frame stored on its own (${shown.stored} stored, gaps ${shown.gaps}, ${shown.offGrid} off the grid)`));
-        // The sound in the middle of each frame, against the frame shown there.
+        // The sound in the middle of each frame, against the frame shown there. A clip reaching the picture's last
+        // frame starts a source frame earlier rather than show one past it (lib/frameGrid.ts): a frame further.
+        const end = grid.segments[grid.segments.length - 1];
+        const early = (k: number) => sound === true && k >= end.frame + end.lead && k < end.frame + end.lead + end.frames;
         const heard = heardSourceTimes(bin, out.file, want.map((_, k) => (k + 0.5) / fps));
         let checked = 0;
         heard.forEach((t, k) => {
@@ -577,7 +617,7 @@ async function onTheGrid(bin: string, engines: Array<[string, Render]>, dir: str
           checked++;
           const off = t * fps - (shown.frames[k] + 0.5);
           const slack = keeps.some((r) => r.rate) ? 0.1 : 0.02;
-          assert(Math.abs(off) <= 0.5 + slack, what(`frame ${k}: the sound ${off.toFixed(3)} frames from the picture`));
+          assert(Math.abs(off - (early(k) ? 1 : 0)) <= 0.5 + slack, what(`frame ${k}: the sound ${off.toFixed(3)} frames from the picture`));
         });
         assert(checked > want.length / 2, what(`the sound read at ${checked} of ${want.length} frames`));
         seen.push(JSON.stringify(shown.frames));

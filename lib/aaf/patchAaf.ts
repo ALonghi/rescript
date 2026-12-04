@@ -15,7 +15,8 @@
  */
 
 import * as CFB from "cfb";
-import { mediaFrames } from "../frameGrid";
+import { mediaFrames, pictureFrames } from "../frameGrid";
+import { pictureSeconds } from "../pictureEnd";
 import { freeUnusedSectors } from "./compoundFile";
 import type { AafMarker, AafPictureItem, AafPlan, AafSoundItem } from "./aafPlan";
 import {
@@ -91,8 +92,10 @@ const FRAME_RATE_RATIONAL: Record<AafFrameRate, { num: number; den: number }> = 
 export interface AafExportInput {
   /** What the composition plays (./aafPlan.ts), at `frameRate`. */
   plan: AafPlan;
-  /** Original media duration in seconds (for source length). */
+  /** Original media duration in seconds: the container's, its sound's (the source's sound length). */
   duration: number;
+  /** Where its picture ends, in seconds (lib/pictureEnd.ts; the source's picture length); its duration when absent or null. */
+  pictureEnd?: number | null;
   mediaFileName: string;
   frameRate: AafFrameRate;
   /** Include a picture track (false for audio-only projects). */
@@ -345,9 +348,13 @@ export async function writeAafComposition(input: AafExportInput): Promise<Blob> 
       return pid === null ? content : withProperty(content, pid, rational(rate));
     }
   );
+  // The media's lengths on the source mob's tracks, and its master mob's clips of them: the picture's
+  // frames (it can end before the sound does) and the sound's.
+  const lengths = [pictureFrames(pictureSeconds(input), rate), mediaFrames(duration, rate)];
+  const mobSlot = new RegExp(`^${MOBS}\\{[01]\\}/Slots-4403\\{([01])\\}/Segment-4803/properties$`);
   storage.patch(
-    (path) => path.startsWith(`${MOBS}{0}/Slots-4403{`) && path.endsWith("}/Segment-4803/properties"),
-    (content) => withProperty(content, PID.length, int64(mediaFrames(duration, rate)))
+    (path) => mobSlot.test(path),
+    (content, path) => withProperty(content, PID.length, int64(lengths[Number(mobSlot.exec(path)![1])]))
   );
 
   CFB.utils.cfb_gc(cfb);

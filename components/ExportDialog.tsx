@@ -45,7 +45,7 @@ import {
   revealNativeExport,
   saveNativeExport,
 } from "@/lib/nativeMedia";
-import { videoFrameRateFor } from "@/lib/media";
+import { pictureEndFor, videoFrameRateFor } from "@/lib/media";
 import { useCutRanges } from "@/hooks/useCutRanges";
 import { useI18n } from "./I18nProvider";
 import ModalDialog from "./ModalDialog";
@@ -103,6 +103,7 @@ export default function ExportDialog() {
   // Kept ranges with the pauses held around them, and the edit's length.
   const { ranges: keeps, editedDuration } = useEditorStore(selectEditPlan);
   const sourceFrameRate = videoFile ? videoFrameRateFor(videoFile) : null;
+  const pictureEnd = videoFile ? pictureEndFor(videoFile) : null;
   const exporting = status === "exporting";
   const dialogBusy = exporting || timelineBusy || saving;
   const hasWords = words.length > 0;
@@ -409,6 +410,7 @@ export default function ExportDialog() {
               baseName,
               keeps,
               duration,
+              pictureEnd,
               isAudioProject,
               hasAudioTrack,
               sourceFrameRate,

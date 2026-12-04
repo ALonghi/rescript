@@ -45,8 +45,10 @@ export interface BlendExportInput {
   keepRanges: HeldRange[];
   /** Markers on the edited timeline (seconds), in order. */
   markers?: readonly NleMarker[];
-  /** Original media duration in seconds. */
+  /** Original media duration in seconds: the container's, its sound's. */
   duration: number;
+  /** Where its picture ends, in seconds (lib/pictureEnd.ts); its duration when absent or null. */
+  pictureEnd?: number | null;
   mediaFileName: string;
   /** The source video's frame rate; ignored without video. */
   frameRate: FrameRate;
@@ -202,7 +204,7 @@ export async function writeBlendProject(input: BlendExportInput): Promise<Blob> 
 
   const rate = withVideo ? input.frameRate : audioOnlyRate(keepRanges, duration);
   const fps = rate.num / rate.den;
-  const plan = planBlend(keepRanges, rate, duration, { video: withVideo, audio: withAudio });
+  const plan = planBlend(keepRanges, rate, { duration, pictureEnd: input.pictureEnd }, { video: withVideo, audio: withAudio });
   if (plan.frames > BLENDER_MAX_FRAME) {
     throw new Error(`This edit is too long for a Blender scene at ${Math.round(fps * 1000) / 1000} fps (Blender's timeline ends at frame ${BLENDER_MAX_FRAME}).`);
   }

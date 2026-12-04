@@ -254,9 +254,9 @@ const HOLD = { start: 1.5, end: 3 };
   const edl = serializeSamplitudeEdl({ ...options, audioRate: 1000 });
   const rows = edl.split("\n").filter((l) => /^\s+1\s+1\s/.test(l)).map((l) => l.trim().split(/\s+/).map(Number));
   assert(rows.length === 3 && rows[1][2] === 3000 && rows[2][2] === 5500, `Samplitude play-in ${rows.map((r) => r[2])}`);
-  const aaf = aafPlan(SILENT_RANGES, { num: 25, den: 1 }, options.duration).picture;
+  const aaf = aafPlan(SILENT_RANGES, { num: 25, den: 1 }, options).picture;
   assert(aaf.map((i) => i.kind).join(" ") === "clip filler clip filler clip", `AAF: pauses as Filler between the clips (${aaf.map((i) => i.kind)})`);
-  const blend = planBlend(SILENT_RANGES, { num: 25, den: 1 }, 8, { video: true, audio: true });
+  const blend = planBlend(SILENT_RANGES, { num: 25, den: 1 }, { duration: 8 }, { video: true, audio: true });
   // The first piece (1.5 s) holds its last frame through the 1.5 s pause: 37.5 frames.
   const hold = blend.strips.find((s) => s.clip === 0 && s.role === "hold");
   assert(hold && hold.right - hold.left >= 37 && hold.right - hold.left <= 38, `Blender holds ${hold && hold.right - hold.left}`);

@@ -47,6 +47,7 @@ import { parseExportRequest } from "../lib/exportRequest";
 import { createChannelScanParser } from "../lib/audio/channelScan";
 import {
   probeFFmpeg,
+  probePictureEnd,
   probeVideoStream,
   resolveBinary,
   resolveCaptionFontsDir,
@@ -58,8 +59,8 @@ import { failFromRun, ioFail, type Fail } from "./mediaFailure";
 
 export type { MediaFailure } from "./mediaFailure";
 
-/** A file with no audio track still reports its video frame rate. */
-type NoAudio = Fail & { code: "no-audio"; frameRate: FrameRate | null };
+/** A file with no audio track still reports its video frame rate and where its picture ends. */
+type NoAudio = Fail & { code: "no-audio"; frameRate: FrameRate | null; pictureEnd: number | null };
 
 /** Largest chunk the renderer may stage or read in one IPC message. */
 const MAX_CHUNK_BYTES = 64 * 1024 * 1024;
@@ -365,7 +366,10 @@ export function registerMediaIpc(): void {
     return { ok: true };
   });
 
-  /** Mono 16 kHz f32 PCM, written to a temp file the renderer then reads in chunks. */
+  /**
+   * Mono 16 kHz f32 PCM, written to a temp file the renderer then reads in
+   * chunks; and the video's frame rate and where its picture ends.
+   */
   ipcMain.handle("media:extract-audio", async (event, id: unknown) => {
     const entry = ownedMedia(event, id);
     if (!entry) return { ok: false, code: "invalid" } satisfies Fail;
@@ -387,24 +391,26 @@ export function registerMediaIpc(): void {
         scan.push(line);
       },
     });
+    // No audio stream: "Output file does not contain any stream" — not an error.
+    const noAudio = !outcome.ok && outcome.code === "failed" && !sawAudio;
+    // Where its picture ends (lib/pictureEnd.ts): a few milliseconds of packets read, cancelled with the job.
+    const pictureEnd =
+      outcome.ok || noAudio ? await probePictureEnd(binary, entry.path, tempPath(".crc"), { signal: controller.signal, frameRate }) : null;
     jobs.delete(jobId);
     if (!outcome.ok) {
       await removeQuietly(out);
-      // No audio stream: "Output file does not contain any stream" — not an error.
-      if (outcome.code === "failed" && !sawAudio) {
-        return { ok: false, code: "no-audio", frameRate } satisfies NoAudio;
-      }
+      if (noAudio) return { ok: false, code: "no-audio", frameRate, pictureEnd } satisfies NoAudio;
       return failFromRun(outcome);
     }
     try {
       const { size } = await stat(out);
       if (size < 4) {
         await removeQuietly(out);
-        return { ok: false, code: "no-audio", frameRate } satisfies NoAudio;
+        return { ok: false, code: "no-audio", frameRate, pictureEnd } satisfies NoAudio;
       }
       const pcmId = randomUUID();
       pcms.set(pcmId, { path: out, size, owner: event.sender.id });
-      return { ok: true, pcmId, byteLength: size, frameRate, channels: scan.result() };
+      return { ok: true, pcmId, byteLength: size, frameRate, pictureEnd, channels: scan.result() };
     } catch (err) {
       return ioFail(err);
     }

@@ -101,7 +101,10 @@ export interface RescriptDesktopMedia {
     onProgress?: (ratio: number) => void
   ) => Promise<NativeMediaResult<{ mediaId: string }>>;
   releaseMedia: (mediaId: string) => Promise<NativeMediaResult>;
-  /** `frameRate` is the video stream's rate, also reported when there's no audio. */
+  /**
+   * `frameRate` is the video stream's rate, and `pictureEnd` where its picture
+   * ends (lib/pictureEnd.ts), both also reported when there's no audio.
+   */
   extractAudio: (
     mediaId: string
   ) => Promise<
@@ -110,10 +113,11 @@ export interface RescriptDesktopMedia {
         pcmId: string;
         byteLength: number;
         frameRate: FrameRate | null;
+        pictureEnd?: number | null;
         /** Per-channel scan (lib/audio/channelScan.ts); null when it couldn't be read. */
         channels?: unknown;
       }
-    | { ok: false; code: NativeMediaFailure; detail?: string; frameRate?: FrameRate | null }
+    | { ok: false; code: NativeMediaFailure; detail?: string; frameRate?: FrameRate | null; pictureEnd?: number | null }
   >;
   readPcm: (
     pcmId: string,

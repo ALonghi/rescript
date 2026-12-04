@@ -8,7 +8,7 @@
  * this throws {@link NativeUnavailableError}.
  */
 import { en } from "@/lib/i18n/messages/en";
-import { setChannelStats, setVideoFrameRate } from "./media";
+import { setChannelStats, setPictureEnd, setVideoFrameRate } from "./media";
 import { parseChannelStats } from "./audio/channelScan";
 import { reportError } from "./sentry";
 import type { ExportRequest } from "./exportRequest";
@@ -180,6 +180,7 @@ export async function nativeExtractAudio(
   const mediaId = await mediaIdFor(file, onStaging);
   const res = await media.extractAudio(mediaId);
   if (res.frameRate) setVideoFrameRate(file, res.frameRate);
+  setPictureEnd(file, res.pictureEnd ?? null);
   if (!res.ok) {
     if (res.code === "no-audio") return null;
     fail(res, en["error.extractAudio"]);

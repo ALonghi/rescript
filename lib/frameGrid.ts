@@ -30,10 +30,12 @@
  * - A pause holds the frame next to it: a clip's last frame after it, its
  *   first before it (only a pause opening the edit).
  * - A clip never shows a frame that starts at or after its cut-out (all of
- *   it cut), nor one past the media's last: where rounding would reach one
- *   (a frame, at most), it starts a frame earlier. No interchange file points
- *   past the media, and no deleted frame flashes at a cut. A range that runs
- *   on past the media's end holds its last frame.
+ *   it cut), nor one past the picture's last — where the video ends
+ *   (lib/pictureEnd.ts), which can be before the sound does: where rounding
+ *   would reach one (a frame, at most), it starts a frame earlier. No
+ *   interchange file points past the picture, and no deleted frame flashes
+ *   at a cut. A range that runs on past the picture's end holds its last
+ *   frame.
  *
  * Dependency-free (compiled into the Electron main process).
  */
@@ -126,12 +128,26 @@ export function renderTiming(r: HeldRange): RenderTiming {
 }
 
 /**
- * Frames of media `seconds` long: the last one counts, however little of it
- * there is — beyond a thousandth of a frame, which is a duration's own
- * rounding (46.866667 s is 1406 frames at 30 fps, not 1407).
+ * Frames of media `seconds` long, as its length is declared (an interchange
+ * file's asset or source): the last one counts, however little of it there
+ * is — beyond a thousandth of a frame, which is a duration's own rounding
+ * (46.866667 s is 1406 frames at 30 fps, not 1407). Its sound is that long;
+ * which of those frames have a picture is {@link pictureFrames}'s to say.
  */
 export function mediaFrames(seconds: number, rate: FrameRate): number {
   return Math.max(1, Math.ceil(seconds * (rate.num / rate.den) - 1e-3));
+}
+
+/**
+ * Frames of a picture ending at `seconds` (lib/pictureEnd.ts): those whose
+ * middle it reaches, as the grid samples a frame there. One whose middle is
+ * past its end has none of the picture to show — Blender, which counts a
+ * movie's frames by rounding its length, has no frame there — and a
+ * timestamp's rounding (a millisecond, in Matroska) moves no count: n frames
+ * at the grid's own rate are n.
+ */
+export function pictureFrames(seconds: number, rate: FrameRate): number {
+  return Math.max(1, Math.ceil(seconds * (rate.num / rate.den) - 0.5));
 }
 
 /** One range on the grid: its pauses and its own frames, and the source frames those show. */
@@ -162,8 +178,8 @@ export interface FrameGrid {
   segments: GridSegment[];
   /** Frames the edit plays for. */
   frames: number;
-  /** Frames the media has, by its duration: the last is held past its end. */
-  mediaFrames: number;
+  /** Frames the media's picture has ({@link pictureFrames}): the last is held past its end. */
+  pictureFrames: number;
 }
 
 /** Ticks × frames per second, rounded to a frame (half up). */
@@ -171,23 +187,27 @@ function frameAt(ticks: number, rate: FrameRate): number {
   return roundDiv(ticks * rate.num, rate.den * TICKS_PER_SECOND);
 }
 
-/** The source frame a segment's frame `j` shows (unclamped; {@link sourceFrameAt} holds the media's last). */
-function rawSourceFrame(s: Pick<GridSegment, "phase" | "speed">, j: number): number {
+/**
+ * The source frame a segment's frame `j` reaches (unclamped: past the
+ * picture's end, the source its sound plays there; {@link sourceFrameAt}
+ * holds the picture's last).
+ */
+export function rawSourceFrame(s: Pick<GridSegment, "phase" | "speed">, j: number): number {
   return floorDiv(2 * s.phase + 1 + 2 * j * s.speed.p, 2 * s.speed.q);
 }
 
-/** The source frame segment `s` shows at its own frame `j` (0 ≤ j < frames), the media's last held past its end. */
-export function sourceFrameAt(grid: Pick<FrameGrid, "mediaFrames">, s: GridSegment, j: number): number {
-  return Math.min(grid.mediaFrames - 1, Math.max(0, rawSourceFrame(s, j)));
+/** The source frame segment `s` shows at its own frame `j` (0 ≤ j < frames), the picture's last held past its end. */
+export function sourceFrameAt(grid: Pick<FrameGrid, "pictureFrames">, s: GridSegment, j: number): number {
+  return Math.min(grid.pictureFrames - 1, Math.max(0, rawSourceFrame(s, j)));
 }
 
 /** The frame a segment's pause before it holds: its first. */
-export function firstSourceFrame(grid: Pick<FrameGrid, "mediaFrames">, s: GridSegment): number {
+export function firstSourceFrame(grid: Pick<FrameGrid, "pictureFrames">, s: GridSegment): number {
   return sourceFrameAt(grid, s, 0);
 }
 
 /** The frame a segment's pause after it holds: its last. */
-export function lastSourceFrame(grid: Pick<FrameGrid, "mediaFrames">, s: GridSegment): number {
+export function lastSourceFrame(grid: Pick<FrameGrid, "pictureFrames">, s: GridSegment): number {
   return sourceFrameAt(grid, s, Math.max(0, s.frames - 1));
 }
 
@@ -222,10 +242,12 @@ function phaseOf(timing: RenderTiming, frame: number, at: number, rate: FrameRat
 
 /**
  * `ranges` (in play order, at their speed, with their pauses: lib/sequence.ts
- * `exportRanges`) on the grid of `rate`, for media `mediaSeconds` long.
+ * `exportRanges`) on the grid of `rate`, for a source whose picture ends at
+ * `pictureSeconds` (lib/pictureEnd.ts; its duration where that's unknown, or
+ * for sound alone).
  */
-export function frameGrid(ranges: readonly HeldRange[], rate: FrameRate, mediaSeconds: number): FrameGrid {
-  const media = mediaFrames(mediaSeconds, rate);
+export function frameGrid(ranges: readonly HeldRange[], rate: FrameRate, pictureSeconds: number): FrameGrid {
+  const media = pictureFrames(pictureSeconds, rate);
   const segments: GridSegment[] = [];
   let ticks = 0;
   let cursor = 0;
@@ -250,7 +272,7 @@ export function frameGrid(ranges: readonly HeldRange[], rate: FrameRate, mediaSe
     const hold = advance(ticks + afterTicks, 0);
     ticks += afterTicks;
     const segment: GridSegment = { range, timing, frame, lead, frames, hold, at, phase: phaseOf(timing, clipFrame, at, rate), speed: timing.speed };
-    // Its last frame: the one its cut-out falls in (⌈endMs·fps⌉ − 1), never past the media's.
+    // Its last frame: the one its cut-out falls in (⌈endMs·fps⌉ − 1), never past the picture's.
     const lastFrame = Math.min(media - 1, floorDiv(timing.endMs * rate.num + 1000 * rate.den - 1, 1000 * rate.den) - 1);
     // Rounding reaching a frame past it: start a frame earlier (a whole frame, so the phase keeps clear of ties).
     // Any further, the range runs on past the media's end, and holds its last frame.
@@ -258,5 +280,5 @@ export function frameGrid(ranges: readonly HeldRange[], rate: FrameRate, mediaSe
     if (over === 1) segment.phase = Math.max(0, segment.phase - timing.speed.q);
     segments.push(segment);
   });
-  return { rate, segments, frames: cursor, mediaFrames: media };
+  return { rate, segments, frames: cursor, pictureFrames: media };
 }

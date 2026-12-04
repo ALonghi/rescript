@@ -10,7 +10,7 @@ import { BlendFile, StructView, truncateUtf8, type BlendBlock } from "../lib/ble
 import { audioOnlyRate, planBlend, RETIME_CONTENT, type BlendTimelinePlan } from "../lib/blend/blendPlan";
 import { blenderFps, writeBlendProject, type BlendExportInput } from "../lib/blend/writeBlend";
 import { parseVideoFrameRate, type FrameRate, type HeldRange } from "../lib/exportArgs";
-import { frameGrid, gridSourceFrames, TICKS_PER_SECOND } from "../lib/frameGrid";
+import { frameGrid, gridSourceFrames, mediaFrames, TICKS_PER_SECOND } from "../lib/frameGrid";
 import { blenderPicture, blenderSourceSeconds } from "./blenderRetiming";
 
 const scaffold = readFileSync(resolve("assets/blend/scaffold.blend"));
@@ -73,11 +73,12 @@ const BOTH = { video: true, audio: true };
  * Plan `ranges` and hold Blender's arithmetic on the plan against the render's
  * grid: every frame it shows, and the source second its sound plays at every
  * frame boundary of every sound strip. Checks each strip's fields agree as
- * Blender derives them, too.
+ * Blender derives them, too: a movie's content its picture's frames (to
+ * `pictureEnd`, lib/pictureEnd.ts), a sound's at least the media's.
  */
-function checkPlan(name: string, ranges: HeldRange[], rate: FrameRate, media: number, tracks = BOTH): BlendTimelinePlan {
-  const plan = planBlend(ranges, rate, media, tracks);
-  const grid = frameGrid(ranges, rate, media);
+function checkPlan(name: string, ranges: HeldRange[], rate: FrameRate, media: number, tracks = BOTH, pictureEnd?: number): BlendTimelinePlan {
+  const plan = planBlend(ranges, rate, { duration: media, pictureEnd }, tracks);
+  const grid = frameGrid(ranges, rate, tracks.video ? (pictureEnd ?? media) : media);
   const fps = rate.num / rate.den;
   eq(plan.frames, grid.frames, `${name}: the render's length`);
   if (tracks.video) eq(blenderPicture(plan), gridSourceFrames(grid), `${name}: Blender shows the render's frames`);
@@ -90,11 +91,12 @@ function checkPlan(name: string, ranges: HeldRange[], rate: FrameRate, media: nu
     const g = grid.segments[s.clip];
     const { p, q } = g.speed;
     if (s.role !== "audio") {
-      eq(s.animStartofs + s.len + s.animEndofs, grid.mediaFrames, `${what}: content within the media`);
+      eq(s.animStartofs + s.len + s.animEndofs, grid.pictureFrames, `${what}: content within the picture`);
       if (s.keys.length > 0) assert(s.len >= 2 && s.len * q <= RETIME_CONTENT, `${what}: ${s.len} frames of content at q ${q}`);
       continue;
     }
     if (s.keys.length > 0) eq(s.len * q, s.keys[1].frame * p, `${what}: exactly its speed`);
+    else assert(s.len >= mediaFrames(media, rate), `${what}: the media's sound, all of it`);
     const from = (g.at * fps) / TICKS_PER_SECOND;
     assert(s.left - 1 >= from - 1e-9 && s.right - 1 <= from + (g.timing.ticks * fps) / TICKS_PER_SECOND + 1e-9, `${what}: inside the render's sound`);
     for (let f = s.left; f <= s.right; f++) {
@@ -180,7 +182,7 @@ async function main() {
 
   // The plan is the render's (lib/frameGrid.ts). The base edit, by the numbers:
   {
-    const plan = planBlend(base.keepRanges, base.frameRate, base.duration, BOTH);
+    const plan = planBlend(base.keepRanges, base.frameRate, base, BOTH);
     // The kept sound is 42.278 s, 1268.34 frames: the render is 1268 frames (its last frame ends within half a
     // frame of its sound), and so is the timeline.
     eq(plan.frames, 1268, "timeline length: the render's");
@@ -249,6 +251,25 @@ async function main() {
     const pieces = long.strips.filter((s) => s.role === "video");
     assert(pieces.length === 3 && pieces.every((s) => s.len * 100 <= RETIME_CONTENT), `1.37× in 3 pieces, each short enough (${pieces.map((s) => s.len)})`);
     checked("1.01× for 300 s", [{ start: 0, end: 300, rate: 1.01 }, { start: 300, end: 310, rate: 0.99 }], 310);
+    // A picture ending before its sound (lib/pictureEnd.ts): the movie's content its own frames, none past the last —
+    // Blender shows its magenta missing-media frame there — and the sound to the media's end.
+    const ntsc = { num: 30000, den: 1001 };
+    const ntscEnd = (239 * 1001) / 30000;
+    const toNtscEnd = checkPlan("NTSC: 239 frames under 8 s of sound", [{ start: 0, end: 3 }, { start: 5, end: 8 }], ntsc, 8, BOTH, ntscEnd);
+    eq(toNtscEnd.strips.filter((s) => s.role === "video").map((s) => [s.left, s.right, s.startofs, s.len]), [[1, 91, 0, 239], [91, 181, 149, 239]], "frames 149–238: the picture's last");
+    const slowedNtsc = checkPlan("NTSC: 0.5× to the end, a pause", [{ start: 0, end: 3 }, { start: 6, end: 8, rate: 0.5, holdAfter: { seconds: 0.3 } }], ntsc, 8, BOTH, ntscEnd);
+    eq(slowedNtsc.strips.filter((s) => s.role === "hold").map((s) => [s.left, s.right, s.startofs]), [[211, 220, 238]], "the pause holds frame 238");
+    checkPlan("240 frames under 8.01 s, 0.5× to the end", [{ start: 0, end: 3 }, { start: 7, end: 8.01, rate: 0.5 }], at30, 8.01, BOTH, 8);
+    const stops = checkPlan("a picture stopping 22 s before its sound", [{ start: 6, end: 10, rate: 1.5 }, { start: 12, end: 14 }, { start: 20, end: 21, rate: 0.5 }], { num: 25, den: 1 }, 30, BOTH, 8);
+    // Its sped clip to the picture's end (frame 199), then that frame held: the rest of it, and the clips past the end
+    // (still strips of their own: nothing of theirs moves).
+    eq(
+      stops.strips.filter((s) => s.role !== "audio").map((s) => [s.role, s.left, s.right, s.keys.length > 0 ? "retimed" : s.startofs]),
+      [["video", 1, 34, "retimed"], ["hold", 34, 68, 199], ["video", 68, 118, 199], ["video", 118, 168, 199]],
+      "the picture to its end, then its last frame held"
+    );
+    // Its sound, every clip of it, on the whole frames inside the render's (66.67 frames for the sped clip: to 67).
+    eq(stops.strips.filter((s) => s.role === "audio").map((s) => [s.left, s.right]), [[1, 67], [68, 117], [118, 167]], "the sound, every clip of it");
     console.log("frame plan: ok");
   }
 
@@ -300,7 +321,7 @@ async function main() {
       "strips on the timeline"
     );
     const byAddress = file.byAddress();
-    writtenAsPlanned(file, planBlend(base.keepRanges, base.frameRate, base.duration, BOTH), 30);
+    writtenAsPlanned(file, planBlend(base.keepRanges, base.frameRate, base, BOTH), 30);
     const movies = list.filter((s) => s.getInt("type") === 3);
     movies.forEach((s) => {
       const strip = new StructView(file.sdna, "Strip", byAddress.get(s.getPointer("strip"))!);
@@ -368,7 +389,7 @@ async function main() {
     const long = `${"Kapitel über Geschwindigkeit ".repeat(4)}`;
     const markers = [{ start: 0, name: "Start" }, { start: 3.55, name: "Three & a half" }, { start: 1.0, name: long }, { start: 99, name: "past the end" }];
     const file = await parse(await writeBlendProject({ ...base, keepRanges, duration: 8, markers }));
-    const plan = planBlend(keepRanges, base.frameRate, 8, BOTH);
+    const plan = planBlend(keepRanges, base.frameRate, { duration: 8 }, BOTH);
     writtenAsPlanned(file, plan, 30);
     const keyed = strips(file).map((s) => [s.getString("name").slice(2), s.getInt("retiming_handle_num"), (s.getInt("flag") & (1 << 19)) !== 0]);
     eq(

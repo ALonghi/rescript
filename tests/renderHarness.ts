@@ -102,27 +102,34 @@ export interface RenderJob {
 /** Render `job` from `src`; resolves the output file, and the render's peak memory in bytes. */
 export type Render = (src: string, job: RenderJob) => Promise<{ file: string; peakBytes: number }>;
 
-/** Renders through the ffmpeg.wasm core, a fresh instance each time (so its heap is the render's own). */
-export async function wasmRender(dir: string): Promise<Render> {
+/** The ffmpeg.wasm core the web app runs (its single-threaded build), as Emscripten exposes it. */
+export interface WasmCore {
+  FS: { writeFile(p: string, d: Uint8Array): void; readFile(p: string): Uint8Array; unlink(p: string): void };
+  exec(...args: string[]): number;
+  setLogger(fn: (e: { message: string }) => void): void;
+  HEAPU8: Uint8Array;
+}
+
+/** A fresh instance of the ffmpeg.wasm core, its log going to `setLogger`'s. */
+export async function loadWasmCore(): Promise<WasmCore> {
   const g = globalThis as Record<string, unknown>;
   g.self ??= globalThis;
   g.location ??= { href: "file:///" };
   const coreDir = join(root, "node_modules", "@ffmpeg", "core", "dist", "umd");
-  type Core = {
-    FS: { writeFile(p: string, d: Uint8Array): void; readFile(p: string): Uint8Array };
-    exec(...args: string[]): number;
-    setLogger(fn: (e: { message: string }) => void): void;
-    HEAPU8: Uint8Array;
-  };
-  const createCore = createRequire(import.meta.url)(join(coreDir, "ffmpeg-core.js")) as (o: object) => Promise<Core>;
+  const createCore = createRequire(import.meta.url)(join(coreDir, "ffmpeg-core.js")) as (o: object) => Promise<WasmCore>;
+  return createCore({
+    wasmBinary: readFileSync(join(coreDir, "ffmpeg-core.wasm")),
+    locateFile: (p: string) => join(coreDir, p),
+    print: () => {},
+    printErr: () => {},
+  });
+}
+
+/** Renders through the ffmpeg.wasm core, a fresh instance each time (so its heap is the render's own). */
+export async function wasmRender(dir: string): Promise<Render> {
   let n = 0;
   return async (src, job) => {
-    const core = await createCore({
-      wasmBinary: readFileSync(join(coreDir, "ffmpeg-core.wasm")),
-      locateFile: (p: string) => join(coreDir, p),
-      print: () => {},
-      printErr: () => {},
-    });
+    const core = await loadWasmCore();
     let lines: string[] = [];
     core.setLogger((e) => lines.push(e.message));
     const exec = (args: string[]) => {

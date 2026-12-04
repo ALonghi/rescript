@@ -88,11 +88,18 @@ export interface VideoExportOptions {
    */
   frameRate?: FrameRate | null;
   /**
-   * The source's duration in seconds: no range shows a frame past its last
-   * (lib/frameGrid.ts), as the interchange files don't. Unknown: the ranges'
-   * own cut-outs are the only limit.
+   * The source's duration in seconds, the container's (its sound's): no
+   * range shows a frame past its picture's last (lib/frameGrid.ts), as the
+   * interchange files don't, and without {@link pictureEnd} its picture is
+   * taken to end there. Unknown: the ranges' own cut-outs are the only limit.
    */
   duration?: number;
+  /**
+   * Where the source's picture ends, in seconds (lib/pictureEnd.ts), when
+   * measured: the frames the grid shows end there, which can be before its
+   * sound does.
+   */
+  pictureEnd?: number | null;
 }
 
 export interface AudioExportOptions {
@@ -479,6 +486,7 @@ export function buildVideoExport(
     resolution = "original",
     frameRate = null,
     duration = Infinity,
+    pictureEnd = null,
   }: VideoExportOptions = {},
   {
     x264Preset = "ultrafast",
@@ -495,7 +503,7 @@ export function buildVideoExport(
   const layout = inputLayout(keepRanges, plan, withAudio ? audio : null, sources.sourcePath);
   const parts: string[] = [];
   const videoFrom = videoSources(keepRanges, plan, layout, captions, parts);
-  const grid = frameGrid(keepRanges, exportGridRate(frameRate), duration);
+  const grid = frameGrid(keepRanges, exportGridRate(frameRate), pictureEnd ?? duration);
   parts.push(...gridVideoParts(grid, videoFrom, "[outv]", PACING));
   let filter = parts.join(";");
   if (withAudio) filter += `;${audioOnlyGraph(keepRanges, audio, "[outa]", plan, layout)}`;

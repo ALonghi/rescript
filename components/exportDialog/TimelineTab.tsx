@@ -23,6 +23,8 @@ export interface TimelineTabProject {
   /** Kept ranges in play order, with their holds and speed. */
   keeps: HeldRange[];
   duration: number;
+  /** Where the source's picture ends, in seconds, when known (lib/pictureEnd.ts): no file points past it. */
+  pictureEnd: number | null;
   isAudioProject: boolean;
   hasAudioTrack: boolean;
   /** The source's own frame rate, when known. */
@@ -58,7 +60,7 @@ export default function TimelineTab({
   onBusy: (busy: boolean) => void;
 }) {
   const { t } = useI18n();
-  const { videoFile, baseName, keeps, duration, isAudioProject, hasAudioTrack, sourceFrameRate, chapters } = project;
+  const { videoFile, baseName, keeps, duration, pictureEnd, isAudioProject, hasAudioTrack, sourceFrameRate, chapters } = project;
   const [frameRate, setFrameRate] = useState<TimelineFrameRate>("30");
   const [busy, setBusy] = useState(false);
   useEffect(() => onBusy(busy), [busy, onBusy]);
@@ -75,6 +77,7 @@ export default function TimelineTab({
       await downloadTimelineExport(format, {
         keepRanges: keeps,
         duration,
+        pictureEnd: isAudioProject ? null : pictureEnd,
         mediaFileName: videoFile.name,
         projectName: baseName,
         frameRate,
@@ -90,7 +93,7 @@ export default function TimelineTab({
     } finally {
       setBusy(false);
     }
-  }, [videoFile, keeps, duration, format, frameRate, baseName, isAudioProject, hasAudioTrack, sourceFrameRate, chapters, onError]);
+  }, [videoFile, keeps, duration, pictureEnd, format, frameRate, baseName, isAudioProject, hasAudioTrack, sourceFrameRate, chapters, onError]);
 
   return (
     <>

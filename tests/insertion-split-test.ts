@@ -271,9 +271,9 @@ const pause = (id: number, at: number, duration: number): Insertion => ({ id, at
   const rpp = (o: TimelineExportOptions) => serializeReaperRpp(o).replace(/\{[0-9A-F-]{36}\}/g, "{GUID}");
   exact(rpp(optionsAfter), rpp(optionsBefore), "the Reaper project");
   exact(serializeSamplitudeEdl(optionsAfter), serializeSamplitudeEdl(optionsBefore), "the Samplitude EDL");
-  same(aafPlan(rangesAfter, { num: 25, den: 1 }, DURATION, optionsAfter.markers), aafPlan(rangesBefore, { num: 25, den: 1 }, DURATION, optionsBefore.markers), "the AAF's plan, markers too");
+  same(aafPlan(rangesAfter, { num: 25, den: 1 }, { duration: DURATION }, optionsAfter.markers), aafPlan(rangesBefore, { num: 25, den: 1 }, { duration: DURATION }, optionsBefore.markers), "the AAF's plan, markers too");
   const both = { video: true, audio: true };
-  same(planBlend(rangesAfter, { num: 25, den: 1 }, 500, both), planBlend(rangesBefore, { num: 25, den: 1 }, 500, both), "the Blender strips");
+  same(planBlend(rangesAfter, { num: 25, den: 1 }, { duration: 500 }, both), planBlend(rangesBefore, { num: 25, den: 1 }, { duration: 500 }, both), "the Blender strips");
   console.log("a split changes nothing that plays: ok");
 }
 

@@ -65,7 +65,7 @@ async function main() {
   paused[0] = { ...paused[0], holdBefore: { seconds: 0.5 } } as (typeof paused)[number];
   const sped = { ...paused[4], end: paused[4].start + 0.96, rate: 2 };
   const ranges = [...paused.slice(0, 4), sped, ...paused.slice(5)];
-  const spine = frameSpine(ranges, { num: fps, den: 1 }, 25);
+  const spine = frameSpine(ranges, { num: fps, den: 1 }, { duration: 25 });
   let frames = 0;
   let exact = 0.5;
   let clip = 0;

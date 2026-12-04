@@ -38,7 +38,8 @@
  * plain matching (and the tests pin the shapes this relies on).
  */
 import type { HeldRange } from "../exportArgs";
-import { frameGrid, sourceFrameAt, TICKS_PER_SECOND, type Speed } from "../frameGrid";
+import { frameGrid, mediaFrames, rawSourceFrame, TICKS_PER_SECOND, type Speed } from "../frameGrid";
+import { pictureSeconds, type MediaExtent } from "../pictureEnd";
 
 export { mediaFrames } from "../frameGrid";
 
@@ -89,14 +90,20 @@ export type FrameItem =
  * The spine of `ranges` on the frame grid at `fps` (lib/frameGrid.ts, the
  * render's): every element where the render plays it, each clip from the
  * source frame the render starts it on — so an editor opening the file shows
- * the render's frames there — and never past the media's last frame
- * (`mediaSeconds`). The writers are given these source spans; the extras put
- * each element where `at`/`frames` say. A pause is a gap, as long as the
- * render holds its frame. An element that rounds to no frames (a clip under
- * half a frame long, which the render shows no frame of) is left out.
+ * the render's frames there. A clip carries its sound too, so its source is
+ * bounded by the media's duration, not its picture's end (lib/pictureEnd.ts):
+ * a clip reaching the picture's end starts a frame earlier rather than show
+ * one past it, as the render does; one running on past it (a video that
+ * stops before its sound) plays its sound there, and the editor shows its
+ * own end of the picture where the render holds the last frame. The writers
+ * are given these source spans; the extras put each element where
+ * `at`/`frames` say. A pause is a gap, as long as the render holds its
+ * frame. An element that rounds to no frames (a clip under half a frame
+ * long, which the render shows no frame of) is left out.
  */
-export function frameSpine(ranges: readonly HeldRange[], fps: Fps, mediaSeconds: number): FrameItem[] {
-  const grid = frameGrid(ranges, fps, mediaSeconds);
+export function frameSpine(ranges: readonly HeldRange[], fps: Fps, media: MediaExtent): FrameItem[] {
+  const grid = frameGrid(ranges, fps, pictureSeconds(media));
+  const mediaEnd = mediaFrames(media.duration, fps);
   const out: FrameItem[] = [];
   const seconds = (ticks: number) => ticks / TICKS_PER_SECOND;
   const gap = (offset: number, length: number, at: number, frames: number) => {
@@ -108,7 +115,7 @@ export function frameSpine(ranges: readonly HeldRange[], fps: Fps, mediaSeconds:
     const at = seconds(s.at);
     if (range.holdBefore) gap(at - timing.beforeMs / 1000, timing.beforeMs / 1000, s.frame, s.lead);
     if (s.frames > 0) {
-      const sourceIn = sourceFrameAt(grid, s, 0);
+      const sourceIn = Math.min(mediaEnd - 1, Math.max(0, rawSourceFrame(s, 0)));
       const span = timing.speed.p === timing.speed.q ? s.frames : Math.max(1, Math.round((s.frames * timing.speed.p) / timing.speed.q));
       out.push({
         kind: "clip",
@@ -118,7 +125,7 @@ export function frameSpine(ranges: readonly HeldRange[], fps: Fps, mediaSeconds:
         at: s.frame + s.lead,
         frames: s.frames,
         sourceIn,
-        sourceFrames: Math.max(1, Math.min(span, grid.mediaFrames - sourceIn)),
+        sourceFrames: Math.max(1, Math.min(span, mediaEnd - sourceIn)),
         phase: s.phase,
         speed: s.speed,
       });

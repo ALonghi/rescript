@@ -14,6 +14,10 @@
  * - retimed clips frame for frame, by each editor's own sampling
  *   (./nleSampling.ts): FCP shows the render's source frame on every frame;
  *   Premiere and Resolve, from whole source frames, within one of it;
+ * - the picture's end (lib/pictureEnd.ts): an NTSC clip's 239 frames under
+ *   8 s of sound, 240 frames under 8.01 s — no clip shows a frame past the
+ *   picture's last; a video stopping long before its sound — its clips there
+ *   still play their sound;
  * - a marker in the edit's last frame inside the clip that frame is in;
  * - thousands of clips and markers written in well under a second;
  * and that each file still reads back (the library's own readers).
@@ -23,7 +27,7 @@ import { aafPlan } from "../lib/aaf/aafPlan";
 import { readFCPXML } from "../node_modules/@chatoctopus/timeline/dist/fcpxml/reader.js";
 import { readXMEML } from "../node_modules/@chatoctopus/timeline/dist/xmeml/reader.js";
 import type { FrameRate, HeldRange } from "../lib/exportArgs";
-import { frameGrid, gridSourceFrames } from "../lib/frameGrid";
+import { frameGrid, gridSourceFrames, mediaFrames, pictureFrames } from "../lib/frameGrid";
 import { fcpTime, spineOf } from "../lib/interchange/nleExtras";
 import {
   serializeReaperRpp,
@@ -189,7 +193,7 @@ const FPS = { num: 25, den: 1 };
   const edl = serializeSamplitudeEdl({ ...options, audioRate: 1000 });
   const rows = edl.split("\n").filter((l) => /^\s+1\s+1\s/.test(l)).map((l) => l.trim().split(/\s+/).map(Number));
   eq(rows.map((r) => [r[2], r[3], r[4], r[5]]), [[0, 2000, 0, 2000], [3000, 4000, 1000, 2000], [4000, 6000, 2000, 4000]], "Samplitude: no speed, the clip keeps its place and length");
-  const aaf = aafPlan(RANGES, FPS, options.duration, MARKERS);
+  const aaf = aafPlan(RANGES, FPS, options, MARKERS);
   eq(aaf.picture, [
     { kind: "clip", start: 0, length: 50 },
     { kind: "filler", length: 25 },
@@ -217,9 +221,9 @@ const RATES: Record<TimelineFrameRate, FrameRate> = {
   "60": { num: 60, den: 1 },
 };
 
-/** Options for `keepRanges` of media `duration` long, at `frameRate`. */
-function edit(keepRanges: HeldRange[], frameRate: TimelineFrameRate, duration: number): TimelineExportOptions {
-  return { keepRanges, duration, mediaFileName: "talk.mp4", frameRate, withVideo: true, withAudio: true };
+/** Options for `keepRanges` of media `duration` long (its picture ending at `pictureEnd`), at `frameRate`. */
+function edit(keepRanges: HeldRange[], frameRate: TimelineFrameRate, duration: number, pictureEnd?: number): TimelineExportOptions {
+  return { keepRanges, duration, pictureEnd, mediaFileName: "talk.mp4", frameRate, withVideo: true, withAudio: true };
 }
 
 // --- retimed clips, frame for frame, by each editor's sampling ---------------------------------------
@@ -263,6 +267,49 @@ function edit(keepRanges: HeldRange[], frameRate: TimelineFrameRate, duration: n
   console.log(`retimed frame for frame: FCP every frame; FCP7 XML at fractional speeds, ${premiereOff}/${retimed} frames one off by Premiere's sampling, ${resolveOff}/${retimed} by Resolve's`);
 }
 
+// --- the picture's end --------------------------------------------------------------------------------
+{
+  const ntsc = (239 * 1001) / 30000;
+  const ends: Array<[string, TimelineExportOptions, number]> = [
+    ["NTSC: 239 frames under 8 s of sound", edit([{ start: 0, end: 3 }, { start: 5, end: 8 }], "29.97", 8, ntsc), 239],
+    ["NTSC: 0.5× to the end and a pause", edit([{ start: 0, end: 3 }, { start: 6, end: 8, rate: 0.5, holdAfter: { seconds: 0.3 } }], "29.97", 8, ntsc), 239],
+    ["240 frames under 8.01 s, 0.5× to the end", edit([{ start: 0, end: 3 }, { start: 7, end: 8.01, rate: 0.5 }], "30", 8.01, 8), 240],
+  ];
+  for (const [name, options, frames] of ends) {
+    const fps = RATES[options.frameRate];
+    eq(pictureFrames(options.pictureEnd!, fps), frames, `${name}: the picture's frames`);
+    const want = gridSourceFrames(frameGrid(options.keepRanges, fps, options.pictureEnd!));
+    assert(want.every((f) => f < frames), `${name}: the render shows none past the picture's last`);
+    // Before, the grid took the duration's 240 or 241 frames (mediaFrames): a clip reaching the end showed one past the picture.
+    const before = (mediaFrames(options.duration, fps) * fps.den) / fps.num;
+    assert(gridSourceFrames(frameGrid(options.keepRanges, fps, before)).some((f) => f >= frames), `${name}: the duration's frames reach past the picture`);
+    for (const clip of fcpClipFrames(serializeTimelineXml(options, "fcpx"), fps)) {
+      eq(clip.shown, want.slice(clip.at, clip.at + clip.frames), `${name}: FCP shows the render's frames, none past the picture's last`);
+    }
+    for (const format of ["premiere", "resolve"] as const) {
+      const clips = xmemlVideoClips(serializeTimelineXml(options, format));
+      assert(clips.every((c) => c.out <= frames), `${name}, ${format}: no clipitem's source past the picture (${clips.map((c) => c.out)})`);
+    }
+    const aaf = aafPlan(options.keepRanges, fps, options, []);
+    let source = 0;
+    for (const item of aaf.picture) {
+      if (item.kind === "clip") source = Math.max(source, item.start + item.length);
+      if (item.kind === "speed") source = Math.max(source, item.start + item.sourceLength);
+    }
+    assert(source <= frames, `${name}: AAF: no picture past its last frame (${source})`);
+  }
+  // A video stopping at 8 s under 30 s of sound: a clip past its end plays its own sound (from 10 s), and FCP and the
+  // NLEs show their own end of the picture, where the render holds its last frame.
+  const past = edit([{ start: 0, end: 2 }, { start: 10, end: 12 }], "25", 30, 8);
+  const fcpx = serializeTimelineXml(past, "fcpx");
+  assert(/offset="2s" duration="2s" start="10s"/.test(fcpx), `FCPXML: the clip past the picture plays from 10 s, its sound's:\n${fcpx}`);
+  eq(xmemlVideoClips(serializeTimelineXml(past, "premiere")).map((c) => [c.in, c.out]), [[0, 50], [250, 300]], "FCP7 XML: from its sound's source");
+  const pastAaf = aafPlan(past.keepRanges, RATES["25"], past, []);
+  eq(pastAaf.picture, [{ kind: "clip", start: 0, length: 50 }, { kind: "filler", length: 50 }], "AAF: Filler where the picture has ended");
+  eq(pastAaf.sound, [{ kind: "clip", start: 0, length: 50 }, { kind: "clip", start: 250, length: 50 }], "AAF: its sound, from 10 s");
+  console.log("the picture's end: ok");
+}
+
 // --- a marker in the edit's last frame --------------------------------------------------------------------
 {
   // [0–4][6–10] at 30 fps: 240 frames. A marker at 7.99 s rounds to frame 240, past the last: it goes on frame 239,
@@ -274,7 +321,7 @@ function edit(keepRanges: HeldRange[], frameRate: TimelineFrameRate, duration: n
   assert(/<asset-clip [^>]*offset="0s"[^>]*>\s*<chapter-marker start="0s"[^>]*value="Before"/.test(fcpx), "FCPXML: one before the edit on its first frame");
   const markers = [...serializeTimelineXml(options, "premiere").matchAll(/<marker>\s*<comment\/>\s*<name>([^<]*)<\/name>\s*<in>(\d+)<\/in>/g)].map((m) => [m[1], Number(m[2])]);
   eq(markers, [["End", 239], ["Before", 0]], "FCP7 XML: sequence markers within the edit's frames");
-  eq(aafPlan(options.keepRanges, RATES["30"], options.duration, options.markers).markers.map((m) => m.position), [239, 0], "as AAF has them");
+  eq(aafPlan(options.keepRanges, RATES["30"], options, options.markers).markers.map((m) => m.position), [239, 0], "as AAF has them");
   console.log("a marker in the last frame: ok");
 }
 

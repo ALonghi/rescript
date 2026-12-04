@@ -109,7 +109,13 @@ export interface TimelineExportOptions {
   keepRanges: HeldRange[];
   /** Markers, on the edited timeline, in order (formats that have them). */
   markers?: NleMarker[];
+  /** The media's duration in seconds: the container's, its sound's. */
   duration: number;
+  /**
+   * Where its picture ends, in seconds (lib/pictureEnd.ts): no format points
+   * at a frame past it. Its duration when absent or null (or for sound alone).
+   */
+  pictureEnd?: number | null;
   mediaFileName: string;
   projectName?: string;
   frameRate: TimelineFrameRate;
@@ -129,7 +135,7 @@ function frameRateRational(frameRate: TimelineFrameRate) {
 
 /** The edit's clips and gaps on the frame grid of `options.frameRate` (lib/interchange/nleExtras.ts). */
 function spineFor(options: TimelineExportOptions): FrameItem[] {
-  return frameSpine(options.keepRanges, frameRateRational(options.frameRate), options.duration);
+  return frameSpine(options.keepRanges, frameRateRational(options.frameRate), options);
 }
 
 /** file:// URL that NLEs can attempt to resolve; users usually relink by name. */
@@ -500,8 +506,9 @@ export function serializeSamplitudeEdl(options: TimelineExportOptions): string {
 /** An AAF composition of the edit on the grid of `options.frameRate` (lib/aaf/aafPlan.ts). */
 export async function serializeTimelineAaf(options: TimelineExportOptions): Promise<Blob> {
   return writeAafComposition({
-    plan: aafPlan(options.keepRanges, frameRateRational(options.frameRate), options.duration, options.markers ?? []),
+    plan: aafPlan(options.keepRanges, frameRateRational(options.frameRate), options, options.markers ?? []),
     duration: options.duration,
+    pictureEnd: options.pictureEnd,
     mediaFileName: options.mediaFileName,
     frameRate: options.frameRate,
     withVideo: options.withVideo,
@@ -520,6 +527,7 @@ export async function serializeTimelineBlend(
     keepRanges: options.keepRanges,
     markers: options.markers,
     duration: options.duration,
+    pictureEnd: options.pictureEnd,
     mediaFileName: options.mediaFileName,
     frameRate: options.sourceFrameRate ?? frameRateRational(options.frameRate),
     withVideo: options.withVideo,

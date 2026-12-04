@@ -3,6 +3,10 @@
  * the property and compound-file codecs, and written files read back — by
  * pyaaf2, and OpenTimelineIO's AAF adapter, when installed (in
  * RESCRIPT_AAF_PYTHON, the venv the scaffold generator uses, or python3).
+ * Sources whose picture ends before their sound (lib/pictureEnd.ts): an NTSC
+ * clip's 239 frames under 8 s, 240 frames under 8.01 s, a video stopping
+ * long before its sound — the picture never past its last frame, the sound
+ * to the media's end, the source's lengths each its own.
  * Run: bun tests/aaf-test.ts
  */
 import { spawnSync } from "node:child_process";
@@ -15,7 +19,7 @@ import { aafRational, auidBytes, property, string, withProperty } from "../lib/a
 import { freeUnusedSectors } from "../lib/aaf/compoundFile";
 import { aafMediaFileUrl, fitAafMediaName, secondsToFrames, writeAafComposition, type AafFrameRate } from "../lib/aaf/patchAaf";
 import type { FrameRate, HeldRange } from "../lib/exportArgs";
-import { floorDiv, frameGrid, gridSourceFrames } from "../lib/frameGrid";
+import { floorDiv, frameGrid, gridSourceFrames, mediaFrames, pictureFrames, rawSourceFrame } from "../lib/frameGrid";
 import type { NleMarker } from "../lib/interchange/nleExtras";
 
 const scaffold = readFileSync(resolve("assets/aaf/scaffold.aaf"));
@@ -44,8 +48,8 @@ const RATES: Record<AafFrameRate, FrameRate> = {
   "60": { num: 60, den: 1 },
 };
 
-/** Edits every check runs on: speeds, pauses, cuts on half frames, copies, the media's ends. */
-const EDITS: Record<string, { ranges: HeldRange[]; media: number; markers: NleMarker[] }> = {
+/** Edits every check runs on: speeds, pauses, cuts on half frames, copies, the media's ends, a picture ending before the sound. */
+const EDITS: Record<string, { ranges: HeldRange[]; media: number; pictureEnd?: number; markers: NleMarker[] }> = {
   held: { ranges: [{ start: 0, end: 1, holdAfter: { seconds: 0.5 } }, { start: 2, end: 3.5 }, { start: 0.5, end: 1 }], media: 5, markers: [] },
   speeds: {
     ranges: [
@@ -61,6 +65,12 @@ const EDITS: Record<string, { ranges: HeldRange[]; media: number; markers: NleMa
   ends: { ranges: [{ start: 0, end: 2, rate: 0.25, holdBefore: { seconds: 0.4 } }, { start: 2, end: 8, rate: 4 }, { start: 7.25, end: 8, rate: 0.5 }], media: 8, markers: [] },
   slowedEnd: { ranges: [{ start: 0, end: 8 }, { start: 8, end: 10, rate: 0.5 }], media: 10, markers: [] },
   odd: { ranges: [{ start: 0.5, end: 30, rate: 1.37 }, { start: 31.25, end: 40, rate: 0.63 }], media: 40, markers: [{ start: 12.5, name: "Odd" }] },
+  // 239 frames at 29.97 fps (7.975 s) under 8 s of sound: a clip to the end, and one slowed to it with a pause after.
+  ntsc: { ranges: [{ start: 0, end: 3 }, { start: 5, end: 8 }, { start: 6, end: 8, rate: 0.5, holdAfter: { seconds: 0.3 } }], media: 8, pictureEnd: (239 * 1001) / 30000, markers: [] },
+  // 240 frames at 30 fps under 8.01 s of sound, slowed to the end.
+  soundLonger: { ranges: [{ start: 0, end: 3 }, { start: 7, end: 8.01, rate: 0.5 }], media: 8.01, pictureEnd: 8, markers: [] },
+  // A picture stopping at 8 s under 30 s of sound: clips past its end, one across it at 1.5×.
+  pictureStops: { ranges: [{ start: 6, end: 10, rate: 1.5 }, { start: 12, end: 14 }, { start: 20, end: 21, rate: 0.5 }], media: 30, pictureEnd: 8, markers: [] },
 };
 
 /** ⌊num/den⌋ of a fraction plus j steps of another, exactly. */
@@ -68,16 +78,23 @@ function floorAt(from: { num: number; den: number }, step: { num: number; den: n
   return floorDiv(from.num * step.den + j * step.num * from.den, from.den * step.den);
 }
 
-/** The plan against the render's grid: every component where the render plays it, its source the render's. */
-function checkPlan(name: string, plan: AafPlan, ranges: HeldRange[], rate: FrameRate, media: number) {
-  const grid = frameGrid(ranges, rate, media);
+/**
+ * The plan against the render's grid: every component where the render plays it, its source the render's, the
+ * picture never past its last frame (`pictureEnd`, the media's duration when absent), the sound never past the media's.
+ */
+function checkPlan(name: string, plan: AafPlan, ranges: HeldRange[], rate: FrameRate, media: number, pictureEnd = media) {
+  const grid = frameGrid(ranges, rate, pictureEnd);
   const shown = gridSourceFrames(grid);
+  const pictureLimit = pictureFrames(pictureEnd, rate);
+  const soundLimit = mediaFrames(media, rate);
   for (const track of [plan.picture, plan.sound]) eq(track.reduce((n, i) => n + i.length, 0), grid.frames, `${name}: each track the render's ${grid.frames} frames`);
   let at = 0;
   for (const item of plan.picture) {
     if (item.kind === "clip") {
       for (let j = 0; j < item.length; j++) assert(item.start + j === shown[at + j], `${name}: picture frame ${at + j} is source ${shown[at + j]}, not ${item.start + j}`);
+      assert(item.start + item.length <= pictureLimit, `${name}: picture clip at ${at} past the picture's ${pictureLimit} frames`);
     } else if (item.kind === "speed") {
+      assert(item.start + item.sourceLength <= pictureLimit, `${name}: speed clip at ${at} past the picture's ${pictureLimit} frames`);
       // The offset map, from `start`, floored: the render's frames, every one; its input spans them exactly.
       for (let j = 0; j < item.length; j++) assert(item.start + floorAt(item.from, item.speed, j) === shown[at + j], `${name}: speed frame ${at + j} is source ${shown[at + j]}`);
       eq(item.start + item.sourceLength - 1, shown[at + item.length - 1], `${name}: its input ends on its last frame's source`);
@@ -86,15 +103,18 @@ function checkPlan(name: string, plan: AafPlan, ranges: HeldRange[], rate: Frame
     }
     at += item.length;
   }
-  // The sound: each clip from its picture's first source frame, never past the source the range plays.
+  // The sound: each clip from its first frame's source (its picture's, where it has one), never past the source the
+  // range plays, nor the media's end.
   let seg = 0;
   at = 0;
   for (const item of plan.sound) {
     if (item.kind === "clip") {
       while (grid.segments[seg].frame + grid.segments[seg].lead + grid.segments[seg].frames <= at) seg++;
       const s = grid.segments[seg];
-      eq(item.start, shown[at], `${name}: sound clip at ${at} from its picture's source`);
-      const last = shown[s.frame + s.lead + s.frames - 1];
+      const own = at - s.frame - s.lead;
+      eq(item.start, Math.min(soundLimit - 1, rawSourceFrame(s, own)), `${name}: sound clip at ${at} from its first frame's source`);
+      if (rawSourceFrame(s, own) < pictureLimit) eq(item.start, shown[at], `${name}: sound clip at ${at} from its picture's source`);
+      const last = Math.min(soundLimit - 1, rawSourceFrame(s, s.frames - 1));
       assert(item.start + item.length - 1 <= last, `${name}: sound clip at ${at} ends on source ${item.start + item.length - 1}, past ${last}`);
     }
     at += item.length;
@@ -102,9 +122,9 @@ function checkPlan(name: string, plan: AafPlan, ranges: HeldRange[], rate: Frame
 }
 
 async function written(name: string, rate: AafFrameRate, withVideo = true, withAudio = true) {
-  const { ranges, media, markers } = EDITS[name];
-  const plan = aafPlan(ranges, RATES[rate], media, markers);
-  const blob = await writeAafComposition({ plan, duration: media, mediaFileName: "talk.mp4", frameRate: rate, withVideo, withAudio });
+  const { ranges, media, pictureEnd, markers } = EDITS[name];
+  const plan = aafPlan(ranges, RATES[rate], { duration: media, pictureEnd }, markers);
+  const blob = await writeAafComposition({ plan, duration: media, pictureEnd, mediaFileName: "talk.mp4", frameRate: rate, withVideo, withAudio });
   return { plan, bytes: new Uint8Array(await blob.arrayBuffer()) };
 }
 
@@ -145,6 +165,16 @@ for path in sys.argv[1:]:
             tracks.append([type(slot).__name__, slot.slot_id, rat(slot.edit_rate), slot.segment.length, items])
         out[path] = tracks
 print(json.dumps({"files": out, "log": log.getvalue()}))
+`;
+
+/** The media's lengths pyaaf2 reads off each file's source and master mobs: [kind, length] per track. */
+const MOB_LENGTHS = `
+import aaf2, json, sys
+out = {}
+for path in sys.argv[1:]:
+    with aaf2.open(path, "r") as f:
+        out[path] = {type(m).__name__: [[s.media_kind, s.segment.length] for s in m.slots] for m in f.content.mobs if type(m).__name__ in ("SourceMob", "MasterMob")}
+print(json.dumps(out))
 `;
 
 /** What OpenTimelineIO's AAF adapter reads of a file: each track's items' speed (time scalar) and every marker's name. */
@@ -231,22 +261,35 @@ async function main() {
   // The plan is the render's: every picture frame its source frame (Motion Control's offset map floored at
   // a sped clip), each sound clip its own audio at 1× from its picture's first frame, never past it.
   {
-    for (const [name, { ranges, media, markers }] of Object.entries(EDITS)) {
+    for (const [name, { ranges, media, pictureEnd, markers }] of Object.entries(EDITS)) {
       for (const rate of ["25", "29.97", "30", "59.94"] as const) {
-        checkPlan(`${name} at ${rate}`, aafPlan(ranges, RATES[rate], media, markers), ranges, RATES[rate], media);
+        checkPlan(`${name} at ${rate}`, aafPlan(ranges, RATES[rate], { duration: media, pictureEnd }, markers), ranges, RATES[rate], media, pictureEnd);
       }
     }
-    const slowedEnd = aafPlan(EDITS.slowedEnd.ranges, RATES["30"], 10);
+    // The review's: 240 frames under 8.01 s, slowed to the end — Motion Control's input was frames 210–240, a frame
+    // past the picture; on the picture's 240 frames it starts a frame earlier, 209–239, as the render does.
+    const soundLonger = aafPlan(EDITS.soundLonger.ranges, RATES["30"], { duration: 8.01, pictureEnd: 8 });
+    const slowed = soundLonger.picture[1];
+    assert(slowed.kind === "speed" && slowed.start === 209 && slowed.sourceLength === 31, `slowed to the picture's end: 209–239 (${JSON.stringify(slowed)})`);
+    eq(soundLonger.sound.slice(1), [{ kind: "clip", start: 209, length: 31 }, { kind: "filler", length: 30 }], "its sound from its picture's first frame");
+    // NTSC: [5, 8] at 1× on 239 frames — frames 149–238, not 150–239.
+    eq(aafPlan([{ start: 5, end: 8 }], RATES["29.97"], { duration: 8, pictureEnd: EDITS.ntsc.pictureEnd }).picture, [{ kind: "clip", start: 149, length: 90 }], "NTSC: to the picture's last frame, 238");
+    // A picture stopping at 8 s: Filler where it has ended, the sound playing on.
+    const stops = aafPlan(EDITS.pictureStops.ranges, RATES["25"], { duration: 30, pictureEnd: 8 });
+    // [6, 10] at 1.5×: 67 frames, the first 33 showing frames 150–199 (to 8 s), the rest and the next two clips Filler.
+    eq(stops.picture.map((i) => [i.kind, i.length]), [["speed", 33], ["filler", 34 + 50 + 50]], "picture: the sped clip to the picture's end, then Filler");
+    eq(stops.sound.map((i) => (i.kind === "clip" ? [i.start, i.length] : ["filler", i.length])), [[150, 67], [300, 50], [500, 25], ["filler", 25]], "sound: every clip its own, past the picture's end too");
+    const slowedEnd = aafPlan(EDITS.slowedEnd.ranges, RATES["30"], { duration: 10 });
     eq(slowedEnd.picture.map((i) => [i.kind, i.length]), [["clip", 240], ["speed", 120]], "slowed to the media's end: retimed, all of it inside the media");
     eq(slowedEnd.sound, [{ kind: "clip", start: 0, length: 240 }, { kind: "clip", start: 240, length: 60 }, { kind: "filler", length: 60 }], "its sound at 1× to the media's end, then Filler");
-    const paused = aafPlan([{ start: 0, end: 8 }, { start: 8, end: 10, rate: 0.5, holdAfter: { seconds: 1 } }], RATES["30"], 10);
+    const paused = aafPlan([{ start: 0, end: 8 }, { start: 8, end: 10, rate: 0.5, holdAfter: { seconds: 1 } }], RATES["30"], { duration: 10 });
     eq(paused.sound.at(-1), { kind: "filler", length: 90 }, "its rest and the pause after it: one Filler");
-    const late = aafPlan([{ start: 0, end: 1, holdAfter: { seconds: 1.0066667 } }, { start: 9.52, end: 10 }], RATES["30"], 10);
+    const late = aafPlan([{ start: 0, end: 1, holdAfter: { seconds: 1.0066667 } }, { start: 9.52, end: 10 }], RATES["30"], { duration: 10 });
     eq(late.picture.at(-1), { kind: "clip", start: 285, length: 15 }, "a 1× clip ends on the media's last frame");
-    eq(aafPlan([{ start: 5, end: 10, rate: 0.9995 }], RATES["30"], 10).picture, [{ kind: "clip", start: 150, length: 150 }], "0.9995× plays at 1×");
-    const sped = aafPlan([{ start: 0, end: 4, rate: 2 }], RATES["25"], 10);
+    eq(aafPlan([{ start: 5, end: 10, rate: 0.9995 }], RATES["30"], { duration: 10 }).picture, [{ kind: "clip", start: 150, length: 150 }], "0.9995× plays at 1×");
+    const sped = aafPlan([{ start: 0, end: 4, rate: 2 }], RATES["25"], { duration: 10 });
     eq(sped.sound, [{ kind: "clip", start: 0, length: 50 }], "2×: as much of its audio at 1× as its place holds");
-    const marked = aafPlan(EDITS.speeds.ranges, RATES["30"], 8, EDITS.speeds.markers);
+    const marked = aafPlan(EDITS.speeds.ranges, RATES["30"], { duration: 8 }, EDITS.speeds.markers);
     eq(marked.markers.map((m) => m.position), [0, 30, 107, marked.frames - 1], "markers on the frames their times round to, never past the last");
     console.log("plan: ok");
   }
@@ -279,7 +322,7 @@ async function main() {
   {
     const keepRanges = Array.from({ length: 2000 }, (_, i) => ({ start: i * 0.5, end: i * 0.5 + 0.3, ...(i % 3 === 0 ? { rate: 1.5 } : {}), ...(i % 2 === 0 ? { holdAfter: { seconds: 0.2 } } : {}) }));
     const markers = Array.from({ length: 1000 }, (_, i) => ({ start: i * 0.4, name: `Chapter ${i + 1}` }));
-    const plan = aafPlan(keepRanges, RATES["25"], 1000, markers);
+    const plan = aafPlan(keepRanges, RATES["25"], { duration: 1000 }, markers);
     const big = await writeAafComposition({ plan, duration: 1000, mediaFileName: "talk.mp4", frameRate: "25", withVideo: true, withAudio: true });
     const index = (bytes: Uint8Array, slot: number) => {
       const file = CFB.parse(bytes);
@@ -297,7 +340,7 @@ async function main() {
       }
       assert(message.includes(text), `expected "${text}", got "${message}"`);
     };
-    const nothing = aafPlan([{ start: 1.01, end: 1.02 }], RATES["30"], 5);
+    const nothing = aafPlan([{ start: 1.01, end: 1.02 }], RATES["30"], { duration: 5 });
     await rejects({ plan: nothing, duration: 5, mediaFileName: "a.mp4", frameRate: "30", withVideo: true, withAudio: true }, "nothing to export");
     await rejects({ plan, duration: 1000, mediaFileName: "a.mp4", frameRate: "25", withVideo: false, withAudio: false }, "Nothing to put");
     const { bytes } = await written("held", "24");
@@ -321,6 +364,8 @@ async function main() {
         ["speeds", "29.97", true, false],
         ["ends", "59.94", true, true],
         ["odd", "23.976", true, true],
+        ["ntsc", "29.97", true, true],
+        ["soundLonger", "30", true, true],
       ];
       const files: string[] = [];
       const want: Record<string, unknown> = {};
@@ -336,6 +381,13 @@ async function main() {
       const got = JSON.parse(read.stdout);
       eq(got.log, "", "pyaaf2 reads every file without a warning");
       for (const file of files) eq(got.files[file], want[file], `pyaaf2 reads ${file} as planned`);
+      // The source's picture as long as its frames, its sound as the media; the master mob's clips of them the same.
+      const lengths = spawnSync(python, ["-c", MOB_LENGTHS, files[6], files[7]], { encoding: "utf8" });
+      assert(lengths.status === 0, `pyaaf2 failed:\n${lengths.stderr.slice(-3000)}`);
+      const mobs = JSON.parse(lengths.stdout);
+      const both = (picture: number, sound: number) => ({ SourceMob: [["Picture", picture], ["Sound", sound]], MasterMob: [["Picture", picture], ["Sound", sound]] });
+      eq(mobs[files[6]], both(239, 240), "NTSC: 239 frames of picture under 240 of sound");
+      eq(mobs[files[7]], both(240, 241), "240 frames of picture under 8.01 s of sound");
       console.log("pyaaf2: ok");
       if (spawnSync(python, ["-c", "import opentimelineio"], { encoding: "utf8" }).status !== 0) {
         console.warn("SKIP: OpenTimelineIO not installed; its AAF read-back skipped");
