@@ -90,7 +90,7 @@ const MIXED: { ranges: HeldRange[]; track: CaptionTrack } = {
 // --- the frame each caption is on ---------------------------------------------------------------
 {
   const { ranges, track } = CUT_IN;
-  const grid = frameGrid(ranges, R30, 6);
+  const grid = frameGrid(ranges, R30, { duration: 6 });
   const b = grid.segments[1];
   eq([b.frame, sourceFrameAt(grid, b, 0)], [48, 90], "the second range opens on frame 48, on source frame 90 (3.000 s, before its cut-in at 3.008)");
   const moment = captionMoments(grid, ranges);
@@ -102,7 +102,7 @@ const MIXED: { ranges: HeldRange[]; track: CaptionTrack } = {
 
   // A pause holds its frame's caption; a pause opening the edit, the first frame's.
   const held: HeldRange[] = [{ start: 1, end: 2, holdBefore: { seconds: 0.5 }, holdAfter: { seconds: 0.5 } }, { start: 3, end: 4 }];
-  const g = frameGrid(held, R30, 6);
+  const g = frameGrid(held, R30, { duration: 6 });
   const m = captionMoments(g, held);
   eq([g.segments[0].lead, g.segments[0].frames, g.segments[0].hold], [15, 30, 15], "15 frames of pause either side of 30");
   eq([m(0), m(14)].map((t) => t.toFixed(6)), [m(15), m(15)].map((t) => t.toFixed(6)), "the opening pause: its first frame's moment");
@@ -111,13 +111,13 @@ const MIXED: { ranges: HeldRange[]; track: CaptionTrack } = {
 
   // Slowed to half: a word half way through the source second lights half way through its two edited ones.
   const slow: HeldRange[] = [{ start: 1, end: 2, rate: 0.5 }];
-  const s = frameClockTrack({ frame: track.frame, cues: [{ start: 0, end: 2, lines: [[{ text: "a", start: 0 }, { text: "b", start: 1 }]] }] }, slow, frameGrid(slow, R30, 6));
+  const s = frameClockTrack({ frame: track.frame, cues: [{ start: 0, end: 2, lines: [[{ text: "a", start: 0 }, { text: "b", start: 1 }]] }] }, slow, frameGrid(slow, R30, { duration: 6 }));
   eq(s.cues[0].lines[0].map((w) => frameOf(w.start)), [0, 30], "at 0.5×, the second word on frame 30");
 
   // 500 cuts the render rounds to the millisecond, each 0.8 ms longer than the edit's: 0.4 s apart by the end,
   // yet every caption starting with its range still starts on that range's first frame (captions follow the source).
   const many: HeldRange[] = Array.from({ length: 500 }, (_, i) => ({ start: i + 0.1004, end: i + 0.6996 }));
-  const mg = frameGrid(many, R30, 501);
+  const mg = frameGrid(many, R30, { duration: 501 });
   const layout = rangeLayout(many);
   const cues = layout.map(({ at, length }, i) => ({ start: at, end: at + length, lines: [[{ text: `w${i}`, start: at }]] }));
   const placed = frameClockTrack({ frame: track.frame, cues }, many, mg).cues;
@@ -131,7 +131,7 @@ const MIXED: { ranges: HeldRange[]; track: CaptionTrack } = {
 
   // 240 fps: a frame is under a centisecond, but on the frame clock every frame has its own.
   const fast: HeldRange[] = [{ start: 0, end: 2 }];
-  const fg = frameGrid(fast, { num: 240, den: 1 }, 2);
+  const fg = frameGrid(fast, { num: 240, den: 1 }, { duration: 2 });
   const short = frameClockTrack({ frame: track.frame, cues: [{ start: 0.5, end: 0.51, lines: [[{ text: "x", start: 0.5 }]] }] }, fast, fg).cues;
   eq(short.map((c) => [frameOf(c.start), frameOf(c.end)]), [[120, 122]], "10 ms at 240 fps: frames 120 and 121");
   assert(buildCaptionAss({ style: CAPTION_PRESETS.classic, track: { ...track, cues: short } }).includes("Dialogue: 2,0:00:01.20,0:00:01.22,"), "in the script: their centiseconds");
@@ -342,7 +342,7 @@ async function pastThePicture(bin: string, dir: string) {
   const shows = gridSourceFrames(grid);
   // On the grid of the duration's 240 frames, the range would show source frame 239 (none) at its end and from 90 on
   // at its start; on the picture's, it starts a frame early: frame 89, stored before its cut-in like 90.
-  const byDuration = frameGrid(ranges, NTSC, 8);
+  const byDuration = frameGrid(ranges, NTSC, { duration: 8 });
   eq([byDuration.pictureFrames, sourceFrameAt(byDuration, byDuration.segments[1], 0)], [240, 90], "the duration's grid: from frame 90");
   eq(sourceFrameAt(grid, b, 0), 89, "the picture's grid: from frame 89");
   const want = previewEvents(grid, track);
@@ -376,7 +376,7 @@ async function renders() {
       assert(made.status === 0, made.stderr);
       mkdirSync(join(dir, text.replace("/", "-")), { recursive: true });
       for (const [name, { ranges, track }] of [["cut-in", CUT_IN], ["pause, slowed, copy", MIXED]] as const) {
-        const grid = frameGrid(ranges, rate, 8);
+        const grid = frameGrid(ranges, rate, { duration: 8 });
         const want = previewEvents(grid, track);
         const tag = `${text} fps, ${name}`;
         // Each engine against the same preview, frame by frame: both show the same caption on every frame. (Not

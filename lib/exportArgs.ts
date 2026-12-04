@@ -449,7 +449,7 @@ export function exportGrid(
   keepRanges: readonly HeldRange[],
   { frameRate = null, duration = Infinity, pictureEnd = null }: VideoExportOptions = {}
 ): FrameGrid {
-  return frameGrid(keepRanges, exportGridRate(frameRate), pictureEnd ?? duration);
+  return frameGrid(keepRanges, exportGridRate(frameRate), { duration, pictureEnd });
 }
 
 /**

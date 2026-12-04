@@ -15,8 +15,7 @@
  */
 
 import * as CFB from "cfb";
-import { mediaFrames, pictureFrames } from "../frameGrid";
-import { pictureSeconds } from "../pictureEnd";
+import { mediaFrames, sourceLength } from "../frameGrid";
 import { freeUnusedSectors } from "./compoundFile";
 import type { AafMarker, AafPictureItem, AafPlan, AafSoundItem } from "./aafPlan";
 import {
@@ -349,8 +348,8 @@ export async function writeAafComposition(input: AafExportInput): Promise<Blob> 
     }
   );
   // The media's lengths on the source mob's tracks, and its master mob's clips of them: the picture's
-  // frames (it can end before the sound does) and the sound's.
-  const lengths = [pictureFrames(pictureSeconds(input), rate), mediaFrames(duration, rate)];
+  // frames (it can end before the sound does; sound alone has its sound's, as the plan's grid) and the sound's.
+  const lengths = [sourceLength(input, rate), mediaFrames(duration, rate)];
   const mobSlot = new RegExp(`^${MOBS}\\{[01]\\}/Slots-4403\\{([01])\\}/Segment-4803/properties$`);
   storage.patch(
     (path) => mobSlot.test(path),

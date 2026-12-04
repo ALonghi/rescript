@@ -194,7 +194,7 @@ function trackTests() {
   // the cue on every frame across the cut, each word lit from the first frame whose picture has reached it.
   const keeps = getKeepRanges([pause], 5);
   const ranges = exportRanges(editSequence(keeps, [], NORMAL_SPEED));
-  const grid = frameGrid(ranges, { num: 30, den: 1 }, 5);
+  const grid = frameGrid(ranges, { num: 30, den: 1 }, { duration: 5 });
   const onFrames = frameClockTrack(cutTrack, ranges, grid);
   eq(onFrames.cues.length, 1, "one cue across the cut, never split by it");
   const frameOf = (t: number) => Math.round(t * 100);
@@ -399,7 +399,7 @@ function copyAndSpeedTests() {
   // Continuous speech: one cue of all six words, on the frames of the source and of its copy alike.
   eq(track.cues.length, 1, "one cue across the source and its copy");
   near(plan.readers[1].seek, 0.5, "the second reader opens half a second ahead of the copy (its decoder run in)");
-  const grid = frameGrid(ranges, { num: 30, den: 1 }, 4);
+  const grid = frameGrid(ranges, { num: 30, den: 1 }, { duration: 4 });
   const [onFrames] = frameClockTrack(track, ranges, grid).cues;
   const frameOf = (t: number) => Math.round(t * 100);
   eq(grid.segments[1].frame, 63, "the copy starts on frame 63 (2.1 s)");

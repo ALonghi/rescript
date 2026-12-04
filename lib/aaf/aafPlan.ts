@@ -17,14 +17,17 @@
  *   where its picture starts: a slowed clip's, then Filler for the rest of
  *   its place; a sped-up clip's first part, as much as its place holds.
  *   Never audio the edit cut, nor past the media's duration; where the
- *   picture has ended, the sound still plays.
+ *   picture has ended, the sound still plays. Sound alone (an audio project)
+ *   is on the grid of its own frames, every one of them (lib/frameGrid.ts
+ *   `sourceLength`): counted as a picture's, a last range running to its end
+ *   started a frame early, and its sound with it.
  * - Markers: each on the frame its time rounds to, as every timeline format
  *   puts them, never past the composition's last.
  */
 import type { FrameRate, HeldRange } from "../exportArgs";
 import { floorDiv, frameGrid, mediaFrames, sourceFrameAt, type GridSegment } from "../frameGrid";
 import type { NleMarker } from "../interchange/nleExtras";
-import { pictureSeconds, type MediaExtent } from "../pictureEnd";
+import type { MediaExtent } from "../pictureEnd";
 import { aafRational, type Rational } from "./aafProperties";
 
 /** A clip on the picture: its source at 1×, its source at its speed (Motion Control), or Filler. */
@@ -99,11 +102,11 @@ function picture(s: GridSegment, pictureLength: number, first: number, shown: nu
 /**
  * The AAF composition of `ranges` (in play order, at their speed, with their
  * pauses: lib/sequence.ts `exportRanges`) at `rate`, from `media` — its
- * picture's frames on the picture, its duration's on the sound — with
- * `markers` (edited seconds).
+ * picture's frames on the picture, its duration's on the sound; sound alone
+ * on its own frames (`withVideo: false`) — with `markers` (edited seconds).
  */
 export function aafPlan(ranges: readonly HeldRange[], rate: FrameRate, media: MediaExtent, markers: readonly NleMarker[] = []): AafPlan {
-  const grid = frameGrid(ranges, rate, pictureSeconds(media));
+  const grid = frameGrid(ranges, rate, media);
   // Frames of picture and of sound the source has.
   const pictureLength = grid.pictureFrames;
   const soundLength = mediaFrames(media.duration, rate);

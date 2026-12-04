@@ -589,7 +589,7 @@ async function onTheGrid(bin: string, engines: Array<[string, Render]>, dir: str
     near(wasm ?? Number.NaN, native ?? Number.NaN, `${text} fps: both engines read it alike`, 1e-9);
     const pictureEnd = native!;
     for (const [name, keeps] of edits) {
-      const grid = frameGrid(keeps, rate, pictureEnd);
+      const grid = frameGrid(keeps, rate, { duration: pictureEnd });
       const want = gridSourceFrames(grid);
       if (sound) assert(Math.max(...want) === frames - 1, `${text} fps, ${name}: to the picture's last frame, ${frames - 1}`);
       const edited = grid.segments.reduce((sum, g) => sum + g.timing.ticks / TICKS_PER_SECOND + (g.timing.beforeMs + g.timing.afterMs) / 1000, 0);
@@ -630,7 +630,7 @@ async function onTheGrid(bin: string, engines: Array<[string, Render]>, dir: str
   }
   // The edit that found it: ffmpeg 7.0 started its later clips a frame early (t26, t51) where 5.1 and Blender
   // had them (t27, t52), and ran a frame short; on the grid they start at t27 and t52, 81 frames in all.
-  const repro = frameGrid(GRID_EDITS[0][1], { num: 30, den: 1 }, 8);
+  const repro = frameGrid(GRID_EDITS[0][1], { num: 30, den: 1 }, { duration: 8 });
   eq([repro.frames, ...repro.segments.map((g) => g.frame + 1)], [81, 1, 27, 52], "the half-frame cuts: 81 frames, clips at t1, t27, t52");
   console.log("frame grid: both engines frame for frame, sound in sync");
 }

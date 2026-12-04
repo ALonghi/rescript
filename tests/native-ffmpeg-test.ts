@@ -391,7 +391,7 @@ async function main() {
         const got = videoFrames(bin, out);
         eq(got.rate, expected, `${name}: export keeps the source frame rate`);
         // The kept 4.25 s, to the frame: 128 at 30 fps (127.5 rounded up), 127 at 29.97.
-        const want = frameGrid(ranges, expected, 6).frames;
+        const want = frameGrid(ranges, expected, { duration: 6 }).frames;
         assert(times.length === 180 || times.length === 179, `${name}: the source's frames (${times.length})`);
         assert(got.times.length === want, `${name}: expected ${want} frames, got ${got.times.length}`);
         assert(Math.abs(probeDuration(bin, out) - kept) < 0.05, `${name}: duration unchanged`);
@@ -422,7 +422,7 @@ async function main() {
         const src = join(dir, "30fps.mp4");
         const got = videoFrames(bin, (await render(bin, dir, src, plan, "unknown-rate")).out);
         eq(got.rate, { num: 30, den: 1 }, "an unknown rate: 30 fps");
-        eq(got.times.length, frameGrid(ranges, { num: 30, den: 1 }, 6).frames, "a frame for every frame of the 30 fps grid");
+        eq(got.times.length, frameGrid(ranges, { num: 30, den: 1 }, { duration: 6 }).frames, "a frame for every frame of the 30 fps grid");
       }
     }
 

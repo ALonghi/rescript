@@ -36,7 +36,7 @@ import {
   type TimelineExportOptions,
   type TimelineFrameRate,
 } from "../lib/serializeTimeline";
-import { fcpClipFrames, xmemlFrame, xmemlVideoClips } from "./nleSampling";
+import { fcpClipFrames, xmemlFrame, xmemlSoundClips, xmemlVideoClips } from "./nleSampling";
 
 function assert(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
@@ -242,7 +242,7 @@ function edit(keepRanges: HeldRange[], frameRate: TimelineFrameRate, duration: n
   let retimed = 0;
   for (const [name, options] of edits) {
     const fps = RATES[options.frameRate];
-    const want = gridSourceFrames(frameGrid(options.keepRanges, fps, options.duration));
+    const want = gridSourceFrames(frameGrid(options.keepRanges, fps, { duration: options.duration }));
     const fcp = fcpClipFrames(serializeTimelineXml(options, "fcpx"), fps);
     eq(fcp.length, options.keepRanges.length, `${name}: every clip`);
     for (const clip of fcp) eq(clip.shown, want.slice(clip.at, clip.at + clip.frames), `${name}: FCP shows the render's source frame on every frame of the clip at ${clip.at}`);
@@ -278,11 +278,11 @@ function edit(keepRanges: HeldRange[], frameRate: TimelineFrameRate, duration: n
   for (const [name, options, frames] of ends) {
     const fps = RATES[options.frameRate];
     eq(pictureFrames(options.pictureEnd!, fps), frames, `${name}: the picture's frames`);
-    const want = gridSourceFrames(frameGrid(options.keepRanges, fps, options.pictureEnd!));
+    const want = gridSourceFrames(frameGrid(options.keepRanges, fps, { duration: options.pictureEnd! }));
     assert(want.every((f) => f < frames), `${name}: the render shows none past the picture's last`);
     // Before, the grid took the duration's 240 or 241 frames (mediaFrames): a clip reaching the end showed one past the picture.
     const before = (mediaFrames(options.duration, fps) * fps.den) / fps.num;
-    assert(gridSourceFrames(frameGrid(options.keepRanges, fps, before)).some((f) => f >= frames), `${name}: the duration's frames reach past the picture`);
+    assert(gridSourceFrames(frameGrid(options.keepRanges, fps, { duration: before })).some((f) => f >= frames), `${name}: the duration's frames reach past the picture`);
     for (const clip of fcpClipFrames(serializeTimelineXml(options, "fcpx"), fps)) {
       eq(clip.shown, want.slice(clip.at, clip.at + clip.frames), `${name}: FCP shows the render's frames, none past the picture's last`);
     }
@@ -308,6 +308,47 @@ function edit(keepRanges: HeldRange[], frameRate: TimelineFrameRate, duration: n
   eq(pastAaf.picture, [{ kind: "clip", start: 0, length: 50 }, { kind: "filler", length: 50 }], "AAF: Filler where the picture has ended");
   eq(pastAaf.sound, [{ kind: "clip", start: 0, length: 50 }, { kind: "clip", start: 250, length: 50 }], "AAF: its sound, from 10 s");
   console.log("the picture's end: ok");
+}
+
+// --- sound alone ----------------------------------------------------------------------------------------------
+{
+  // An audio project's grid has every frame of its sound (lib/frameGrid.ts `sourceLength`). Counted as a picture's
+  // frames, a last part-frame under half a frame was dropped, a last range running to the end started a frame early,
+  // and its clip played up to a frame and a half of sound the edit cut — 125.003 s with [60.0852, end] at 30 fps
+  // started at source frame 1802, not 1803. The review's sweep: each format's clip plays within half a frame of the
+  // render's sound, which plays the range's cut-in (to the millisecond) at its edited start, 40 s: frame 1200.
+  const seconds = (time: string) => {
+    const [n, d = "1"] = time.slice(0, -1).split("/");
+    return Number(n) / Number(d);
+  };
+  let edits = 0;
+  for (let i = 0; i < 50; i++) {
+    const duration = 125 + i * 0.0137 + 0.003;
+    for (let k = 0; k < 40; k++) {
+      const a = 60 + k * 0.0071;
+      const options: TimelineExportOptions = { keepRanges: [{ start: 10, end: 50 }, { start: a, end: duration }], duration, pictureEnd: null, mediaFileName: "podcast.wav", frameRate: "30", withVideo: false, withAudio: true };
+      const what = `${duration.toFixed(4)} s, cut-in ${a.toFixed(4)}`;
+      // Frames from the render's sound of a clip at timeline frame `at` playing source frame `from` there.
+      const off = (at: number, from: number) => from - at - ((Math.round(a * 1000) * 30) / 1000 - 1200);
+      edits++;
+      const fcpx = [...serializeTimelineXml(options, "fcpx").matchAll(/<asset-clip [^>]*offset="([^"]+)"[^>]*start="([^"]+)"/g)][1];
+      const fcpOff = off(Math.round(seconds(fcpx[1]) * 30), Math.round(seconds(fcpx[2]) * 30));
+      assert(Math.abs(fcpOff) <= 0.5 + 1e-9, `${what}: FCPXML's clip plays its sound ${fcpOff.toFixed(3)} frames from the render's`);
+      for (const format of ["premiere", "resolve"] as const) {
+        const [start, , from] = xmemlSoundClips(serializeTimelineXml(options, format))[1];
+        assert(Math.abs(off(start, from)) <= 0.5 + 1e-9, `${what}: ${format}'s clip plays its sound ${off(start, from).toFixed(3)} frames from the render's`);
+      }
+      const aaf = aafPlan(options.keepRanges, RATES["30"], options, []);
+      let at = 0;
+      const sound: Array<[number, number]> = [];
+      for (const item of aaf.sound) {
+        if (item.kind === "clip") sound.push([at, item.start]);
+        at += item.length;
+      }
+      assert(Math.abs(off(...sound[1])) <= 0.5 + 1e-9, `${what}: AAF's clip plays its sound ${off(...sound[1]).toFixed(3)} frames from the render's`);
+    }
+  }
+  console.log(`sound alone: ${edits} edits, every format's clips within half a frame of the render's sound`);
 }
 
 // --- a marker in the edit's last frame --------------------------------------------------------------------

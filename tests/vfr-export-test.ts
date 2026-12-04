@@ -120,7 +120,7 @@ async function pastThePicture(bin: string, engines: Array<[string, Render]>, dir
     assert(native !== null && Math.abs(native - frames / fps) <= 0.002, `${text} fps: the picture ends at ${native}, not ${frames / fps}`);
     assert(wasm !== null && Math.abs(wasm - native) < 1e-9, `${text} fps: both engines read the picture's end alike (${wasm}, ${native})`);
     for (const [name, keeps] of PAST_EDITS) {
-      const grid = frameGrid(keeps, rate, native);
+      const grid = frameGrid(keeps, rate, { duration: native });
       eq(grid.pictureFrames, frames, `${text} fps, ${name}: the grid's picture`);
       const want = gridSourceFrames(grid).map((slot) => onScreen(slot, last));
       assert(want[want.length - 1] === last, `${text} fps, ${name}: the edit ends on the picture's last frame`);
@@ -183,8 +183,8 @@ async function renders() {
       eq(stored.frames.slice(58, 152), Array.from({ length: 94 }, (_, k) => onScreen(58 + k, last)), `${text} fps: frame 60 stays on screen until frame 150`);
 
       for (const [name, keeps] of EDITS) {
-        const want = gridSourceFrames(frameGrid(keeps, rate, SECONDS)).map((slot) => onScreen(slot, last));
-        const edited = frameGrid(keeps, rate, SECONDS).segments.reduce(
+        const want = gridSourceFrames(frameGrid(keeps, rate, { duration: SECONDS })).map((slot) => onScreen(slot, last));
+        const edited = frameGrid(keeps, rate, { duration: SECONDS }).segments.reduce(
           (sum, g) => sum + g.timing.ticks / TICKS_PER_SECOND + (g.timing.beforeMs + g.timing.afterMs) / 1000,
           0
         );

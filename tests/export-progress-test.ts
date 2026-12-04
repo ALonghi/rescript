@@ -114,7 +114,7 @@ function eq(actual: unknown, expected: unknown, message: string) {
 
   // The plans: a video export's frames are its grid's; an audio export has none.
   const ranges: HeldRange[] = [{ start: 0.25, end: 1.1 }, { start: 2.25, end: 3.1, rate: 1.5 }];
-  eq(buildVideoExport(ranges, { frameRate: { num: 30000, den: 1001 } }).frames, frameGrid(ranges, { num: 30000, den: 1001 }, Infinity).frames, "a video plan: the grid's frames");
+  eq(buildVideoExport(ranges, { frameRate: { num: 30000, den: 1001 } }).frames, frameGrid(ranges, { num: 30000, den: 1001 }, { duration: Infinity }).frames, "a video plan: the grid's frames");
   eq(buildAudioExport(ranges).frames, undefined, "an audio plan: none");
   console.log("progress parsing: ok");
 }
@@ -209,7 +209,7 @@ async function renders() {
     const wasm = await wasmRender(dir);
     for (const [name, ranges] of EDITS) {
       const length = edited(ranges);
-      const frames = frameGrid(ranges, RATE, SECONDS).frames;
+      const frames = frameGrid(ranges, RATE, { duration: SECONDS }).frames;
       const seen: Array<{ ratio: number; frame: number }> = [];
       let written: number | null = null;
       let firstTime: number | null = null;
@@ -272,7 +272,7 @@ async function pictureEndProgress(bin: string, dir: string, wasm: Render) {
         const label = `${engine}, ${picture} frames under ${seconds} s, ${name}`;
         const length = ranges.reduce((sum, r) => sum + r.end - r.start + (r.holdAfter?.seconds ?? 0), 0);
         const options = { withAudio: true, frameRate: rate, duration: seconds, pictureEnd };
-        const grid = frameGrid(ranges, rate, pictureEnd);
+        const grid = frameGrid(ranges, rate, { duration: pictureEnd });
         eq(grid.pictureFrames, picture, `${label}: the grid's picture`);
         const seen: Array<{ ratio: number; frame: number }> = [];
         let file: string;
@@ -350,7 +350,7 @@ async function pictureEndProgress(bin: string, dir: string, wasm: Render) {
     assert(result.ok, `desktop job, ${picture} frames: ${JSON.stringify(result).slice(0, 2000)}`);
     assert(bar.every((r, i) => i === 0 || r >= bar[i - 1]), `desktop job, ${picture} frames: the bar went back (${bar})`);
     eq(bar[bar.length - 1], 1, `desktop job, ${picture} frames: the bar ends full`);
-    eq(shownFrames(bin, result.path, rate.num / rate.den).frames.length, frameGrid(ranges, rate, pictureSeconds).frames, `desktop job, ${picture} frames: frames in the render`);
+    eq(shownFrames(bin, result.path, rate.num / rate.den).frames.length, frameGrid(ranges, rate, { duration: pictureSeconds }).frames, `desktop job, ${picture} frames: frames in the render`);
     console.log(`picture end, ${picture} frames under ${seconds} s: both engines end on the plan's frames, the picture's last held; the desktop bar ${bar.map((r) => r.toFixed(2)).join(" ")}`);
   }
 }

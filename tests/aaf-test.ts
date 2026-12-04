@@ -71,6 +71,8 @@ const EDITS: Record<string, { ranges: HeldRange[]; media: number; pictureEnd?: n
   soundLonger: { ranges: [{ start: 0, end: 3 }, { start: 7, end: 8.01, rate: 0.5 }], media: 8.01, pictureEnd: 8, markers: [] },
   // A picture stopping at 8 s under 30 s of sound: clips past its end, one across it at 1.5×.
   pictureStops: { ranges: [{ start: 6, end: 10, rate: 1.5 }, { start: 12, end: 14 }, { start: 20, end: 21, rate: 0.5 }], media: 30, pictureEnd: 8, markers: [] },
+  // The review's audio project: 125.003 s, a last range running to its end (written as sound alone).
+  podcast: { ranges: [{ start: 10, end: 50 }, { start: 60.0852, end: 125.003 }], media: 125.003, markers: [{ start: 41, name: "Part 2" }] },
 };
 
 /** ⌊num/den⌋ of a fraction plus j steps of another, exactly. */
@@ -83,7 +85,7 @@ function floorAt(from: { num: number; den: number }, step: { num: number; den: n
  * picture never past its last frame (`pictureEnd`, the media's duration when absent), the sound never past the media's.
  */
 function checkPlan(name: string, plan: AafPlan, ranges: HeldRange[], rate: FrameRate, media: number, pictureEnd = media) {
-  const grid = frameGrid(ranges, rate, pictureEnd);
+  const grid = frameGrid(ranges, rate, { duration: pictureEnd });
   const shown = gridSourceFrames(grid);
   const pictureLimit = pictureFrames(pictureEnd, rate);
   const soundLimit = mediaFrames(media, rate);
@@ -123,7 +125,7 @@ function checkPlan(name: string, plan: AafPlan, ranges: HeldRange[], rate: Frame
 
 async function written(name: string, rate: AafFrameRate, withVideo = true, withAudio = true) {
   const { ranges, media, pictureEnd, markers } = EDITS[name];
-  const plan = aafPlan(ranges, RATES[rate], { duration: media, pictureEnd }, markers);
+  const plan = aafPlan(ranges, RATES[rate], { duration: media, pictureEnd, withVideo }, markers);
   const blob = await writeAafComposition({ plan, duration: media, pictureEnd, mediaFileName: "talk.mp4", frameRate: rate, withVideo, withAudio });
   return { plan, bytes: new Uint8Array(await blob.arrayBuffer()) };
 }
@@ -187,6 +189,17 @@ for track in tl.tracks:
     tracks.append({"kind": track.kind, "items": [[type(i).__name__, [e.time_scalar for e in i.effects if hasattr(e, "time_scalar")]] for i in track],
                    "markers": sorted(m.name for m in list(track.markers) + [m for i in track for m in i.markers])})
 print(json.dumps(tracks))
+`;
+
+/** What OpenTimelineIO's AAF adapter reads of each file: each track's items, with their source range (start, length). */
+const OTIO_RANGES = `
+import json, sys
+import opentimelineio as otio
+out = []
+for path in sys.argv[1:]:
+    tl = otio.adapters.read_from_file(path, adapter_name="AAF")
+    out.append([[t.kind, [[type(i).__name__, i.source_range.start_time.value, i.source_range.duration.value] for i in t]] for t in tl.tracks])
+print(json.dumps(out))
 `;
 
 /** The components pyaaf2 should read back for `plan`, as DUMP lists them. */
@@ -287,6 +300,29 @@ async function main() {
     const late = aafPlan([{ start: 0, end: 1, holdAfter: { seconds: 1.0066667 } }, { start: 9.52, end: 10 }], RATES["30"], { duration: 10 });
     eq(late.picture.at(-1), { kind: "clip", start: 285, length: 15 }, "a 1× clip ends on the media's last frame");
     eq(aafPlan([{ start: 5, end: 10, rate: 0.9995 }], RATES["30"], { duration: 10 }).picture, [{ kind: "clip", start: 150, length: 150 }], "0.9995× plays at 1×");
+    // Sound alone (an audio project) on its own frames, every one (lib/frameGrid.ts `sourceLength`): 125.003 s at 30 fps
+    // is 3751 frames, not the 3750 a picture's would be, and its last range, running to its end, isn't started a frame
+    // early — from source frame 1803, as before the picture's end was measured, not 1802 (18.5 ms of sound it cut).
+    // The review's sweep: 2000 such edits, every clip within half a frame of the render's sound, 221 of them a frame out.
+    {
+      const podcast = aafPlan([{ start: 10, end: 50 }, { start: 60.0852, end: 125.003 }], RATES["30"], { duration: 125.003, pictureEnd: null, withVideo: false });
+      eq(podcast.sound, [{ kind: "clip", start: 300, length: 1200 }, { kind: "clip", start: 1803, length: 1948 }], "sound alone: its last range from frame 1803");
+      let edits = 0;
+      for (let i = 0; i < 50; i++) {
+        const duration = 125 + i * 0.0137 + 0.003;
+        for (let k = 0; k < 40; k++) {
+          const a = 60 + k * 0.0071;
+          const plan = aafPlan([{ start: 10, end: 50 }, { start: a, end: duration }], RATES["30"], { duration, pictureEnd: null, withVideo: false });
+          const last = plan.sound[1];
+          // At frame 1200 (40 s) the render plays the cut-in (to the millisecond): the clip's source there, within half a frame.
+          const off = last.kind === "clip" ? last.start - (Math.round(a * 1000) * 30) / 1000 : NaN;
+          assert(Math.abs(off) <= 0.5 + 1e-9, `sound alone, ${duration.toFixed(4)} s from ${a.toFixed(4)}: the clip ${off.toFixed(3)} frames from the render's sound`);
+          eq(plan.frames, aafPlan([{ start: 10, end: 50 }, { start: a, end: duration }], RATES["30"], { duration, pictureEnd: null }).frames, "sound alone: as long as the render");
+          edits++;
+        }
+      }
+      console.log(`sound alone: ${edits} edits, every clip within half a frame of the render's sound`);
+    }
     const sped = aafPlan([{ start: 0, end: 4, rate: 2 }], RATES["25"], { duration: 10 });
     eq(sped.sound, [{ kind: "clip", start: 0, length: 50 }], "2×: as much of its audio at 1× as its place holds");
     const marked = aafPlan(EDITS.speeds.ranges, RATES["30"], { duration: 8 }, EDITS.speeds.markers);
@@ -366,6 +402,7 @@ async function main() {
         ["odd", "23.976", true, true],
         ["ntsc", "29.97", true, true],
         ["soundLonger", "30", true, true],
+        ["podcast", "30", false, true],
       ];
       const files: string[] = [];
       const want: Record<string, unknown> = {};
@@ -382,12 +419,13 @@ async function main() {
       eq(got.log, "", "pyaaf2 reads every file without a warning");
       for (const file of files) eq(got.files[file], want[file], `pyaaf2 reads ${file} as planned`);
       // The source's picture as long as its frames, its sound as the media; the master mob's clips of them the same.
-      const lengths = spawnSync(python, ["-c", MOB_LENGTHS, files[6], files[7]], { encoding: "utf8" });
+      const lengths = spawnSync(python, ["-c", MOB_LENGTHS, files[6], files[7], files[8]], { encoding: "utf8" });
       assert(lengths.status === 0, `pyaaf2 failed:\n${lengths.stderr.slice(-3000)}`);
       const mobs = JSON.parse(lengths.stdout);
       const both = (picture: number, sound: number) => ({ SourceMob: [["Picture", picture], ["Sound", sound]], MasterMob: [["Picture", picture], ["Sound", sound]] });
       eq(mobs[files[6]], both(239, 240), "NTSC: 239 frames of picture under 240 of sound");
       eq(mobs[files[7]], both(240, 241), "240 frames of picture under 8.01 s of sound");
+      eq(mobs[files[8]], both(3751, 3751), "sound alone: its frames, every one");
       console.log("pyaaf2: ok");
       if (spawnSync(python, ["-c", "import opentimelineio"], { encoding: "utf8" }).status !== 0) {
         console.warn("SKIP: OpenTimelineIO not installed; its AAF read-back skipped");
@@ -398,6 +436,10 @@ async function main() {
         eq(video.items.map((i: [string, number[]]) => i[1]), [[1.5], [0.5], [], [], [0.75], [2]], "OpenTimelineIO: each clip's speed, from the offset map");
         eq(audio.items.map((i: [string, number[]]) => i[1]).flat(), [], "OpenTimelineIO: no speed on the sound");
         eq(video.markers, EDITS.speeds.markers.map((m) => m.name).sort(), "OpenTimelineIO: every marker, on the picture");
+        const read = spawnSync(python, ["-c", OTIO_RANGES, files[8]], { encoding: "utf8", maxBuffer: 1 << 26 });
+        assert(read.status === 0, `OpenTimelineIO failed:\n${read.stderr.slice(-3000)}`);
+        const [podcast] = JSON.parse(read.stdout);
+        eq(podcast, [["Audio", [["Clip", 300, 1200], ["Clip", 1803, 1948]]]], "OpenTimelineIO: sound alone, its last range from frame 1803");
         console.log("OpenTimelineIO: ok");
       }
     } finally {

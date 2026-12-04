@@ -78,7 +78,7 @@ const BOTH = { video: true, audio: true };
  */
 function checkPlan(name: string, ranges: HeldRange[], rate: FrameRate, media: number, tracks = BOTH, pictureEnd?: number): BlendTimelinePlan {
   const plan = planBlend(ranges, rate, { duration: media, pictureEnd }, tracks);
-  const grid = frameGrid(ranges, rate, tracks.video ? (pictureEnd ?? media) : media);
+  const grid = frameGrid(ranges, rate, { duration: media, pictureEnd, withVideo: tracks.video });
   const fps = rate.num / rate.den;
   eq(plan.frames, grid.frames, `${name}: the render's length`);
   if (tracks.video) eq(blenderPicture(plan), gridSourceFrames(grid), `${name}: Blender shows the render's frames`);

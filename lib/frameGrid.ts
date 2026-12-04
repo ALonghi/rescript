@@ -35,11 +35,13 @@
  *   would reach one (a frame, at most), it starts a frame earlier. No
  *   interchange file points past the picture, and no deleted frame flashes
  *   at a cut. A range that runs on past the picture's end holds its last
- *   frame.
+ *   frame. Sound alone has no picture: its grid counts every frame of the
+ *   sound ({@link sourceLength}).
  *
  * Dependency-free (compiled into the Electron main process).
  */
 import type { FrameRate, HeldRange } from "./exportArgs";
+import { pictureSeconds, type MediaExtent } from "./pictureEnd";
 
 /** Edited time counts in these: every length the render writes is a whole number of them (0.1 ms). */
 export const TICKS_PER_SECOND = 10_000;
@@ -150,6 +152,19 @@ export function pictureFrames(seconds: number, rate: FrameRate): number {
   return Math.max(1, Math.ceil(seconds * (rate.num / rate.den) - 0.5));
 }
 
+/**
+ * Frames `media` has for a grid at `rate` to show, which bound every clip's
+ * source frames: a video's, its picture's ({@link pictureFrames}, to where it
+ * ends, or to its duration where that isn't known); sound alone's, every
+ * frame of its sound ({@link mediaFrames}). Counted the picture's way, sound
+ * alone would lose a last part-frame under half a frame long, and a range
+ * running to its end would start a frame early: an interchange file would
+ * play sound the edit cut.
+ */
+export function sourceLength(media: MediaExtent, rate: FrameRate): number {
+  return media.withVideo === false ? mediaFrames(media.duration, rate) : pictureFrames(pictureSeconds(media), rate);
+}
+
 /** One range on the grid: its pauses and its own frames, and the source frames those show. */
 export interface GridSegment {
   /** Its index in the ranges. */
@@ -178,7 +193,7 @@ export interface FrameGrid {
   segments: GridSegment[];
   /** Frames the edit plays for. */
   frames: number;
-  /** Frames the media's picture has ({@link pictureFrames}): the last is held past its end. */
+  /** Frames the media's picture has ({@link sourceLength}; for sound alone, its sound's): the last is held past its end. */
   pictureFrames: number;
 }
 
@@ -242,12 +257,12 @@ function phaseOf(timing: RenderTiming, frame: number, at: number, rate: FrameRat
 
 /**
  * `ranges` (in play order, at their speed, with their pauses: lib/sequence.ts
- * `exportRanges`) on the grid of `rate`, for a source whose picture ends at
- * `pictureSeconds` (lib/pictureEnd.ts; its duration where that's unknown, or
- * for sound alone).
+ * `exportRanges`) on the grid of `rate`, from `source`: its picture's frames
+ * (where it ends, lib/pictureEnd.ts, or its duration where that's unknown),
+ * or for sound alone its sound's ({@link sourceLength}).
  */
-export function frameGrid(ranges: readonly HeldRange[], rate: FrameRate, pictureSeconds: number): FrameGrid {
-  const media = pictureFrames(pictureSeconds, rate);
+export function frameGrid(ranges: readonly HeldRange[], rate: FrameRate, source: MediaExtent): FrameGrid {
+  const media = sourceLength(source, rate);
   const segments: GridSegment[] = [];
   let ticks = 0;
   let cursor = 0;

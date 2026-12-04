@@ -288,7 +288,7 @@ async function main() {
       const { src, pictureEnd } = await sourceOf(source);
       const { rate, seconds } = source;
       const FPS = rate.num / rate.den;
-      const grid = frameGrid(ranges, rate, pictureEnd);
+      const grid = frameGrid(ranges, rate, { duration: pictureEnd });
       if (source.frames !== undefined) assert(Math.max(...gridSourceFrames(grid)) === source.frames - 1, what(`to the picture's last frame, ${source.frames - 1}`));
       const plan = planBlend(ranges, rate, { duration: seconds, pictureEnd }, { video: true, audio: true });
       const out = await render(src, {
@@ -349,7 +349,7 @@ async function main() {
       writeFileSync(audioOnly, Buffer.from(await sounds.arrayBuffer()));
       blender(audioOnly, MIXDOWN, join(work, "audio.wav"));
       const audioPlan = planBlend(ranges, audioRate, { duration: seconds }, { video: false, audio: true });
-      const audioGrid = frameGrid(ranges, audioRate, seconds);
+      const audioGrid = frameGrid(ranges, audioRate, { duration: seconds, withVideo: false });
       const worstAudio = soundOff(bin, join(work, "audio.wav"), audioGrid, audioPlan, audioRate.num, (s) => what(`audio only: ${s}`), 0.005, atOne);
       const jumps = jumpsOff(bin, join(work, "mix.wav"), grid, what);
       const audioJumps = jumpsOff(bin, join(work, "audio.wav"), audioGrid, (s) => what(`audio only: ${s}`));

@@ -114,6 +114,15 @@ export function xmemlVideoClips(xml: string): XmemlClip[] {
   });
 }
 
+/** Each clipitem of an FCP7 XML document's audio tracks, in order: its `start`, `end`, `in` and `out`. */
+export function xmemlSoundClips(xml: string): Array<[number, number, number, number]> {
+  return [...xml.matchAll(/<clipitem id="clipitem-audio-\d+">([\s\S]*?)<\/clipitem>/g)].map((m) => {
+    // Each first one in the clipitem is its own (its <file> follows them).
+    const field = (tag: string) => Number(m[1].slice(m[1].indexOf(`<${tag}>`) + tag.length + 2, m[1].indexOf(`</${tag}>`)));
+    return [field("start"), field("end"), field("in"), field("out")];
+  });
+}
+
 /** The source frame `clip` shows on its frame j: Premiere's (`"floor"`) or Resolve's (`"nearest"`). */
 export function xmemlFrame(clip: XmemlClip, j: number, sampling: "floor" | "nearest"): number {
   const at = mul(q(BigInt(j)), clip.speed);

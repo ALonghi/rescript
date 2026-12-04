@@ -57,7 +57,7 @@ async function main() {
     // 2–3 s in order (reader 0), then a copy of it by a reader seeked to a time whose 1/600 offset rounds up, up, down.
     for (const start of [2.001, 2.003, 2.002]) {
       const keeps: HeldRange[] = [{ start: 2, end: 3 }, { start: 4, end: 5 }, { start, end: 3 }];
-      const grid = frameGrid(keeps, rate, pictureEnd);
+      const grid = frameGrid(keeps, rate, { duration: pictureEnd });
       const want = gridSourceFrames(grid);
       const edited = grid.segments.reduce((sum, g) => sum + g.timing.ticks / TICKS_PER_SECOND + (g.timing.beforeMs + g.timing.afterMs) / 1000, 0);
       for (const [engine, render] of engines) {

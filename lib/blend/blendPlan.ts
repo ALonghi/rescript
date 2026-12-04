@@ -41,7 +41,7 @@
 import type { FrameRate, HeldRange } from "../exportArgs";
 import { floorDiv, frameGrid, lastSourceFrame, mediaFrames, sourceFrameAt, TICKS_PER_SECOND, type FrameGrid, type GridSegment } from "../frameGrid";
 import type { NleMarker } from "../interchange/nleExtras";
-import { pictureSeconds, type MediaExtent } from "../pictureEnd";
+import type { MediaExtent } from "../pictureEnd";
 
 /** Content frames a retimed strip may have, times q: Blender's float error stays under half of 1/2q (see the module comment). */
 export const RETIME_CONTENT = 2 ** 19;
@@ -64,7 +64,7 @@ const AUDIO_ONLY_RATES = [100, 50, 25, 10];
 export function audioOnlyRate(keepRanges: readonly HeldRange[], mediaSeconds: number): FrameRate {
   for (const num of AUDIO_ONLY_RATES) {
     const rate = { num, den: 1 };
-    if (frameGrid(keepRanges, rate, mediaSeconds).frames <= BLENDER_MAX_FRAME) return rate;
+    if (frameGrid(keepRanges, rate, { duration: mediaSeconds, withVideo: false }).frames <= BLENDER_MAX_FRAME) return rate;
   }
   return { num: AUDIO_ONLY_RATES[AUDIO_ONLY_RATES.length - 1], den: 1 };
 }
@@ -251,7 +251,8 @@ export function planBlend(
   media: MediaExtent,
   tracks: { video: boolean; audio: boolean }
 ): BlendTimelinePlan {
-  const grid = frameGrid(keepRanges, rate, tracks.video ? pictureSeconds(media) : media.duration);
+  // Sound alone on its own frames (lib/frameGrid.ts `sourceLength`).
+  const grid = frameGrid(keepRanges, rate, { duration: media.duration, pictureEnd: media.pictureEnd, withVideo: tracks.video });
   const soundFrames = mediaFrames(media.duration, rate);
   const strips: BlendStripPlan[] = [];
   grid.segments.forEach((s, clip) => {

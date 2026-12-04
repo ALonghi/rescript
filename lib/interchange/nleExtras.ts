@@ -39,7 +39,7 @@
  */
 import type { HeldRange } from "../exportArgs";
 import { frameGrid, mediaFrames, rawSourceFrame, TICKS_PER_SECOND, type Speed } from "../frameGrid";
-import { pictureSeconds, type MediaExtent } from "../pictureEnd";
+import type { MediaExtent } from "../pictureEnd";
 
 export { mediaFrames } from "../frameGrid";
 
@@ -102,7 +102,7 @@ export type FrameItem =
  * long, which the render shows no frame of) is left out.
  */
 export function frameSpine(ranges: readonly HeldRange[], fps: Fps, media: MediaExtent): FrameItem[] {
-  const grid = frameGrid(ranges, fps, pictureSeconds(media));
+  const grid = frameGrid(ranges, fps, media);
   const mediaEnd = mediaFrames(media.duration, fps);
   const out: FrameItem[] = [];
   const seconds = (ticks: number) => ticks / TICKS_PER_SECOND;

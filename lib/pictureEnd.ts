@@ -35,6 +35,8 @@ export interface MediaExtent {
   duration: number;
   /** Seconds on the same clock; absent or null when unknown (and for sound alone): its duration then. */
   pictureEnd?: number | null;
+  /** False for sound alone (an audio project): it has no picture, and a frame grid counts its sound's frames (lib/frameGrid.ts). */
+  withVideo?: boolean;
 }
 
 /** Where `media`'s picture ends: as measured, else at its duration. */
