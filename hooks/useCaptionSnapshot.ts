@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CAPTION_PRESETS, captionHasBox, type FrameSize } from "@/lib/captionStyle";
 import { captionSampleWords } from "@/lib/captionTrack";
 import { selectPlacedInsertions, selectRates } from "@/lib/editPlan";
@@ -44,7 +44,10 @@ async function grabFrame(video: HTMLVideoElement): Promise<Blob | null> {
  * A still of the user's own video where the playhead rests, and the words
  * spoken there, so caption styles can be shown on their footage instead of
  * a stand-in. Taken on becoming `active`, then again whenever the playhead
- * settles (pause, seek) — not on the seeks playback makes over cuts.
+ * settles (pause, seek) — not on the seeks playback makes over cuts. From
+ * the media element showing the edit: the preview hands it from one element
+ * to the other at a jump or a pause (hooks/useSequencePlayer.ts), and the
+ * other waits seeked to wherever playback goes next.
  */
 export function useCaptionSnapshot(active: boolean): CaptionSnapshot {
   const words = useEditorStore((s) => s.words);
@@ -53,13 +56,19 @@ export function useCaptionSnapshot(active: boolean): CaptionSnapshot {
   // Grouped as the track groups them: pauses and copies, at their speed.
   const pauses = useEditorStore(selectPlacedInsertions);
   const rates = useEditorStore(selectRates);
+  const videoEl = useEditorStore((s) => s.videoEl);
   const [poster, setPoster] = useState<string | null>(null);
   const [time, setTime] = useState(() => useEditorStore.getState().currentTime);
   const [frame, setFrame] = useState<FrameSize>(LANDSCAPE);
+  /** The element a still was last taken from while active (null: not active). */
+  const stillFrom = useRef<HTMLMediaElement | null>(null);
 
   useEffect(() => {
-    if (!active) return;
-    const video = useEditorStore.getState().videoEl;
+    if (!active) {
+      stillFrom.current = null;
+      return;
+    }
+    const video = videoEl;
     if (!(video instanceof HTMLVideoElement)) return;
     let live = true;
     const take = async () => {
@@ -78,14 +87,17 @@ export function useCaptionSnapshot(active: boolean): CaptionSnapshot {
     const settle = () => {
       if (video.paused) void take();
     };
-    void take();
+    // On becoming active, a still at once; handed to the other element, one if it rests there (holding a pause).
+    if (stillFrom.current === null) void take();
+    else settle();
+    stillFrom.current = video;
     const events = ["seeked", "pause", "loadeddata"] as const;
     for (const type of events) video.addEventListener(type, settle);
     return () => {
       live = false;
       for (const type of events) video.removeEventListener(type, settle);
     };
-  }, [active]);
+  }, [active, videoEl]);
 
   // Each still is let go once the next one has replaced it (or on unmount).
   useEffect(() => {

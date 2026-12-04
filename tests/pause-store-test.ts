@@ -146,13 +146,14 @@ async function main() {
   assert(!runClipAction("nonsense" as never, store.getState()), "an unknown action does nothing");
   store.getState().setWords(words);
 
-  // Playback: seeking into a pause shows the frame it holds; edited time
-  // reaches it too; a seek on the recording leaves it. (The player keeps
-  // `playing` through the pauses it makes itself: hooks/useSequencePlayer.ts.)
+  // Playback: seeking into a pause puts the playhead at its point, the
+  // element on the frame the export holds there; edited time reaches it too;
+  // a seek on the recording leaves it. (The player keeps `playing` through
+  // the pauses it makes itself: hooks/useSequencePlayer.ts.)
   const held = store.getState().addPause(4, 1)!;
   store.getState().seekToInsertion(held, 0.2);
   let h = store.getState();
-  assert(h.insertPlayhead?.id === held && h.insertPlayhead.offset === 0.2 && h.currentTime === 4, "into the pause, on its frame");
+  assert(h.insertPlayhead?.id === held && h.insertPlayhead.offset === 0.2 && h.currentTime === 4, "into the pause, at its point");
   store.getState().seekToEdited(4.5);
   h = store.getState();
   assert(h.insertPlayhead?.id === held && Math.abs(h.insertPlayhead.offset - 0.5) < 1e-9, "edited 4.5 is half way through it");
@@ -166,7 +167,8 @@ async function main() {
   const media = { paused: false, currentTime: 0, playbackRate: 1, play: async () => {}, pause: () => void storePauses++ };
   store.setState({ videoEl: media as unknown as HTMLMediaElement, playing: true });
   store.getState().seekToInsertion(held, 0.2);
-  assert(storePauses === 0 && media.currentTime === 4, "seeking into a pause: on its frame, not paused from the store");
+  // The last frame before 4 s on the export's grid (30 fps without a frame rate read), in its middle: 119.
+  assert(storePauses === 0 && Math.abs(media.currentTime - 119.5 / 30) < 1e-9, `seeking into a pause: on the frame it holds, not paused from the store (${media.currentTime})`);
   store.getState().seekToEdited(4.5);
   store.getState().playWindowed({ from: 4.5, to: 5.5, loop: false });
   h = store.getState();

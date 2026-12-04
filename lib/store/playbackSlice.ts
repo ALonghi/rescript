@@ -9,6 +9,7 @@
 import type { StateCreator } from "zustand";
 import type { EditorState } from "@/lib/store";
 import { selectEditClock, selectPlacedInsertions, selectSequence } from "../editPlan";
+import { selectShownTime } from "../pauseFrames";
 import {
   applyPlaybackRate,
   DEFAULT_PLAYBACK_RATE,
@@ -36,7 +37,11 @@ export interface InsertPlayhead {
 }
 
 export interface PlaybackSlice {
-  /** The media element's time (original seconds): the frame on screen. Inside a pause, the frame it holds. */
+  /**
+   * The media element's time (original seconds): the frame on screen. Inside
+   * a pause, its point; the element shows the frame the export holds there
+   * (lib/pauseFrames.ts `selectShownTime`).
+   */
   currentTime: number;
   /** Playing, the media or a pause (while a pause plays, the element itself is paused). */
   playing: boolean;
@@ -102,7 +107,7 @@ export const createPlaybackSlice: StateCreator<EditorState, [], [], PlaybackSlic
     const spot = spotAtEdited(seq, e);
     if (!spot) return;
     const head = playheadAt(seq, spot);
-    if (s.videoEl) s.videoEl.currentTime = head.currentTime;
+    if (s.videoEl) s.videoEl.currentTime = selectShownTime(s, head);
     set({ currentTime: head.currentTime, insertPlayhead: head.insertPlayhead, retakePreview: null });
   };
   return {
@@ -123,11 +128,12 @@ export const createPlaybackSlice: StateCreator<EditorState, [], [], PlaybackSlic
       const placed = selectPlacedInsertions(s).find((p) => p.id === id);
       if (!placed) return;
       const at = Math.min(Math.max(0, offset), placed.duration);
-      // A copy shows its own frame; a pause, the frame before it (the player
-      // holds it there, pausing the element itself if it's playing).
+      // A copy shows its own frame; a pause, at its point, the frame the export
+      // holds there (the player holds it, pausing the element itself if it's playing).
       const time = placed.fill.kind === "range" ? placed.fill.start + at * placed.fill.rate : placed.point;
-      set({ currentTime: time, retakePreview: null, playWindow: null, insertPlayhead: { id, offset: at } });
-      if (s.videoEl) s.videoEl.currentTime = time;
+      const head = { currentTime: time, insertPlayhead: { id, offset: at } };
+      set({ ...head, retakePreview: null, playWindow: null });
+      if (s.videoEl) s.videoEl.currentTime = selectShownTime(s, head);
     },
     seekToEdited: (e) => {
       placeAtEdited(e);
@@ -179,11 +185,12 @@ export const createPlaybackSlice: StateCreator<EditorState, [], [], PlaybackSlic
       // Parked at the end: from the start again.
       if (!spot || spotEdited(seq, spot) >= seq.length - 0.05) spot = spotAtEdited(seq, 0);
       if (!spot) return;
-      // On the frame that plays (out of a cut it was parked in), then played
-      // here, inside the key press or click (a browser may refuse a play()
-      // that isn't); a pause only runs its clock.
+      // On the frame that plays (out of a cut it was parked in; in a pause,
+      // the one it holds), then played here, inside the key press or click (a
+      // browser may refuse a play() that isn't); a pause only runs its clock.
       const head = playheadAt(seq, spot);
-      if (Math.abs(media.currentTime - head.currentTime) > 1e-3) media.currentTime = head.currentTime;
+      const shown = selectShownTime(s, head);
+      if (Math.abs(media.currentTime - shown) > 1e-3) media.currentTime = shown;
       set({ ...head, playing: true });
       if (seq.pieces[spot.index].kind === "media") void media.play().catch(() => set({ playing: false }));
     },

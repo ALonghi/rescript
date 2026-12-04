@@ -1,0 +1,109 @@
+/**
+ * The frame a pause holds, the same in the preview as in the export.
+ *
+ * The export puts the edit on a frame grid (lib/frameGrid.ts) and holds a
+ * pause on a frame the grid gives the range next to it: the last one of the
+ * range before it, or, for pauses opening the edit, the first of the range
+ * after them (lib/sequence.ts `exportLayout`). That isn't always the frame
+ * at the pause's point. A grid frame shows the source frame its sound
+ * reaches in the middle of it, so a range that ends 5 ms into source frame
+ * 282 (a split at 9.405 s, 30 fps) ends its last frame on 281, and a pause
+ * there holds 281 — where a media element seeked to the point, or a
+ * millisecond before it, shows 282.
+ *
+ * So the preview holds the export's frame: its element waits on the middle
+ * of that source frame (well inside it every browser shows it; at its very
+ * start or end, a seek's rounding can land on the frame next to it), and the
+ * burned-in caption over it is the one the export burns on it
+ * (lib/captionFrames.ts). Sound alone has no frame to hold: none of this
+ * applies there (null), and the element waits where the media before the
+ * pause ends (lib/sequencePlayback.ts `holdTimes`).
+ */
+import { memoLast } from "./audio/derived";
+import { ownMoments } from "./captionFrames";
+import { selectEditClock, selectSequence, type EditPlanView, type PlayheadView } from "./editPlan";
+import { exportGrid, type FrameRate, type VideoExportOptions } from "./exportArgs";
+import { firstSourceFrame, lastSourceFrame } from "./frameGrid";
+import { pictureEndFor, videoFrameRateFor, type MediaKind } from "./media";
+import { exportLayout, type EditSequence } from "./sequence";
+import { holdTimes, shownTime, type HeldAt, type Playhead } from "./sequencePlayback";
+
+/** The frame a pause holds. */
+export interface HeldFrame {
+  /** The source frame, on the export's grid. */
+  frame: number;
+  /** Media seconds that show it, where the preview's element waits: the frame's middle. */
+  time: number;
+  /** Edited seconds whose burned-in caption it shows: where its middle plays in the range it's from. */
+  moment: number;
+}
+
+/** The source as the export's grid takes it (lib/exportArgs.ts `exportGrid`): its frame rate, duration and picture's end. */
+export type GridSource = Pick<VideoExportOptions, "frameRate" | "duration" | "pictureEnd">;
+
+/**
+ * The frame each hold of `seq` holds in a video export of it from `source`,
+ * by piece index: what the export renders through that pause, the grid's
+ * own frame, its middle, and the moment its caption is from.
+ */
+export function heldFrames(seq: EditSequence, source: GridSource): Map<number, HeldFrame> {
+  const held = new Map<number, HeldFrame>();
+  const { ranges, places } = exportLayout(seq);
+  if (ranges.length === 0) return held;
+  const grid = exportGrid(ranges, source);
+  const moment = ownMoments(grid, ranges);
+  const { num, den } = grid.rate;
+  seq.pieces.forEach((piece, i) => {
+    const place = places[i];
+    if (piece.kind !== "hold" || !place.held) return;
+    const s = grid.segments[place.range];
+    const first = place.held === "first";
+    const frame = first ? firstSourceFrame(grid, s) : lastSourceFrame(grid, s);
+    held.set(i, { frame, time: ((2 * frame + 1) * den) / (2 * num), moment: moment(place.range, first ? 0 : s.frames - 1) });
+  });
+  return held;
+}
+
+/** What these read: the edit, and the media (its file has the frame rate and the picture's end, once read). */
+export type PauseFramesView = EditPlanView & { videoFile: File | null; mediaKind: MediaKind | null; duration: number };
+
+const framesOf = memoLast(
+  (seq: EditSequence, video: boolean, frameRate: FrameRate | null, duration: number, pictureEnd: number | null) =>
+    // A duration not read yet is unknown to the export too: no limit but the ranges' own.
+    video ? heldFrames(seq, { frameRate, duration: duration > 0 ? duration : Infinity, pictureEnd }) : null
+);
+
+/** The frames the edit's pauses hold, by piece of its sequence, as its video export renders them; null for sound alone. */
+export function selectHeldFrames(s: PauseFramesView): ReadonlyMap<number, HeldFrame> | null {
+  const file = s.videoFile;
+  return framesOf(selectSequence(s), s.mediaKind === "video", file ? videoFrameRateFor(file) : null, s.duration, file ? pictureEndFor(file) : null);
+}
+
+const holdTimesOf = memoLast((seq: EditSequence, frames: ReadonlyMap<number, HeldFrame> | null) => holdTimes(seq, frames));
+
+/** Where the preview's element waits through each pause of the edit (lib/sequencePlayback.ts `holdTimes`). */
+export function selectHoldTimes(s: PauseFramesView): HeldAt {
+  return holdTimesOf(selectSequence(s), selectHeldFrames(s));
+}
+
+/** The media time the element shows for playhead `head` (the store's own by default): inside a pause, the frame it holds. */
+export function selectShownTime(s: PauseFramesView & PlayheadView, head: Playhead = s): number {
+  return shownTime(selectSequence(s), head, selectHoldTimes(s));
+}
+
+/**
+ * Where the frame on screen is on the edited timeline — what burned-in
+ * captions are shown by. On the media, in a range or a copy, the playhead's
+ * own place. Through a pause, the frame it holds, caption and all, as the
+ * export burns it: the moment that frame's middle plays in the range it's
+ * from, the same for each pause of a run (they play back to back on that one
+ * frame). Sound alone, which has no frame, the playhead's own place.
+ */
+export function selectFrameEdited(s: PauseFramesView & PlayheadView): number {
+  const clock = selectEditClock(s);
+  const at = s.insertPlayhead;
+  if (!at) return clock.toEdited(s.currentTime, "after");
+  const index = selectSequence(s).pieces.findIndex((p) => p.kind === "hold" && p.insertion.id === at.id);
+  const held = index >= 0 ? selectHeldFrames(s)?.get(index) : undefined;
+  return held ? held.moment : (clock.atInsertion(at.id, at.offset) ?? clock.toEdited(s.currentTime, "after"));
+}

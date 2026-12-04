@@ -6,7 +6,8 @@ import { useCaptionPanel } from "@/hooks/useCaptionPanel";
 import { captionEventAt, captionEventNear, captionEvents } from "@/lib/captionAss";
 import type { FrameSize } from "@/lib/captionStyle";
 import { buildCaptionTrack } from "@/lib/captionTrack";
-import { selectFrameEdited, selectPlacedInsertions, selectRates } from "@/lib/editPlan";
+import { selectPlacedInsertions, selectRates } from "@/lib/editPlan";
+import { selectFrameEdited } from "@/lib/pauseFrames";
 import { useEditorStore } from "@/lib/store";
 import CaptionPicture from "./captions/CaptionPicture";
 

@@ -13,7 +13,8 @@
  *   but the middle of that frame is after the cut-in, so its caption is the
  *   range's own, never a cut-away moment's.
  * - A pause's frame: the frame it holds, caption and all, as the preview
- *   holds it (lib/editPlan.ts `selectFrameEdited`).
+ *   holds it (lib/pauseFrames.ts): the caption of the moment that frame's
+ *   middle plays in its range ({@link ownMoments}).
  *
  * Which moment of the track that is goes through the source: a frame's
  * moment in the render is a source time, and the track has that source
@@ -53,13 +54,36 @@ export function rangeLayout(ranges: readonly HeldRange[]): Array<{ at: number; l
 }
 
 /**
+ * The edited time whose caption range `range`'s own frame `j` shows on
+ * `grid` (an export of `ranges`), its frames counted from its first own one:
+ * a frame before them (a pause opening the edit) or after them (a pause
+ * after it) shows its first or its last, as the frame a pause holds does.
+ */
+export function ownMoments(grid: FrameGrid, ranges: readonly HeldRange[]): (range: number, j: number) => number {
+  const layout = rangeLayout(ranges);
+  const frameS = grid.rate.den / grid.rate.num;
+  return (range, j) => {
+    // The grid has a segment for each range, in order.
+    const s = grid.segments[range];
+    const r = ranges[range];
+    const { at, length } = layout[range];
+    const own = Math.min(Math.max(0, j), Math.max(0, s.frames - 1));
+    // That frame's middle, seconds into the range's sound as the render plays it, then in the source.
+    const into = (s.frame + s.lead + own + 0.5) * frameS - s.at / TICKS_PER_SECOND;
+    const source = s.timing.startMs / 1000 + (into * s.speed.p) / s.speed.q;
+    const edited = (source - r.start) / (r.rate ?? 1);
+    const inside = Math.min(INSIDE_S, length / 2);
+    return at + Math.min(Math.max(edited, inside), length - inside);
+  };
+}
+
+/**
  * The edited time whose caption each frame of `grid` (an export of
  * `ranges`) shows (see the module comment), by frame: never decreasing.
  */
 export function captionMoments(grid: FrameGrid, ranges: readonly HeldRange[]): (frame: number) => number {
-  const layout = rangeLayout(ranges);
-  const { segments, rate } = grid;
-  const frameS = rate.den / rate.num;
+  const moment = ownMoments(grid, ranges);
+  const { segments } = grid;
   return (frame) => {
     // The segment with the frame: the last one starting at or before it (one taking no frames starts where the next does).
     let lo = 0;
@@ -70,16 +94,8 @@ export function captionMoments(grid: FrameGrid, ranges: readonly HeldRange[]): (
       else hi = mid - 1;
     }
     const s = segments[lo];
-    const r = ranges[s.range];
-    const { at, length } = layout[s.range];
     // Its own frame, or the one a pause holds: its first before it, its last after.
-    const own = Math.min(Math.max(0, frame - s.frame - s.lead), Math.max(0, s.frames - 1));
-    // That frame's middle, seconds into the range's sound as the render plays it, then in the source.
-    const into = (s.frame + s.lead + own + 0.5) * frameS - s.at / TICKS_PER_SECOND;
-    const source = s.timing.startMs / 1000 + (into * s.speed.p) / s.speed.q;
-    const edited = (source - r.start) / (r.rate ?? 1);
-    const inside = Math.min(INSIDE_S, length / 2);
-    return at + Math.min(Math.max(edited, inside), length - inside);
+    return moment(s.range, frame - s.frame - s.lead);
   };
 }
 

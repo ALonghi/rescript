@@ -28,7 +28,6 @@ import {
 } from "../lib/captionStyle";
 import { captionMoments, frameClockTrack } from "../lib/captionFrames";
 import { getCutRanges, getKeepRanges, originalToEdited } from "../lib/edits";
-import { selectFrameEdited } from "../lib/editPlan";
 import { serializeTranscript } from "../lib/serializeTranscript";
 import { assignReaders } from "../lib/exportReaders";
 import { frameGrid } from "../lib/frameGrid";
@@ -438,27 +437,5 @@ function cutEdgeTests() {
   console.log("cut edges: ok");
 }
 cutEdgeTests();
-
-function heldFrameTests() {
-  // Two pauses at one point after "one" (0.5–0.8; "two" at 2.0), and two opening the edit.
-  const words = [word("one", 0.5, 0.8), word("two", 2.0, 2.3)];
-  const pause = (id: number, at: number, duration: number) => ({ id, at, duration, fill: { kind: "pause" as const } });
-  const state = {
-    words,
-    manualCuts: [],
-    duration: 4,
-    speedRegions: [],
-    insertions: [pause(1, 0, 0.5), pause(2, 0, 0.5), pause(3, 1.0, 1), pause(4, 1.0, 1)],
-  };
-  const at = (id: number, offset: number) => selectFrameEdited({ ...state, currentTime: id <= 2 ? 0 : 1.0, insertPlayhead: { id, offset } });
-  // The frame held through both is the one before the run: 1.0 s of media after the 1 s lead, less a hair.
-  near(at(3, 0.5), 1.0 + 1.0 - 1e-3, "the first pause shows the frame before it");
-  near(at(4, 0.5), 1.0 + 1.0 - 1e-3, "and so does the second, not a moment inside the first");
-  // Opening the edit, both hold the first frame, which plays after the two of them.
-  near(at(1, 0.2), 1.0, "a pause opening the edit shows the first frame");
-  near(at(2, 0.2), 1.0, "as does the one after it");
-  console.log("held frames: ok");
-}
-heldFrameTests();
 styleTests();
 console.log("ALL CAPTION CUE TESTS PASSED");

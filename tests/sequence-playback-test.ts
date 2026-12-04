@@ -7,8 +7,9 @@
  * over (a jump right after it, the edit's end), a pause's clock when the
  * speed changes under it, whose room tone plays (a pause's, not a copy's;
  * one element's), at what level and until when, faded in and out as the
- * export fades it (lib/audio/previewCleanup.ts), and where the playhead goes
- * when an edit or an undo changes the pause or copy it's in.
+ * export fades it (lib/audio/previewCleanup.ts), where the playhead goes
+ * when an edit or an undo changes the pause or copy it's in, and, stopped,
+ * whether the element follows the playhead or the playhead the element.
  * Run: bun tests/sequence-playback-test.ts
  */
 import { fillLevels, HOLD_RAMP_S, holdEnd } from "../lib/audio/previewCleanup";
@@ -30,10 +31,12 @@ import {
   playheadAfterEdit,
   playheadAt,
   rangeWindow,
+  samePlayhead,
   spotAtEdited,
   spotEdited,
   startsShowing,
   stepAfter,
+  stoppedSync,
   wakeIn,
   windowEnd,
 } from "../lib/sequencePlayback";
@@ -84,7 +87,7 @@ eq(
   eq(spotAtEdited(SEQ, 2.5), { index: 1, offset: 0.5 }, "edited 2.5 is half way through the pause");
   eq(spotAtEdited(SEQ, 999), { index: 7, offset: 0.5 }, "past the end: the end");
   eq(playheadAt(SEQ, { index: 4, offset: 0.25 }), at(6.25, { id: 2, offset: 0.25 }), "a copy shows its own frame");
-  eq(playheadAt(SEQ, { index: 1, offset: 0.3 }), at(2, { id: 1, offset: 0.3 }), "a pause shows the frame before it");
+  eq(playheadAt(SEQ, { index: 1, offset: 0.3 }), at(2, { id: 1, offset: 0.3 }), "in a pause, at its point (the frame it shows: tests/pause-frames-test.ts)");
   eq(playheadAt(SEQ, { index: 6, offset: 0.25 }), at(9, null), "2×: twice as far into the recording");
   console.log("locate: ok");
 }
@@ -99,7 +102,7 @@ eq(
   eq(stepAfter(SEQ, 5), { kind: "continue", index: 6 }, "into the 2× stretch: on, just faster");
   eq(stepAfter(SEQ, 7), { kind: "end" }, "the end");
   assert(continues(SEQ.pieces[5] as never, SEQ.pieces[6]), "a speed change continues");
-  near(holdFrame(SEQ, 1), 2, "the pause holds the frame its media ends on");
+  near(holdFrame(SEQ, 1), 2, "the pause is held on the media before it, which ends at 2");
   console.log("steps: ok");
 }
 
@@ -112,9 +115,29 @@ eq(
   eq(nextJump(SEQ, 5), null, "nothing but playing on after that");
   // A pause opening the edit holds the first frame; what follows needs no jump.
   const opening = editSequence([{ start: 1, end: 3 }], placeInsertions([pause(1, 0, 0.5)], [{ start: 0, end: 1 }], 3), rateMap([]));
-  near(holdFrame(opening, 0), 1, "a pause opening the edit holds the first frame");
+  near(holdFrame(opening, 0), 1, "a pause opening the edit is held on the first media, which starts at 1");
   eq(stepAfter(opening, 0), { kind: "continue", index: 1 }, "and plays on from it");
   console.log("prefetch: ok");
+}
+
+// --- stopped: the element follows the store's playhead, or the store the element --------------------
+{
+  const el = (currentTime: number, seeking = false) => ({ currentTime, seeking });
+  const onRecording = at(5);
+  const inPause = at(2, { id: 1, offset: 0.4 });
+  eq(stoppedSync(onRecording, onRecording, el(5), 5), "stay", "showing it: nothing to do");
+  eq(stoppedSync(onRecording, onRecording, el(5.004), 5), "stay", "within a seek's rounding");
+  eq(stoppedSync(onRecording, at(3), el(3), 5), "follow", "moved by the store, the element not: it follows");
+  eq(stoppedSync(onRecording, onRecording, el(7), 5), "mirror", "the element moved by something else: the store takes its time");
+  eq(stoppedSync(onRecording, at(3), el(3, true), 5), "stay", "still seeking: wait for it");
+  // Inside a pause the frame is the playhead's to say: the element follows it, even with the playhead unmoved
+  // (an edit changed the frame it holds), and never takes it out of the pause.
+  eq(stoppedSync(inPause, inPause, el(1.9833), 1.95), "follow", "in a pause, the element elsewhere: back on its frame");
+  eq(stoppedSync(inPause, inPause, el(1.95), 1.95), "stay", "on its frame: nothing to do");
+  eq(stoppedSync(at(6.5, { id: 2, offset: 0.5 }), at(6.5, { id: 2, offset: 0.5 }), el(9), 6.5), "follow", "in a copy too");
+  assert(samePlayhead(inPause, at(2 + 1e-7, { id: 1, offset: 0.4 + 1e-7 })), "the same playhead to a microsecond");
+  assert(!samePlayhead(inPause, at(2, { id: 1, offset: 0.5 })) && !samePlayhead(inPause, at(2)), "another offset, or out of the pause: moved");
+  console.log("stopped: ok");
 }
 
 // --- a hidden tab's wake-up, Play Around ----------------------------------------------------------

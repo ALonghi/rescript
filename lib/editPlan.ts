@@ -10,7 +10,7 @@ import type { HeldRange } from "./exportArgs";
 import { memoLast, selectKeepRanges } from "./audio/derived";
 import { selectPauseTone, type CleanupStateView } from "./audio/cleanupDerived";
 import { editClock, trackClock, type EditClock, type TrackClock } from "./clocks";
-import { isCopy, placeInsertions, type PlacedInsertion } from "./insertions";
+import { placeInsertions, type PlacedInsertion } from "./insertions";
 import { editSequence, exportRanges, type EditSequence } from "./sequence";
 import type { Chapter } from "./chapters";
 import { markerChapters } from "./markers";
@@ -108,30 +108,6 @@ export function selectEditPlan(s: EditPlanView): EditPlan {
 export interface PlayheadView {
   currentTime: number;
   insertPlayhead: { id: number; offset: number } | null;
-}
-
-/**
- * Where the frame on screen is on the edited timeline — what burned-in
- * captions are shown by. Through a pause the frame before it is held, so is
- * its caption (as the export burns it) — before the whole run of pauses at
- * its point, which play back to back on that one frame; pauses opening the
- * edit hold the first frame after them.
- */
-export function selectFrameEdited(s: ClockView & PlayheadView): number {
-  const clock = selectEditClock(s);
-  const at = s.insertPlayhead;
-  if (!at) return clock.toEdited(s.currentTime, "after");
-  const placed = selectPlacedInsertions(s);
-  const i = placed.findIndex((p) => p.id === at.id);
-  if (i < 0) return clock.toEdited(s.currentTime, "after");
-  if (isCopy(placed[i])) return clock.atInsertion(at.id, at.offset) ?? 0;
-  const sameRun = (j: number) => j >= 0 && j < placed.length && !isCopy(placed[j]) && Math.abs(placed[j].point - placed[i].point) <= 1e-6;
-  let first = i;
-  while (sameRun(first - 1)) first--;
-  let last = i;
-  while (sameRun(last + 1)) last++;
-  const before = clock.atInsertion(placed[first].id, 0) ?? 0;
-  return before > 1e-3 ? before - 1e-3 : (clock.atInsertion(placed[last].id, placed[last].duration) ?? 0);
 }
 
 /** Track seconds of the playhead (where the timeline draws it): inside a pause or copy, or at the media's time. */

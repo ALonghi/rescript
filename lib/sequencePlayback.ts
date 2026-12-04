@@ -10,8 +10,12 @@
  * (hooks/usePreviewAudio.ts).
  *
  * The store's playhead is a time of the recording (`currentTime`, what the
- * media element shows) and, inside a pause or a copy, which one and how far
- * in (`insertPlayhead`). Edited time is where that is on the edit.
+ * media element shows; inside a pause, its point) and, inside a pause or a
+ * copy, which one and how far in (`insertPlayhead`). Edited time is where
+ * that is on the edit. Through a pause the element shows the frame the
+ * export holds there, which needn't be the one at its point
+ * (lib/pauseFrames.ts): where it waits is the player's to decide (`holdTimes`,
+ * `shownTime`).
  */
 import type { PlacedInsertion } from "./insertions";
 import type { Insertion } from "./types";
@@ -24,6 +28,43 @@ const EPS = 1e-4;
 export interface Playhead {
   currentTime: number;
   insertPlayhead: { id: number; offset: number } | null;
+}
+
+/** Whether two playheads are the same (to a microsecond). */
+export function samePlayhead(a: Playhead, b: Playhead): boolean {
+  const ia = a.insertPlayhead;
+  const ib = b.insertPlayhead;
+  return (
+    Math.abs(a.currentTime - b.currentTime) < 1e-6 &&
+    (ia === ib || (!!ia && !!ib && ia.id === ib.id && Math.abs(ia.offset - ib.offset) < 1e-6))
+  );
+}
+
+/** How far (seconds) a stopped element may be from what it should show before it counts as elsewhere. */
+const STOPPED_EPS = 0.005;
+
+/**
+ * While playback is stopped, what the element showing the edit does about
+ * the store's playhead `head`, the element being at media time `el` and
+ * `want` the time that shows the playhead ({@link shownTime}). `written` is
+ * the playhead the player last wrote or followed (null: none yet).
+ * - "follow": seek the element to `want`. A playhead the store moved
+ *   without seeking it (an edit or an undo took away the copy it was in);
+ *   and one inside a pause or a copy, whose frame is the playhead's to say
+ *   (an edit can change the frame a pause holds).
+ * - "mirror": the element was moved by something else (a seek on it): the
+ *   store's playhead goes there.
+ * - "stay": it shows the playhead, or is still seeking.
+ */
+export function stoppedSync(
+  head: Playhead,
+  written: Playhead | null,
+  el: { currentTime: number; seeking: boolean },
+  want: number
+): "follow" | "mirror" | "stay" {
+  if (el.seeking || Math.abs(want - el.currentTime) <= STOPPED_EPS) return "stay";
+  if ((written !== null && !samePlayhead(head, written)) || head.insertPlayhead) return "follow";
+  return "mirror";
 }
 
 /** The playhead's place in the sequence: the piece, and edited seconds into it. */
@@ -82,7 +123,7 @@ export function spotEdited(seq: EditSequence, spot: SequenceSpot): number {
 export function playheadAt(seq: EditSequence, spot: SequenceSpot): Playhead {
   const p = seq.pieces[spot.index];
   if (p.kind === "hold") {
-    // A pause shows the frame before it: the element waits on its point.
+    // At the pause's point on the recording; the element shows the frame it holds ({@link shownTime}).
     return { currentTime: p.insertion.point, insertPlayhead: { id: p.insertion.id, offset: spot.offset } };
   }
   const t = p.start + spot.offset * p.rate;
@@ -96,10 +137,10 @@ export function playheadAt(seq: EditSequence, spot: SequenceSpot): Playhead {
  * takes the markers through too (lib/insertionCarry.ts `editCarry`), so it
  * stays on what a marker there would mark. One `carry` leaves alone
  * (undefined) it stays in, within its new length. Out of one (null, or one
- * that's gone), it's back on the recording: where a pause held its frame, or
- * at a copy's anchor. In a copy, it shows the copy's own frame; carried into
- * another pause, the frame it held when that one has the same anchor (a split
- * pause's other half), else that one's anchor.
+ * that's gone), it's back on the recording: at a pause's point, or at a
+ * copy's anchor. In a copy, it shows the copy's own frame; carried into
+ * another pause, the point it was at when that one has the same anchor (a
+ * split pause's other half), else that one's anchor.
  */
 export function playheadAfterEdit(
   head: Playhead,
@@ -136,8 +177,10 @@ export function continues(piece: MediaPiece, next: Piece | undefined): boolean {
 }
 
 /**
- * What a hold at `index` shows: the frame the media before it ends on, or —
- * a pause opening the edit — the first one after it.
+ * Where the media before a hold at `index` ends, or — a pause opening the
+ * edit — where the first media after it starts: the media its room tone is
+ * the level of, as the export's (lib/sequence.ts `exportRanges`), and for
+ * sound alone where the element waits through it ({@link holdTimes}).
  */
 export function holdFrame(seq: EditSequence, index: number): number {
   const { pieces } = seq;
@@ -153,22 +196,49 @@ export function holdFrame(seq: EditSequence, index: number): number {
   return hold.kind === "hold" ? hold.insertion.point : 0;
 }
 
+/** Where the media element waits through the hold at piece `index`: the media time that shows the frame it holds. */
+export type HeldAt = (index: number) => number;
+
 /**
- * The next media piece from `index` on that the element playing can't just
- * carry on into — after a jump in the recording, or after a pause (whose
- * frame the element waits on) — and where it starts: what a second element
- * should be seeked to ahead of time. Null when the rest plays straight on.
+ * Where the element waits through each hold of `seq`: on the frame the
+ * export holds there (`frames`, by piece index: lib/pauseFrames.ts), or —
+ * sound alone, which has no frame — where the media before it ends (or,
+ * opening the edit, the first after it starts: {@link holdFrame}), which is
+ * where the media after it usually plays on from.
  */
-export function nextJump(seq: EditSequence, index: number): { index: number; start: number } | null {
+export function holdTimes(seq: EditSequence, frames: ReadonlyMap<number, { time: number }> | null): HeldAt {
+  return (index) => frames?.get(index)?.time ?? holdFrame(seq, index);
+}
+
+/** The media time the element shows for playhead `head`: inside a pause, where it waits through it (`heldAt`); else the playhead's own. */
+export function shownTime(seq: EditSequence, head: Playhead, heldAt: HeldAt): number {
+  const inside = head.insertPlayhead;
+  if (inside) {
+    const index = seq.pieces.findIndex((p) => p.kind === "hold" && p.insertion.id === inside.id);
+    if (index >= 0) return heldAt(index);
+  }
+  return head.currentTime;
+}
+
+/**
+ * The next piece from `index` on that the element showing the edit can't
+ * just play on into, and the media time it starts at: media after a jump in
+ * the recording, or a pause whose frame (`heldAt`) isn't where the element
+ * got to — after a pause, the frame it waited on. What a second element
+ * should be seeked to ahead of time, to take over there without a seek's
+ * stall. Null when the rest plays straight on.
+ */
+export function nextJump(seq: EditSequence, index: number, heldAt: HeldAt = holdTimes(seq, null)): { index: number; start: number } | null {
   const { pieces } = seq;
-  let prev: MediaPiece | null = pieces[index]?.kind === "media" ? (pieces[index] as MediaPiece) : null;
+  const here = pieces[index];
+  if (!here) return null;
+  // Where the element is once the piece at `index` is over: a media piece's end, the frame a pause waits on.
+  let at = here.kind === "media" ? here.end : heldAt(index);
   for (let i = index + 1; i < pieces.length; i++) {
     const p = pieces[i];
-    if (p.kind === "hold") continue;
-    // Played on from where the element is (after a pause, the frame it held): no jump here.
-    const frame = prev ? prev.end : holdFrame(seq, index);
-    if (Math.abs(p.start - frame) >= 1e-3) return { index: i, start: p.start };
-    prev = p;
+    const start = p.kind === "media" ? p.start : heldAt(i);
+    if (Math.abs(start - at) >= 1e-3) return { index: i, start };
+    at = p.kind === "media" ? p.end : start;
   }
   return null;
 }
@@ -184,15 +254,15 @@ export type Step =
   /** The edit is over. */
   | { kind: "end" };
 
-export function stepAfter(seq: EditSequence, index: number): Step {
+export function stepAfter(seq: EditSequence, index: number, heldAt: HeldAt = holdTimes(seq, null)): Step {
   const { pieces } = seq;
   const next = pieces[index + 1];
   if (!next) return { kind: "end" };
   if (next.kind === "hold") return { kind: "hold", index: index + 1 };
   const here = pieces[index];
   if (here.kind === "media") return continues(here, next) ? { kind: "continue", index: index + 1 } : { kind: "jump", index: index + 1 };
-  // After a pause: the element waits on the frame before it (or the first after).
-  return Math.abs(next.start - holdFrame(seq, index)) < 1e-3 ? { kind: "continue", index: index + 1 } : { kind: "jump", index: index + 1 };
+  // After a pause: the element waits on the frame it holds (`heldAt`), played on from only where the media starts there.
+  return Math.abs(next.start - heldAt(index)) < 1e-3 ? { kind: "continue", index: index + 1 } : { kind: "jump", index: index + 1 };
 }
 
 /**

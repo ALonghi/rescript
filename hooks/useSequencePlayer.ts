@@ -3,17 +3,21 @@
 import { useEffect, useMemo, useRef, type SyntheticEvent } from "react";
 import { cutRangeAt, PLAYHEAD_EPSILON_S } from "@/lib/edits";
 import { selectCuts, selectEditClock, selectSequence } from "@/lib/editPlan";
+import { selectHoldTimes } from "@/lib/pauseFrames";
 import type { EditSequence, HoldPiece, MediaPiece } from "@/lib/sequence";
 import {
   hiddenWake,
   holdAtRate,
-  holdFrame,
   holdOffset,
   locate,
   nextJump,
   playheadAt,
+  samePlayhead,
+  shownTime,
   stepAfter,
+  stoppedSync,
   windowEnd,
+  type HeldAt,
   type HoldClock,
   type Playhead,
   type SequenceSpot,
@@ -32,26 +36,17 @@ type Mode =
 
 /** How far past a piece's end the element may be before it counts as ended there. */
 const END_EPS = 0.004;
-/** A held frame sits this far inside the media before the pause: its last frame, as the export holds it. */
-const HOLD_INSIDE_S = 0.001;
+/** An element this close to where a pause has it wait is on that frame already: a seek's rounding, either way. */
+const AT_FRAME_S = 0.002;
 /** Longest a hidden tab sleeps between ticks, so the time readout still moves. */
 const HIDDEN_TICK_MS = 250;
-
-function samePlayhead(a: Playhead, b: Playhead): boolean {
-  const ia = a.insertPlayhead;
-  const ib = b.insertPlayhead;
-  return (
-    Math.abs(a.currentTime - b.currentTime) < 1e-6 &&
-    (ia === ib || (!!ia && !!ib && ia.id === ib.id && Math.abs(ia.offset - ib.offset) < 1e-6))
-  );
-}
 
 interface PlayerState {
   els: [HTMLMediaElement | null, HTMLMediaElement | null];
   active: Slot;
   mode: Mode;
   seq: EditSequence | null;
-  /** The playhead this player last wrote; anything else moved it. */
+  /** The playhead this player last wrote or followed; anything else moved it. */
   written: Playhead | null;
   /** What the standby element waits on: its slot and the media time. */
   parked: { slot: Slot; start: number } | null;
@@ -61,9 +56,10 @@ interface PlayerState {
   retake: RetakePreview | null;
 }
 
-/** One tick's view of the edit: its sequence, the preview's speed, and the time (performance.now()). */
+/** One tick's view of the edit: its sequence, where its pauses hold, the preview's speed, and the time (performance.now()). */
 interface Tick {
   seq: EditSequence;
+  heldAt: HeldAt;
   rate: number;
   now: number;
 }
@@ -113,17 +109,42 @@ function activate(p: PlayerState, slot: Slot): void {
   if (el && useEditorStore.getState().videoEl !== el) useEditorStore.getState().setVideoEl(el);
 }
 
-/** Keep the standby element seeked to the next jump after `spot`. */
-function prefetch(p: PlayerState, seq: EditSequence, spot: SequenceSpot | null): void {
+/** Whether the element in `slot` was seeked to media time `start` to wait there. */
+function waitsAt(p: PlayerState, slot: Slot, start: number): boolean {
+  return p.parked !== null && p.parked.slot === slot && Math.abs(p.parked.start - start) < 1e-3;
+}
+
+/** Keep the standby element seeked to the next jump after `spot` (into a pause too: on the frame it holds). */
+function prefetch(p: PlayerState, c: Pick<Tick, "seq" | "heldAt">, spot: SequenceSpot | null): void {
   if (!spot) return;
-  const jump = nextJump(seq, spot.index);
+  const jump = nextJump(c.seq, spot.index, c.heldAt);
   if (!jump) return;
   const slot = other(p.active);
   const standby = p.els[slot];
-  if (!standby || (p.parked && p.parked.slot === slot && Math.abs(p.parked.start - jump.start) < 1e-3)) return;
+  if (!standby || waitsAt(p, slot, jump.start)) return;
   pauseOwn(p, standby);
   standby.currentTime = jump.start;
   p.parked = { slot, start: jump.start };
+}
+
+/**
+ * Hold the frame at media time `at` (a pause's): on the standby element when
+ * it waits there, ready — it takes over, with nothing to seek — else on the
+ * one showing, seeked there. Paused either way: the pause's clock runs it.
+ */
+function holdOn(p: PlayerState, at: number): void {
+  const slot = other(p.active);
+  const standby = p.els[slot];
+  const showing = shown(p);
+  if (standby && waitsAt(p, slot, at) && standby.readyState >= 2) {
+    if (showing) pauseOwn(p, showing);
+    p.parked = null;
+    activate(p, slot);
+    return;
+  }
+  if (!showing) return;
+  pauseOwn(p, showing);
+  if (Math.abs(showing.currentTime - at) > AT_FRAME_S) showing.currentTime = at;
 }
 
 /** Edited seconds into the piece `mode` plays, at `now`: the element's time into it, or the pause's clock. */
@@ -145,12 +166,10 @@ function enter(p: PlayerState, c: Tick, spot: SequenceSpot): void {
   if (!el) return;
   const piece = c.seq.pieces[spot.index];
   if (piece.kind === "hold") {
-    pauseOwn(p, el);
-    const frame = holdFrame(c.seq, spot.index);
-    const at = spot.index > 0 ? Math.max(0, frame - HOLD_INSIDE_S) : frame;
-    if (Math.abs(el.currentTime - at) > 0.002) el.currentTime = at;
+    // On the frame the export holds there (lib/pauseFrames.ts), not the one at its point.
+    holdOn(p, c.heldAt(spot.index));
     p.mode = { kind: "hold", index: spot.index, piece, clock: { from: spot.offset, startedAt: c.now, rate: c.rate } };
-    write(p, { currentTime: frame, insertPlayhead: { id: piece.insertion.id, offset: spot.offset } });
+    write(p, playheadAt(c.seq, spot));
     resumePreviewAudio();
     return;
   }
@@ -177,7 +196,7 @@ function stop(p: PlayerState): void {
  */
 function advance(p: PlayerState, c: Tick, index: number, spill = 0): void {
   const { seq, rate } = c;
-  const step = stepAfter(seq, index);
+  const step = stepAfter(seq, index, c.heldAt);
   if (step.kind === "end") {
     stop(p);
     return;
@@ -196,11 +215,10 @@ function advance(p: PlayerState, c: Tick, index: number, spill = 0): void {
     write(p, playheadAt(seq, { index: step.index, offset: 0 }));
     return;
   }
-  // A jump: the standby element takes over if it's waiting there.
+  // A jump (out of a pause too, from the frame it held): the standby element takes over if it's waiting there.
   const slot = other(p.active);
   const standby = p.els[slot];
-  const parked = p.parked;
-  if (standby && parked?.slot === slot && Math.abs(parked.start - next.start) < 1e-3 && standby.readyState >= 2) {
+  if (standby && waitsAt(p, slot, next.start) && standby.readyState >= 2) {
     standby.playbackRate = rate * next.rate;
     play(standby);
     pauseOwn(p, el);
@@ -225,7 +243,7 @@ function endWindow(p: PlayerState, c: Tick, end: WindowEnd): void {
   if (!end.back) return;
   const home = playheadAt(c.seq, end.back);
   const el = shown(p);
-  if (el) el.currentTime = home.currentTime;
+  if (el) el.currentTime = shownTime(c.seq, home, c.heldAt);
   write(p, home);
 }
 
@@ -279,7 +297,7 @@ function tick(p: PlayerState, now: number): void {
   }
   const seq = selectSequence(s);
   const edit = selectEditClock(s);
-  const c: Tick = { seq, rate: s.playbackRate || 1, now };
+  const c: Tick = { seq, heldAt: selectHoldTimes(s), rate: s.playbackRate || 1, now };
   const head: Playhead = { currentTime: s.currentTime, insertPlayhead: s.insertPlayhead };
   const moved = p.written !== null && !samePlayhead(head, p.written);
 
@@ -287,18 +305,14 @@ function tick(p: PlayerState, now: number): void {
     if (p.mode.kind !== "idle") pauseOwn(p, el);
     p.mode = { kind: "idle" };
     p.seq = seq;
-    if (moved && !el.seeking && Math.abs(s.currentTime - el.currentTime) > 0.005) {
-      // The store moved the playhead without seeking the element (an edit or
-      // an undo took away the copy it was in): the element follows.
-      el.currentTime = s.currentTime;
-      p.written = head;
-    } else if (!s.insertPlayhead && !el.seeking && Math.abs(s.currentTime - el.currentTime) > 0.005) {
-      // The element moved by something else (a seek on it): mirror it.
-      write(p, { currentTime: el.currentTime, insertPlayhead: null });
-    } else {
+    const want = shownTime(seq, head, c.heldAt);
+    const sync = stoppedSync(head, p.written, el, want);
+    if (sync === "mirror") write(p, { currentTime: el.currentTime, insertPlayhead: null });
+    else {
+      if (sync === "follow") el.currentTime = want;
       p.written = head;
     }
-    prefetch(p, seq, locate(seq, head, edit));
+    prefetch(p, c, locate(seq, head, edit));
     return;
   }
 
@@ -328,6 +342,9 @@ function tick(p: PlayerState, now: number): void {
   } else {
     // The speed may have changed: the time held so far keeps the speed it ran at.
     mode.clock = holdAtRate(mode.clock, now, c.rate);
+    // So may the frame it holds (the media's frame rate read, its length): the element follows.
+    const at = c.heldAt(mode.index);
+    if (!playing.seeking && Math.abs(playing.currentTime - at) > AT_FRAME_S) playing.currentTime = at;
     offset = offsetIn(mode, playing, now);
     over = offset >= mode.piece.length;
   }
@@ -343,13 +360,10 @@ function tick(p: PlayerState, now: number): void {
   // Only a pause's clock runs on past its end; media that overran showed
   // those frames already, and the pause after it still holds its full length.
   else if (over) advance(p, c, mode.index, mode.kind === "hold" ? holdOffset(mode.clock, now) - mode.piece.length : 0);
-  else if (!readoutWaits) {
-    if (mode.kind === "media") write(p, playheadAt(seq, { index: mode.index, offset }));
-    else write(p, { currentTime: holdFrame(seq, mode.index), insertPlayhead: { id: mode.piece.insertion.id, offset } });
-  }
+  else if (!readoutWaits) write(p, playheadAt(seq, { index: mode.index, offset }));
 
   const after = useEditorStore.getState();
-  if (after.playing) prefetch(p, seq, locate(seq, after, edit));
+  if (after.playing) prefetch(p, c, locate(seq, after, edit));
 }
 
 /** Where the player has playback after a tick: the sequence it plays and the spot in it. */
@@ -369,11 +383,12 @@ export type TickFollower = (now: number, at: PlayerSpot | null) => void;
 /**
  * Plays the edit in the preview: its sequence (lib/sequence.ts) — media at
  * each piece's speed times the preview's, copies played from the recording
- * wherever they are, pauses held on their frame by the clock — with the
- * decisions in lib/sequencePlayback.ts. Hides:
+ * wherever they are, pauses held by the clock on the frame the export holds
+ * (lib/pauseFrames.ts) — with the decisions in lib/sequencePlayback.ts.
+ * Hides:
  * - two media elements: while one plays, the other waits seeked to the next
- *   jump (a copy, a move, a cut skip, the media after a pause), and takes
- *   over at it — a jump plays without the stall of seeking;
+ *   jump (a copy, a move, a cut skip, a pause's frame, the media after a
+ *   pause), and takes over at it — a jump plays without the stall of seeking;
  * - following the store: a seek, a pause, the speed control or an edit
  *   moves playback to wherever the store says the playhead is;
  * - the pauses it makes itself (holding a pause, the element it hands over

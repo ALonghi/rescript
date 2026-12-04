@@ -117,15 +117,23 @@ export function sourceTimeIn(piece: MediaPiece, offset: number): number {
 }
 
 /**
- * The ranges the export renders, in play order: each media piece once, with
- * its speed, and each run of holds on the frame before it (`holdAfter`), or on
- * the first frame when they open the edit (`holdBefore`). `toneAt` gives the
- * room-tone level at an original time (null: silence); a hold takes the level
- * of the media it's held on. A copy split in two (lib/insertionSplit.ts) is
- * the one range it was: a split changes nothing an export renders.
+ * Where a piece of the edit is in the ranges the export renders
+ * ({@link exportRanges}): the range a media piece plays in, or the range
+ * whose frame a hold is held on — its first frame for holds opening the edit
+ * (`held: "first"`), else its last (`"last"`), the range before it.
  */
-export function exportRanges(seq: EditSequence, toneAt: (point: number) => number | null = () => null): HeldRange[] {
+export interface RangePlace {
+  range: number;
+  held?: "first" | "last";
+}
+
+/** The ranges the export renders ({@link exportRanges}) and, piece by piece, where each of the edit's pieces is in them. */
+export function exportLayout(
+  seq: EditSequence,
+  toneAt: (point: number) => number | null = () => null
+): { ranges: HeldRange[]; places: RangePlace[] } {
   const out: HeldRange[] = [];
+  const places: RangePlace[] = [];
   const hold = (seconds: number, point: number): Hold => {
     const tone = toneAt(point);
     return tone !== null && tone > 0 ? { seconds, tone } : { seconds };
@@ -142,12 +150,15 @@ export function exportRanges(seq: EditSequence, toneAt: (point: number) => numbe
     const before = prev;
     prev = piece;
     if (piece.kind === "hold") {
+      // Opening the edit, on the first range's first frame (it comes next); else on the last frame of the one before.
+      places.push(out.length === 0 ? { range: 0, held: "first" } : { range: out.length - 1, held: "last" });
       if (out.length === 0) lead += piece.length;
       else run += piece.length;
       continue;
     }
     if (before?.kind === "media" && before.insertion && piece.insertion && joinable(before.insertion, piece.insertion)) {
       out[out.length - 1].end = piece.end;
+      places.push({ range: out.length - 1 });
       continue;
     }
     flush();
@@ -156,8 +167,21 @@ export function exportRanges(seq: EditSequence, toneAt: (point: number) => numbe
       end: piece.end,
       ...(isNormalRate(piece.rate) ? {} : { rate: piece.rate }),
     });
+    places.push({ range: out.length - 1 });
     if (out.length === 1 && lead > EPS) out[0].holdBefore = hold(lead, piece.start);
   }
   flush();
-  return out;
+  return { ranges: out, places };
+}
+
+/**
+ * The ranges the export renders, in play order: each media piece once, with
+ * its speed, and each run of holds on the frame before it (`holdAfter`), or on
+ * the first frame when they open the edit (`holdBefore`). `toneAt` gives the
+ * room-tone level at an original time (null: silence); a hold takes the level
+ * of the media it's held on. A copy split in two (lib/insertionSplit.ts) is
+ * the one range it was: a split changes nothing an export renders.
+ */
+export function exportRanges(seq: EditSequence, toneAt: (point: number) => number | null = () => null): HeldRange[] {
+  return exportLayout(seq, toneAt).ranges;
 }
