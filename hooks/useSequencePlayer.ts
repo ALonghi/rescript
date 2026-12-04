@@ -352,8 +352,19 @@ function tick(p: PlayerState, now: number): void {
   if (after.playing) prefetch(p, seq, locate(seq, after, edit));
 }
 
-/** Something that runs right after each of the player's ticks, at its time (performance.now()). */
-export type TickFollower = (now: number) => void;
+/** Where the player has playback after a tick: the sequence it plays and the spot in it. */
+export interface PlayerSpot {
+  seq: EditSequence;
+  spot: SequenceSpot;
+}
+
+/**
+ * Something that runs right after each of the player's ticks, at its time
+ * (performance.now()), told where playback is (null when it isn't playing a
+ * sequence) — not the store's readout, which waits just before an end in a
+ * hidden tab.
+ */
+export type TickFollower = (now: number, at: PlayerSpot | null) => void;
 
 /**
  * Plays the edit in the preview: its sequence (lib/sequence.ts) — media at
@@ -420,7 +431,9 @@ export function useSequencePlayer() {
       cancelWake = null;
       try {
         tick(p, now);
-        for (const follow of after) follow(now);
+        const spot = p.seq && useEditorStore.getState().playing ? playingSpot(p, now) : null;
+        const at = spot && p.seq ? { seq: p.seq, spot } : null;
+        for (const follow of after) follow(now, at);
       } finally {
         schedule();
       }

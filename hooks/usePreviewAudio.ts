@@ -14,7 +14,7 @@ import {
   schedulePreviewGain,
   type PreviewFrame,
 } from "@/lib/audio/previewGain";
-import type { TickFollower } from "./useSequencePlayer";
+import type { PlayerSpot, TickFollower } from "./useSequencePlayer";
 
 type EditorState = ReturnType<typeof useEditorStore.getState>;
 
@@ -71,7 +71,7 @@ export function usePreviewAudio(
 
     let lastT: number | null = null;
     let lastAt = 0;
-    const tick = (nowMs: number) => {
+    const tick = (nowMs: number, at: PlayerSpot | null) => {
       const graph = previewGraphFor(el);
       if (!graph) return;
       const s = useEditorStore.getState();
@@ -100,7 +100,9 @@ export function usePreviewAudio(
       // media's before it).
       if (heldPause(selectPlacedInsertions(s), s, el)) {
         const seq = selectSequence(s);
-        const spot = locate(seq, s, selectEditClock(s));
+        // Where the player has it: the readout waits just before an end in a
+        // hidden tab, and the fade has to land on the end, not a tick after.
+        const spot = at && at.seq === seq ? at.spot : locate(seq, s, selectEditClock(s));
         if (spot) {
           const { level, left } = holdTone(seq, spot, selectPauseTone(s));
           const endsIn = left / (s.playbackRate || 1);
