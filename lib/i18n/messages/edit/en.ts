@@ -86,7 +86,7 @@ export const editEn = {
   "export.carriesReaper": "Speed travels as each item’s play rate (pitch kept), pauses as gaps, markers as project markers.",
   "export.carriesAaf": "Pauses travel as filler. Speed doesn’t: a faster or slower clip keeps its place and length, playing at 1×. No markers.",
   "export.carriesSamplitude": "Pauses leave gaps. Speed doesn’t travel: a faster or slower clip keeps its place and length, playing at 1×. No markers.",
-  "export.carriesBlender": "Pauses hold the frame. Speed doesn’t travel: a faster or slower clip keeps its place and length, playing at 1×. No markers.",
+  "export.carriesBlender": "Speed travels as retiming keys (pitch kept), pauses hold the frame, markers as timeline markers.",
 } as const;
 
 export type EditMessageKey = keyof typeof editEn;

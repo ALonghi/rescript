@@ -101,23 +101,52 @@ export function shownFrames(bin: string, file: string, fps: number): Shown {
   return { frames, stored: numbers.length, gaps, offGrid };
 }
 
+/** The source time a stripe clip's stereo sample codes, or null for one off the code's steps. */
+function sourceTimeOf(left: number, right: number): number | null {
+  const step = (right + 0.9) / 0.075;
+  if (Math.abs(right) < 0.01 || Math.abs(left) > 0.91 || Math.abs(step - Math.round(step)) > 0.05) return null;
+  return Math.round(step) + (left / 0.9 + 1) / 2;
+}
+
+/** The source time nearest `near` a sample codes either way up, its whole second's level within a third of a step. */
+function sourceTimeNear(left: number, right: number, near: number): number | null {
+  let best: number | null = null;
+  for (const sign of [1, -1]) {
+    const l = sign * left;
+    const r = sign * right;
+    const step = Math.round((r + 0.9) / 0.075);
+    if (Math.abs(r) < 0.01 || Math.abs(l) > 0.95 || Math.abs(r + 0.9 - 0.075 * step) > 0.025) continue;
+    const t = step + (l / 0.9 + 1) / 2;
+    if (best === null || Math.abs(t - near) < Math.abs(best - near)) best = t;
+  }
+  return best;
+}
+
 /**
  * The source time (seconds) a render of a stripe clip plays at each of
  * `times` (output seconds), or null where it plays none: silence (a pause),
  * a fade at a cut, or a sample off the code's steps.
+ *
+ * With `near` (another render's times), a sample is read either way up, and
+ * its whole second's level within a third of a step, whichever time is nearer
+ * the other's: a phase vocoder's time stretch (Blender's) can flip a clip's
+ * polarity and ripples a level by a percent or so.
  */
-export function heardSourceTimes(bin: string, file: string, times: readonly number[]): Array<number | null> {
+export function heardSourceTimes(
+  bin: string,
+  file: string,
+  times: readonly number[],
+  near?: ReadonlyArray<number | null>
+): Array<number | null> {
   const raw = spawnSync(bin, ["-v", "error", "-i", file, "-map", "0:a", "-ac", "2", "-ar", "48000", "-f", "f32le", "-"], {
     maxBuffer: 1 << 30,
   }).stdout as Buffer;
   const pcm = new Float32Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength));
-  return times.map((t) => {
+  return times.map((t, k) => {
     const i = Math.round(t * 48000);
     if (2 * i + 1 >= pcm.length) return null;
-    const left = pcm[2 * i];
-    const right = pcm[2 * i + 1];
-    const step = (right + 0.9) / 0.075;
-    if (Math.abs(right) < 0.01 || Math.abs(left) > 0.91 || Math.abs(step - Math.round(step)) > 0.05) return null;
-    return Math.round(step) + (left / 0.9 + 1) / 2;
+    const target = near?.[k];
+    if (target === undefined || target === null) return sourceTimeOf(pcm[2 * i], pcm[2 * i + 1]);
+    return sourceTimeNear(pcm[2 * i], pcm[2 * i + 1], target);
   });
 }

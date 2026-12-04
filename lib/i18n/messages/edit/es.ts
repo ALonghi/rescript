@@ -84,5 +84,5 @@ export const editEs: Record<EditMessageKey, string> = {
   "export.carriesReaper": "La velocidad pasa como la tasa de reproducción de cada ítem (con el tono intacto), las pausas como huecos y los marcadores como marcadores del proyecto.",
   "export.carriesAaf": "Las pausas pasan como relleno. La velocidad no: un clip más rápido o más lento conserva su posición y duración, a 1×. Sin marcadores.",
   "export.carriesSamplitude": "Las pausas dejan huecos. La velocidad no pasa: un clip más rápido o más lento conserva su posición y duración, a 1×. Sin marcadores.",
-  "export.carriesBlender": "Las pausas congelan el fotograma. La velocidad no pasa: un clip más rápido o más lento conserva su posición y duración, a 1×. Sin marcadores.",
+  "export.carriesBlender": "La velocidad pasa como claves de retiming (con el tono intacto), las pausas congelan el fotograma y los marcadores como marcadores de la línea de tiempo.",
 };

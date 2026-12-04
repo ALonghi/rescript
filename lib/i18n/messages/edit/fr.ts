@@ -84,5 +84,5 @@ export const editFr: Record<EditMessageKey, string> = {
   "export.carriesReaper": "La vitesse passe en vitesse de lecture de chaque élément (hauteur conservée), les pauses en espaces, les marqueurs en marqueurs de projet.",
   "export.carriesAaf": "Les pauses passent en remplissage. La vitesse non : un plan plus rapide ou plus lent garde sa place et sa durée, lu à 1×. Pas de marqueurs.",
   "export.carriesSamplitude": "Les pauses laissent des espaces. La vitesse ne passe pas : un plan plus rapide ou plus lent garde sa place et sa durée, lu à 1×. Pas de marqueurs.",
-  "export.carriesBlender": "Les pauses figent l’image. La vitesse ne passe pas : un plan plus rapide ou plus lent garde sa place et sa durée, lu à 1×. Pas de marqueurs.",
+  "export.carriesBlender": "La vitesse passe en clés de retiming (hauteur conservée), les pauses figent l’image, les marqueurs en marqueurs de timeline.",
 };

@@ -58,7 +58,7 @@ const TIMELINE_MARKERS: Record<TimelineExportFormat, boolean> = {
   reaper: true,
   aaf: false,
   samplitude: false,
-  blender: false,
+  blender: true,
 };
 
 /**

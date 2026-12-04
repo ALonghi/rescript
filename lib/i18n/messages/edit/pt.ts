@@ -84,5 +84,5 @@ export const editPt: Record<EditMessageKey, string> = {
   "export.carriesReaper": "A velocidade vai como a taxa de reprodução de cada item (tom mantido), as pausas como lacunas e os marcadores como marcadores do projeto.",
   "export.carriesAaf": "As pausas vão como preenchimento. A velocidade não: um clipe mais rápido ou mais lento mantém posição e duração, tocando a 1×. Sem marcadores.",
   "export.carriesSamplitude": "As pausas deixam lacunas. A velocidade não vai: um clipe mais rápido ou mais lento mantém posição e duração, tocando a 1×. Sem marcadores.",
-  "export.carriesBlender": "As pausas congelam o quadro. A velocidade não vai: um clipe mais rápido ou mais lento mantém posição e duração, tocando a 1×. Sem marcadores.",
+  "export.carriesBlender": "A velocidade vai como chaves de retiming (tom mantido), as pausas congelam o quadro e os marcadores vão como marcadores da timeline.",
 };

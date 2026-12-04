@@ -84,5 +84,5 @@ export const editZhTW: Record<EditMessageKey, string> = {
   "export.carriesReaper": "速度以各項目的播放速率匯出（保持音高），停頓為間隙，標記為專案標記。",
   "export.carriesAaf": "停頓以填充匯出。速度不匯出：變快或變慢的片段保持原位置與長度，以 1× 播放。不含標記。",
   "export.carriesSamplitude": "停頓留為間隙。速度不匯出：變快或變慢的片段保持原位置與長度，以 1× 播放。不含標記。",
-  "export.carriesBlender": "停頓處畫面定格。速度不匯出：變快或變慢的片段保持原位置與長度，以 1× 播放。不含標記。",
+  "export.carriesBlender": "速度以重新定時關鍵影格匯出（保持音高），停頓處畫面定格，標記為時間軸標記。",
 };

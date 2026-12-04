@@ -17,12 +17,13 @@
  *   markers on the sequence.
  * - Reaper: speed as the item's play rate (pitch kept), pauses as gaps,
  *   markers as project markers.
+ * - Blender: speed as retiming keys (sound time-stretched, its pitch kept),
+ *   pauses holding the frame next to them, markers as timeline markers; every
+ *   frame the render's (lib/blend/blendPlan.ts).
  * - AAF (Pro Tools): pauses as Filler. No speed: a clip keeps its place and
  *   length, its source playing at 1× (time-stretch it there); where a slowed
  *   clip's source runs out before its place does, the rest is Filler.
- * - Samplitude EDL, Blender: no speed either, as AAF. Blender holds the frame
- *   through a pause, and where a slowed clip's source runs out before its
- *   place does (lib/blend/writeBlend.ts); Samplitude leaves a gap.
+ * - Samplitude EDL: no speed either, as AAF; pauses leave gaps.
  */
 
 import { writeFCPXML } from "../node_modules/@chatoctopus/timeline/dist/fcpxml/writer.js";
@@ -546,8 +547,8 @@ export async function serializeTimelineBlend(
   options: TimelineExportOptions
 ): Promise<Blob> {
   return writeBlendProject({
-    // At their speed: Blender has none, so its plan gives each its place in the render, its source at 1×.
     keepRanges: options.keepRanges,
+    markers: options.markers,
     duration: options.duration,
     mediaFileName: options.mediaFileName,
     frameRate: options.sourceFrameRate ?? frameRateRational(options.frameRate),

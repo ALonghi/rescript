@@ -58,8 +58,8 @@ const chaptersOn = (tab: ExportTab, audio: "m4a" | "wav", timeline: Parameters<t
   writesChapters(tab, { audio, timeline });
 assert(chaptersOn("video", "wav", "aaf"), "video: chapters");
 assert(chaptersOn("audio", "m4a", "aaf") && !chaptersOn("audio", "wav", "resolve"), "audio: not in WAV");
-for (const f of ["resolve", "premiere", "fcpx", "reaper"] as const) assert(chaptersOn("timeline", "m4a", f), `${f}: markers`);
-for (const f of ["aaf", "samplitude", "blender"] as const) assert(!chaptersOn("timeline", "m4a", f), `${f}: no markers`);
+for (const f of ["resolve", "premiere", "fcpx", "reaper", "blender"] as const) assert(chaptersOn("timeline", "m4a", f), `${f}: markers`);
+for (const f of ["aaf", "samplitude"] as const) assert(!chaptersOn("timeline", "m4a", f), `${f}: no markers`);
 assert(!chaptersOn("transcript", "m4a", "resolve") && !chaptersOn("chapters", "m4a", "resolve"), "no media: no count");
 
 assert(exportView({ exporting: false, hasResult: false }) === "options", "nothing rendered yet: the options");

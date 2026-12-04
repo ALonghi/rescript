@@ -84,5 +84,5 @@ export const editDe: Record<EditMessageKey, string> = {
   "export.carriesReaper": "Geschwindigkeit wird als Abspielrate jedes Items übertragen (Tonhöhe bleibt), Pausen als Lücken, Marker als Projektmarker.",
   "export.carriesAaf": "Pausen werden als Füller übertragen. Geschwindigkeit nicht: Ein schnellerer oder langsamerer Clip behält Position und Länge und läuft mit 1×. Keine Marker.",
   "export.carriesSamplitude": "Pausen werden zu Lücken. Geschwindigkeit wird nicht übertragen: Ein schnellerer oder langsamerer Clip behält Position und Länge und läuft mit 1×. Keine Marker.",
-  "export.carriesBlender": "Pausen halten das Bild. Geschwindigkeit wird nicht übertragen: Ein schnellerer oder langsamerer Clip behält Position und Länge und läuft mit 1×. Keine Marker.",
+  "export.carriesBlender": "Geschwindigkeit wird als Retiming-Keys übertragen (Tonhöhe bleibt), Pausen halten das Bild, Marker als Timeline-Marker.",
 };

@@ -29,7 +29,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AudioRequest } from "../lib/audio/exportGraph";
-import { planBlendStrips } from "../lib/blend/writeBlend";
+import { planBlend } from "../lib/blend/blendPlan";
 import { chaptersFromStart, ffmetadata, tidyChapters, webvttChapters, youtubeChapters, youtubeChaptersValid } from "../lib/chapters";
 import { getKeepRanges } from "../lib/edits";
 import { buildAudioExport, buildVideoExport, frameRateArgs, type FrameRate, type HeldRange } from "../lib/exportArgs";
@@ -57,6 +57,7 @@ import {
   type PlanFor,
   type Render,
 } from "./renderHarness";
+import { blenderPicture } from "./blenderRetiming";
 import { heardSourceTimes, makeStripeClip, shownFrames } from "./stripeClip";
 
 function eq(actual: unknown, expected: unknown, message: string) {
@@ -271,9 +272,10 @@ function fcpSeconds(time: string): number {
 /**
  * A section slowed late in the source (at 1× its place would run past the
  * media's end) and a slowed copy of the source's end opening the edit,
- * rendered: the Premiere / Resolve and Final Cut files and the Blender plan
- * put every clip where the render plays it — the rendered frame there is the
- * clip's first source frame — with sound and without, frame for frame.
+ * rendered: the Premiere / Resolve and Final Cut files put every clip where
+ * the render plays it — the rendered frame there is the clip's first source
+ * frame — and the Blender plan shows every frame the render does, with sound
+ * and without.
  */
 async function slowedLate(bin: string, render: Render, src: string, source: string[], label: (what: string) => string) {
   const edits: Array<[string, HeldRange[]]> = [
@@ -315,13 +317,10 @@ async function slowedLate(bin: string, render: Render, src: string, source: stri
         const from = Math.round(fcpSeconds(m[2]) * (keeps[i].rate ?? 1) * FPS);
         assert(plays(at, from), what(`FCPXML: frame ${at} is source frame ${from}`));
       });
-      // Blender (no speed: the source at 1× from each clip's cut).
-      const blend = planBlendStrips(keeps, { num: FPS, den: 1 }, 8, withAudio);
-      for (const clip of blend.clips) {
-        const at = clip.timelineStart - 1;
-        assert(plays(at, clip.sourceIn), what(`Blender: frame ${at} is source frame ${clip.sourceIn}`));
-      }
+      // Blender, retimed: by its own arithmetic (./blenderRetiming.ts), every frame the render's.
+      const blend = planBlend(keeps, { num: FPS, den: 1 }, 8, { video: true, audio: withAudio });
       assert(blend.frames === rendered.length, what(`Blender's timeline ${blend.frames} frames, the render ${rendered.length}`));
+      blenderPicture(blend).forEach((from, at) => assert(plays(at, from), what(`Blender: frame ${at} is source frame ${from}`)));
     }
   }
 }

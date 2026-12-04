@@ -23,7 +23,7 @@ import { join } from "node:path";
 import type { AudioGraph, AudioRequest } from "../lib/audio/exportGraph";
 import { audioSegmentParts, MIN_HOLD_S, UNPROCESSED_AUDIO } from "../lib/audio/exportGraph";
 import { prepareAudioGraph } from "../lib/audio/exportJob";
-import { planBlendStrips } from "../lib/blend/writeBlend";
+import { planBlend } from "../lib/blend/blendPlan";
 import {
   buildAudioExport,
   buildVideoExport,
@@ -256,10 +256,12 @@ const HOLD = { start: 1.5, end: 3 };
   assert(rows.length === 3 && rows[1][2] === 3000 && rows[2][2] === 5500, `Samplitude play-in ${rows.map((r) => r[2])}`);
   const aaf = aafItems(SILENT_RANGES, options.duration, options.frameRate);
   assert(aaf.map((i) => i.kind).join(" ") === "clip filler clip filler clip", `AAF: pauses as Filler between the clips (${aaf.map((i) => i.kind)})`);
-  const blend = planBlendStrips(SILENT_RANGES, { num: 25, den: 1 }, 8, true);
+  const blend = planBlend(SILENT_RANGES, { num: 25, den: 1 }, 8, { video: true, audio: true });
   // The first piece (1.5 s) holds its last frame through the 1.5 s pause: 37.5 frames.
-  assert(blend.clips[0].holdFrames >= 37 && blend.clips[0].holdFrames <= 38, `Blender holds ${blend.clips[0].holdFrames}`);
-  assert(blend.clips[1].timelineStart === 1 + 75, `second clip after the pause: ${blend.clips[1].timelineStart}`);
+  const hold = blend.strips.find((s) => s.clip === 0 && s.role === "hold");
+  assert(hold && hold.right - hold.left >= 37 && hold.right - hold.left <= 38, `Blender holds ${hold && hold.right - hold.left}`);
+  const second = blend.strips.find((s) => s.clip === 1 && s.role === "video");
+  assert(second?.left === 1 + 75, `second clip after the pause: ${second?.left}`);
   assert(Math.abs(blend.frames - EDITED * 25) <= 1, `Blender length ${blend.frames}`);
 }
 

@@ -31,7 +31,7 @@ import { insertionRange } from "../lib/trackRange";
 import { editSequence, exportRanges } from "../lib/sequence";
 import { holdTone, locate, nextJump, spotEdited, stepAfter } from "../lib/sequencePlayback";
 import { aafItems, serializeReaperRpp, serializeSamplitudeEdl, serializeTimelineXml, type TimelineExportOptions } from "../lib/serializeTimeline";
-import { planBlendStrips } from "../lib/blend/writeBlend";
+import { planBlend } from "../lib/blend/blendPlan";
 import { rateMap } from "../lib/speed";
 import type { Insertion, Marker, Word } from "../lib/types";
 
@@ -271,7 +271,8 @@ const pause = (id: number, at: number, duration: number): Insertion => ({ id, at
   exact(rpp(optionsAfter), rpp(optionsBefore), "the Reaper project");
   exact(serializeSamplitudeEdl(optionsAfter), serializeSamplitudeEdl(optionsBefore), "the Samplitude EDL");
   same(aafItems(rangesAfter, DURATION, "25"), aafItems(rangesBefore, DURATION, "25"), "the AAF's items");
-  same(planBlendStrips(rangesAfter, { num: 25, den: 1 }, 500, true), planBlendStrips(rangesBefore, { num: 25, den: 1 }, 500, true), "the Blender strips");
+  const both = { video: true, audio: true };
+  same(planBlend(rangesAfter, { num: 25, den: 1 }, 500, both), planBlend(rangesBefore, { num: 25, den: 1 }, 500, both), "the Blender strips");
   console.log("a split changes nothing that plays: ok");
 }
 
