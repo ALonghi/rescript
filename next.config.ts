@@ -21,7 +21,7 @@ const nextConfig: NextConfig = {
   // whenever it detects an AI coding agent, leaving an uncommitted change
   // behind. AGENTS.md points at CLAUDE.md, which holds the project's rules.
   agentRules: false,
-  // check:build (the pre-push hook) runs `bun run typecheck` first, in under a
+  // check:build (the pre-push hook) runs the web typecheck first, in about a
   // second, so the build's own ~14 s TypeScript pass would only repeat it. Every
   // other build (release, Vercel, `make app`) keeps that pass: nothing else
   // type-checks them, and a `--no-verify` commit skips the pre-commit check.

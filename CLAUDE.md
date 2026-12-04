@@ -12,9 +12,22 @@ This file is the source of truth for project rules. `AGENTS.md` points here.
 ```bash
 make setup                 # bun install (also installs the git hooks)
 bun run check              # file length, lint, typecheck, tests (pre-commit hook)
-bun run check:build        # web and Electron builds (pre-push hook)
+bun run check:build        # typecheck, web and Electron builds (pre-push hook)
+bun run check audio lint   # only the steps whose name or test group matches
+bun run check --list       # the steps, longest first, with their memory cost
 bun run check:file-length  # just the file length rule
 ```
+
+`scripts/check.mjs` runs both gates in parallel: one step per core, every
+step to the end however many fail (only the web build waits for, and is
+skipped after, a failed web typecheck), one summary line when all pass and
+each failure's full output when one doesn't. A test file runs only if a `test:*`
+script in package.json names it (`tests/test-registry-test.ts` fails
+otherwise). Tests run concurrently, so a test writes only into its own
+`mkdtemp` directory: no fixed temp paths, no writes into the repo. A test
+that renders through ffmpeg or Blender gets its measured time and peak
+memory in `STEP_COSTS` (`scripts/check/plan.mjs`); the summary names a step
+that peaks over its cost.
 
 There is no CI. The hooks in `.githooks/` are the only gate, so don't skip
 them with `--no-verify` to land a change that fails them.

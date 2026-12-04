@@ -2,8 +2,9 @@
  * Unit tests for NLE timeline export (XML / FCPXML / AAF).
  * Run: bun tests/serialize-timeline-test.ts
  */
-import { readFileSync, writeFileSync } from "fs";
-import { resolve } from "path";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join, resolve } from "path";
 import {
   buildNleTimeline,
   mediaFileUrl,
@@ -40,6 +41,10 @@ const keeps = [
   { start: 0, end: 1 },
   { start: 2, end: 3.5 },
 ];
+
+/** Its own directory: concurrent runs (bun run check, other checkouts) must not share the file. */
+const aafDir = mkdtempSync(join(tmpdir(), "rescript-aaf-"));
+const aafPath = join(aafDir, "timeline.aaf");
 
 async function main() {
 {
@@ -297,7 +302,7 @@ async function main() {
     buf.includes(Buffer.from("file:///interview.mp4", "utf16le")),
     "aaf has encoded-safe url"
   );
-  writeFileSync("/tmp/rescript-test.aaf", buf);
+  writeFileSync(aafPath, buf);
   console.log("aaf write: ok");
 }
 
@@ -357,7 +362,7 @@ async function main() {
         "-c",
         `
 import aaf2, sys
-with aaf2.open("/tmp/rescript-test.aaf", "r") as f:
+with aaf2.open(sys.argv[1], "r") as f:
     tops = list(f.content.toplevel())
     assert len(tops) == 1, tops
     comp = tops[0]
@@ -371,6 +376,7 @@ with aaf2.open("/tmp/rescript-test.aaf", "r") as f:
         assert comps[1].length == 45, comps[1].length
 print("pyaaf2: ok")
 `,
+        aafPath,
       ],
       { encoding: "utf8" }
     );
@@ -385,7 +391,9 @@ print("pyaaf2: ok")
 console.log("ALL SERIALIZE TIMELINE TESTS PASSED");
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+main()
+  .catch((err) => {
+    console.error(err);
+    process.exitCode = 1;
+  })
+  .finally(() => rmSync(aafDir, { recursive: true, force: true }));

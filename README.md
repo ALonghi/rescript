@@ -87,12 +87,17 @@ workflow, so nothing checks pull requests on GitHub: the hooks are the gate.
 | Hook | Runs | Takes* |
 | --- | --- | --- |
 | pre-commit | `bun run check:staged`: the staged files for secrets, key and `.env` files, and large or binary files; the supply-chain pins | < 0.5s |
-| | `bun run check`: file length, lint (with the security rules), typecheck, tests | ~12s |
+| | `bun run check`: file length, lint (with the security rules), typecheck, tests, in parallel | ~50s |
 | pre-push | secrets, key files and large/binary files in every commit being pushed | < 0.5s |
 | | `bun run check:audit`: `bun audit`, failing on high or critical advisories | < 0.5s (offline: gives up in ~3s, or 15s if the network drops packets) |
-| | `bun run check:build`: web and Electron builds | ~10s |
+| | `bun run check:build`: typecheck, web and Electron builds, in parallel | ~7s (cold: ~30s) |
 
-\* Warm caches on a recent Linux laptop; a cold first run of lint takes ~30s.
+\* Warm caches on a 12-core Linux machine; a cold first run of lint takes ~30s.
+Both checks run every step to the end however many fail (only the web build
+is skipped when the web typecheck fails) and stay quiet unless one fails,
+then print its full output. `bun run check <filter>` runs only the steps whose
+name or test group matches (`bun run check test:audio lint`), and
+`bun run check --list` lists them.
 
 Each piece also runs on its own: `check:staged`, `check:secrets` (every
 tracked file), `check:supply-chain`, `check:audit`, or all of the security
