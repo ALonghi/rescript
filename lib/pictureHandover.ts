@@ -125,7 +125,9 @@ export function pictureTarget(
     if (to <= jumpAt + 1e-3 && to >= spotEdited(seq, spot) - 1e-3) {
       const end = windowEnd(seq, win, to);
       const next = end && (end.kind === "loop" ? end.from : end.back);
-      if (next) return { at: to, start: shownTime(seq, playheadAt(seq, next), heldAt), index: next.index, window: true };
+      // A stretch ending up to a millisecond past the jump ends at it (as `windowEnd` takes it): the piece playing
+      // up to it is the one before the jump.
+      if (next) return { at: Math.min(to, jumpAt), start: shownTime(seq, playheadAt(seq, next), heldAt), index: next.index, window: true };
     }
   }
   return jump ? { at: jumpAt, start: jump.start, index: jump.index, window: false } : null;
@@ -145,8 +147,21 @@ export function firstFrameFrom(t: number, rate: FrameRate | null): number {
  * a frame of the same media (a pause's, the edit's last), the first after
  * that frame, so the picture never steps back to it. Infinity where the
  * element isn't playing media there (it holds a pause's frame).
+ *
+ * The media's frames are taken to start on the grid of `rate`, unless
+ * `offGrid` (the element was seen presenting frames off it: a variable
+ * frame rate's drifting times, a late first frame; {@link offFrameGrid}):
+ * then a frame may start anywhere, so the limit is the end itself, and
+ * before a held frame, its middle (any frame starting after it is a later
+ * one). That can cost the frame on screen at the end, never more.
  */
-export function frameLimit(seq: EditSequence, target: PictureTarget, heldAt: HeldAt, rate: FrameRate | null): number {
+export function frameLimit(
+  seq: EditSequence,
+  target: PictureTarget,
+  heldAt: HeldAt,
+  rate: FrameRate | null,
+  offGrid = false
+): number {
   const { pieces } = seq;
   // The piece playing as the target comes.
   const before = target.window
@@ -154,12 +169,28 @@ export function frameLimit(seq: EditSequence, target: PictureTarget, heldAt: Hel
     : pieces[target.index - 1];
   if (!before || before.kind !== "media") return Infinity;
   const stop = target.window ? before.start + Math.min(target.at - before.at, before.length) * before.rate : before.end;
-  const limit = firstFrameFrom(stop, rate);
   const held = !target.window && (target.index === pieces.length || pieces[target.index].kind === "hold");
-  if (!held || !rate) return limit;
+  if (!rate) return stop;
+  if (offGrid) return held ? Math.min(stop, heldAt(target.index) + 1e-6) : stop;
+  const limit = firstFrameFrom(stop, rate);
+  if (!held) return limit;
   // The frame after the one held there.
   const frame = Math.floor((heldAt(target.index) * rate.num) / rate.den + 1e-6);
   return Math.min(limit, ((frame + 1) * rate.den) / rate.num);
+}
+
+/** How far (seconds) a presented frame's time may be from a start on the grid and still count as on it (rounded time bases). */
+const ON_GRID_S = 0.001;
+
+/**
+ * Whether a frame an element presented, at media time `mediaTime`, starts
+ * off the grid of `rate` (by more than a time base's rounding): a variable
+ * frame rate's drifting times, a first frame starting late. Its media's
+ * frames can then start anywhere ({@link frameLimit}'s `offGrid`).
+ */
+export function offFrameGrid(mediaTime: number, rate: FrameRate): boolean {
+  const frames = (mediaTime * rate.num) / rate.den;
+  return (Math.abs(frames - Math.round(frames)) * rate.den) / rate.num > ON_GRID_S;
 }
 
 /**

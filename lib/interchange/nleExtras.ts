@@ -395,17 +395,24 @@ export function addFcpxmlExtras(xml: string, spine: readonly FrameItem[], marker
  * (with "stepped" sampling): a video track's clipitems are its clips and
  * holds in order — a clip's picture, then each hold a frame of its own at
  * 1× — and an audio track's are its clips, each its sound over its whole
- * place.
+ * place. Each clip's items on every track (its picture, its sound's
+ * channels) are linked to one another, a hold to nothing else
+ * ({@link relinkXmeml}).
  */
 export function addXmemlExtras(xml: string, spine: readonly FrameItem[], markers: readonly NleMarker[], fps: Fps): string {
   const pictures = spine.filter((item) => item.kind !== "gap");
   const sounds = spine.filter((item) => item.kind === "clip");
+  const placed: XmemlTrack[] = [];
   let out = xml.replace(/<track>[\s\S]*?<\/track>/g, (track) => {
     const video = /<clipitem id="clipitem-video-/.test(track);
     const items = video ? pictures : sounds;
+    const ids: XmemlTrack["items"] = [];
+    placed.push({ video, items: ids });
     let k = 0;
-    return track.replace(/<clipitem id="[^"]*">[\s\S]*?<\/clipitem>/g, (whole) => {
+    let clips = 0;
+    return track.replace(/<clipitem id="([^"]*)">[\s\S]*?<\/clipitem>/g, (whole, id: string) => {
       const clip = items[k++];
+      ids.push({ id, clip: clip?.kind === "clip" ? ++clips : null });
       if (!clip) return whole;
       // Each first one in the clipitem is its own (its <file> follows them).
       const place = (frames: number, sourceIn: number, sourceFrames: number) =>
@@ -439,6 +446,7 @@ export function addXmemlExtras(xml: string, spine: readonly FrameItem[], markers
       return item.replace(/\n([ \t]*)<\/clipitem>$/, `\n${effect.map((l) => pad + l).join("\n")}\n$1</clipitem>`);
     });
   });
+  out = relinkXmeml(out, placed);
   const total = spineFrames(spine);
   // The sequence is as long as everything on it: its own <duration> and <out>, ahead of its media.
   const media = out.indexOf("<media>");
@@ -456,6 +464,61 @@ export function addXmemlExtras(xml: string, spine: readonly FrameItem[], markers
     out = out.replace(/(\n[ \t]*)<\/sequence>/, `\n${block}$1</sequence>`);
   }
   return out;
+}
+
+/** An xmeml track's clipitems, in order: each one's id and the clip it's of (counted from 1; null for a hold). */
+interface XmemlTrack {
+  video: boolean;
+  items: { id: string; clip: number | null }[];
+}
+
+/**
+ * Each clipitem's links, as Final Cut 7 and Premiere write them: one to each
+ * item of the same clip on every track (its picture, its sound's channels:
+ * stereo as two mono tracks), itself included, each by its media type, its
+ * track's place among that type's (from 1) and its own place in its track
+ * (from 1), the sound's in group 1. A hold links to itself alone. (The
+ * writer linked a clip's picture to its first channel only, the second
+ * channel to itself, and numbered items by their place among all the
+ * tracks' clips.)
+ */
+function relinkXmeml(xml: string, tracks: readonly XmemlTrack[]): string {
+  type Member = { id: string; video: boolean; track: number; index: number };
+  const byClip = new Map<number, Member[]>();
+  const own = new Map<string, { member: Member; clip: number | null }>();
+  const counts = { video: 0, audio: 0 };
+  for (const t of tracks) {
+    const track = t.video ? ++counts.video : ++counts.audio;
+    t.items.forEach(({ id, clip }, k) => {
+      const member = { id, video: t.video, track, index: k + 1 };
+      own.set(id, { member, clip });
+      if (clip !== null) byClip.set(clip, [...(byClip.get(clip) ?? []), member]);
+    });
+  }
+  return xml.replace(/<clipitem id="([^"]*)">[\s\S]*?<\/clipitem>/g, (whole, id: string) => {
+    const entry = own.get(id);
+    const first = /\n([ \t]*)<link>/.exec(whole);
+    if (!entry || !first) return whole;
+    const indent = first[1];
+    const members = entry.clip === null ? [entry.member] : (byClip.get(entry.clip) ?? [entry.member]);
+    const links = members
+      .map((m) =>
+        [
+          "<link>",
+          `  <linkclipref>${m.id}</linkclipref>`,
+          `  <mediatype>${m.video ? "video" : "audio"}</mediatype>`,
+          `  <trackindex>${m.track}</trackindex>`,
+          `  <clipindex>${m.index}</clipindex>`,
+          ...(m.video ? [] : ["  <groupindex>1</groupindex>"]),
+          "</link>",
+        ]
+          .map((line) => indent + line)
+          .join("\n")
+      )
+      .join("\n");
+    const stripped = whole.replace(/\n[ \t]*<link>[\s\S]*?<\/link>/g, "");
+    return stripped.slice(0, first.index) + "\n" + links + stripped.slice(first.index);
+  });
 }
 
 function xmemlParameter(id: string, value: string): string[] {

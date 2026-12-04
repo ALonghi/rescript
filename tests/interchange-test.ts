@@ -36,7 +36,7 @@ import {
   type TimelineExportOptions,
   type TimelineFrameRate,
 } from "../lib/serializeTimeline";
-import { fcpClipFrames, xmemlFrame, xmemlSoundClips, xmemlVideoClips } from "./nleSampling";
+import { fcpClipFrames, xmemlFrame, xmemlLinkProblems, xmemlSoundClips, xmemlVideoClips } from "./nleSampling";
 
 function assert(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
@@ -382,8 +382,11 @@ function edit(keepRanges: HeldRange[], frameRate: TimelineFrameRate, duration: n
         const want = gridSourceFrames(frameGrid(options.keepRanges, fps, options));
         cases++;
         for (const format of ["premiere", "resolve"] as const) {
-          const clips = xmemlVideoClips(serializeTimelineXml(options, format));
+          const xml = serializeTimelineXml(options, format);
+          const clips = xmemlVideoClips(xml);
           if (format === "premiere") held += clips.length - 2;
+          // A hold has a picture and no sound: every clip's items still link to one another where they are.
+          eq(xmemlLinkProblems(xml), [], `${fr} fps, ${rate}×, cut-in ${k}: ${format}'s links`);
           for (const c of clips) {
             assert(c.out <= frames, `${fr} fps, ${rate}×, cut-in ${k}: ${format}'s clipitem's source to ${c.out}, past the picture's ${frames} frames`);
             for (let j = 0; j < c.end - c.start; j++) {

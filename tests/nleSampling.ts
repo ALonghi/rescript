@@ -114,6 +114,39 @@ export function xmemlVideoClips(xml: string): XmemlClip[] {
   });
 }
 
+/**
+ * What's wrong with an FCP7 XML document's links (none: an empty list). Each clipitem links itself and every item of
+ * the same clip on the other tracks (a hold, named "(held)", itself alone), each link naming where its item really
+ * is: its media type, its track among that type's and its place in the track, from 1.
+ */
+export function xmemlLinkProblems(xml: string): string[] {
+  const where = new Map<string, string>();
+  const items: { id: string; held: boolean; links: { ref: string; at: string }[] }[] = [];
+  const counts: Record<string, number> = { video: 0, audio: 0 };
+  for (const track of xml.match(/<track>[\s\S]*?<\/track>/g) ?? []) {
+    const clipitems = [...track.matchAll(/<clipitem id="([^"]*)">([\s\S]*?)<\/clipitem>/g)];
+    if (clipitems.length === 0) continue;
+    const type = clipitems[0][1].startsWith("clipitem-video-") ? "video" : "audio";
+    const n = ++counts[type];
+    clipitems.forEach((m, k) => {
+      where.set(m[1], `${type} ${n} ${k + 1}`);
+      const links = [...m[2].matchAll(/<link>\s*<linkclipref>([^<]+)<\/linkclipref>\s*<mediatype>(\w+)<\/mediatype>\s*<trackindex>(\d+)<\/trackindex>\s*<clipindex>(\d+)<\/clipindex>/g)];
+      items.push({ id: m[1], held: /<name>[^<]*\(held\)<\/name>/.test(m[2]), links: links.map((l) => ({ ref: l[1], at: `${l[2]} ${l[3]} ${l[4]}` })) });
+    });
+  }
+  const tracks = counts.video + counts.audio;
+  const linked = new Map(items.map((i) => [i.id, new Set(i.links.map((l) => l.ref))]));
+  const problems: string[] = [];
+  for (const item of items) {
+    for (const l of item.links) if (where.get(l.ref) !== l.at) problems.push(`${item.id}: its link to ${l.ref} says ${l.at}, it's at ${where.get(l.ref)}`);
+    if (!linked.get(item.id)!.has(item.id)) problems.push(`${item.id}: no link to itself`);
+    const want = item.held ? 1 : tracks;
+    if (item.links.length !== want) problems.push(`${item.id}: ${item.links.length} links, not ${want}`);
+    for (const l of item.links) if (!linked.get(l.ref)?.has(item.id)) problems.push(`${item.id} links ${l.ref}, not back`);
+  }
+  return problems;
+}
+
 /** Each clipitem of an FCP7 XML document's audio tracks, in order: its `start`, `end`, `in` and `out`. */
 export function xmemlSoundClips(xml: string): Array<[number, number, number, number]> {
   return [...xml.matchAll(/<clipitem id="clipitem-audio-\d+">([\s\S]*?)<\/clipitem>/g)].map((m) => {

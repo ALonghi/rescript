@@ -19,6 +19,7 @@ import {
   firstFrameFrom,
   frameLimit,
   HANDOVER_VSYNCS,
+  offFrameGrid,
   pictureDue,
   pictureTarget,
   presentationRough,
@@ -154,6 +155,17 @@ const video = (seq: EditSequence, duration: number, rate: FrameRate = FPS30) => 
   const ft = pictureTarget(fast, { index: 1, offset: 1 }, fastAt, null)!;
   eq([ft.index, ft.start], [2, 10], "a 2× range before a cut: the far side");
   near(frameLimit(fast, ft, fastAt, FPS30), 270 / 30, "nothing from 270 (9 s) on");
+  // Frames off the grid (a variable frame rate's times, a late first frame): any may start anywhere, so the limit
+  // is the end itself, and before a held frame, its middle.
+  assert(!offFrameGrid(20, FPS30) && !offFrameGrid(20.0008, FPS30), "on the grid, to a time base's rounding");
+  assert(!offFrameGrid(0.033, FPS30) && !offFrameGrid((300 * 1001) / 30000, NTSC), "a millisecond time base's 33 ms, NTSC's own");
+  assert(offFrameGrid(20.003, FPS30) && offFrameGrid(20.025, FPS30), "3 or 25 ms past a start: off it");
+  near(frameLimit(fast, ft, fastAt, FPS30, true), 9, "off the grid: the cut's end itself");
+  const offSeq = edit(20, [], [pause(1, 9.405, 0.567)]);
+  const offAt = video(offSeq, 20);
+  const offHold = pictureTarget(offSeq, { index: 0, offset: 1 }, offAt, null)!;
+  near(frameLimit(offSeq, offHold, offAt, FPS30, true), 281.5 / 30 + 1e-6, "off the grid, a pause: nothing starting after its frame's middle");
+  near(frameLimit(tail, end, heldAt, FPS30, true), 824.5 / 30 + 1e-6, "off the grid, the edit's end: the same");
   console.log("tail cut, split copy, 2×: ok");
 }
 
@@ -183,6 +195,17 @@ const video = (seq: EditSequence, duration: number, rate: FrameRate = FPS30) => 
   const inside = pictureTarget(held, { index: 1, offset: 0.1 }, heldHeld, rangeWindow(0, 3.5))!;
   eq([inside.at, inside.start, inside.window], [3.5, 0, true], "in the pause: round again from the start");
   eq(frameLimit(held, inside, heldHeld, FPS30), Infinity, "no limit while a frame's held");
+  // A stretch ending up to a millisecond past a jump ends at the jump (as windowEnd takes it): the review's [0, 5],
+  // then a copy of [1, 2], played over [3, 5.0005]. The piece playing up to it is the recording, not the copy.
+  const withCopy = edit(5, [], [copyInsertion(2, 5, { start: 1, end: 2 })]);
+  const copyAt = video(withCopy, 5);
+  const hair = pictureTarget(withCopy, { index: 0, offset: 3.5 }, copyAt, rangeWindow(3, 5.0005))!;
+  eq([hair.at, hair.start, hair.window], [5, 3, true], "a hair past the copy's start: round again, from the jump");
+  near(frameLimit(withCopy, hair, copyAt, FPS30), 150 / 30, "the recording's end (150) limits, not the copy's (1.033)");
+  const pastCut = edit(20, [{ start: 5, end: 9 }], []);
+  const pastCutAt = video(pastCut, 20);
+  const overCut = pictureTarget(pastCut, { index: 0, offset: 3.5 }, pastCutAt, rangeWindow(3, 5.0005))!;
+  near(frameLimit(pastCut, overCut, pastCutAt, FPS30), 150 / 30, "over a cut: the cut (150) limits, not 9.033 past it");
   console.log("played stretches: ok");
 }
 
@@ -320,6 +343,71 @@ const video = (seq: EditSequence, duration: number, rate: FrameRate = FPS30) => 
   }
   const spread = [...early.entries()].sort((a, b) => a[0] - b[0]).map(([k, v]) => `${k}: ${v}`).join(", ");
   console.log(`against the pipeline: ok (${cases} cases, never late; vsyncs early: ${spread})`);
+}
+
+// --- against the pipeline, frames off the grid: never late -----------------------------------------------
+{
+  // The review's case: a variable frame rate's frames 3–25 ms past their grid starts, and an end just before one of
+  // them. The grid's limit (the next start on it) let that frame through in 644 of 2,040 cases; the element seen
+  // presenting off the grid, the limit is the end itself (frameLimit's offGrid), and nothing is late. The same model
+  // as above, with each frame's own time.
+  const V = 1000 / 60;
+  let cases = 0;
+  let worst = 0;
+  for (const fps of [30, 25, 30000 / 1001]) {
+    const frameS = 1 / fps;
+    for (let seed = 0; seed < 17; seed++) {
+      // Frame k starts 3–25 ms past k/fps (a fixed pseudo-random pattern per seed).
+      const t = (k: number) => k * frameS + 0.003 + 0.022 * (((k * 7919 + seed * 104729) % 1000) / 1000);
+      for (const before of [0.0005, 0.002]) {
+        const stop = t(600) - before;
+        const limit = stop;
+        for (const L of [1, 2, 3]) {
+          for (const phase of [0, 0.25, 0.5, 0.75]) {
+            for (const lag of [0, 1]) {
+              for (const reports of [true, false]) {
+                const firstShow = (k: number) => Math.ceil(((t(k) - t(590)) * 1000) / V + phase);
+                const shownAt = (n: number) => {
+                  let k = 590;
+                  while (firstShow(k + 1) <= n) k++;
+                  return k;
+                };
+                // The first frame from the end on (the one that mustn't show: 600), and when it first shows.
+                let first = 590;
+                while (t(first) < stop) first++;
+                const limitShows = firstShow(first);
+                let acted: number | null = null;
+                for (let n = 0; n < limitShows + 5 && acted === null; n++) {
+                  const k = shownAt(n);
+                  const media = t(590) + ((n - phase) * V) / 1000 - (lag * V) / 1000;
+                  const history: PresentedFrame[] = [];
+                  if (reports) for (let j = Math.max(590, k - 6); j <= k; j++) history.push({ mediaTime: t(j), expectedDisplayTime: firstShow(j) * V, at: firstShow(j) * V });
+                  const due = pictureDue({
+                    now: n * V,
+                    vsync: V,
+                    limit,
+                    currentTime: media,
+                    rate: 1,
+                    presented: history[history.length - 1] ?? null,
+                    frame: frameS,
+                    rough: presentationRough({ intervals: Array(ROUGH_WINDOW).fill(V), reports: history, now: n * V, vsync: V, frame: frameS, rate: 1 }),
+                  });
+                  if (due) acted = n;
+                }
+                if (!reports && L + lag > 3.85) continue;
+                const what = `${fps.toFixed(2)} fps, seed ${seed}, ${before * 1000} ms before, L ${L}, phase ${phase}, lag ${lag}${reports ? "" : ", no reports"}`;
+                assert(acted !== null, `${what}: it goes`);
+                assert(acted + L <= limitShows, `${what}: the picture goes by vsync ${limitShows} (${acted + L})`);
+                worst = Math.max(worst, limitShows - acted - L);
+                cases++;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  console.log(`against the pipeline off the grid: ok (${cases} cases, never late, at most ${worst} vsyncs early)`);
 }
 
 // --- the vsync estimate ---------------------------------------------------------------------------

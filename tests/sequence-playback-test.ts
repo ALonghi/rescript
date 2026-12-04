@@ -138,6 +138,12 @@ eq(
   eq(stoppedSync(inPause, inPause, el(1.9833), 1.95), "follow", "in a pause, the element elsewhere: back on its frame");
   eq(stoppedSync(inPause, inPause, el(1.95), 1.95), "stay", "on its frame: nothing to do");
   eq(stoppedSync(at(6.5, { id: 2, offset: 0.5 }), at(6.5, { id: 2, offset: 0.5 }), el(9), 6.5), "follow", "in a copy too");
+  // At the edit's end the element shows its last frame, not the playhead's own time: an edit before it can change
+  // that frame without moving the playhead (the review's 26.99 s end, its last frame from 26.9833 to 26.95): follow,
+  // never pull the playhead off the end.
+  const atEnd = at(26.99);
+  eq(stoppedSync(atEnd, atEnd, el(26.9833), 26.95), "follow", "at the end, the last frame changed: onto the new one");
+  eq(stoppedSync(atEnd, atEnd, el(26.95), 26.95), "stay", "on it: nothing to do");
   // An element just mounted (the preview mounted again) is at 0: it goes to the playhead, not the playhead to 0.
   eq(stoppedSync(onRecording, null, el(0), 5), "follow", "a new element follows the playhead");
   eq(stoppedSync(inPause, null, el(0), 1.95), "follow", "in a pause too, onto its frame");

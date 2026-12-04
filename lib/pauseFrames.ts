@@ -46,8 +46,8 @@ export type GridSource = Pick<VideoExportOptions, "frameRate" | "duration" | "pi
  * by piece index: what the export renders through that pause, the grid's
  * own frame, its middle, and the moment its caption is from. At the
  * sequence's length (one past its last piece), the frame the export ends
- * on: the last range's last, where the preview's element waits once the edit
- * is over (lib/sequencePlayback.ts `HeldAt`).
+ * on: the last one it renders, where the preview's element waits once the
+ * edit is over (lib/sequencePlayback.ts `HeldAt`).
  */
 export function heldFrames(seq: EditSequence, source: GridSource): Map<number, HeldFrame> {
   const held = new Map<number, HeldFrame>();
@@ -64,9 +64,14 @@ export function heldFrames(seq: EditSequence, source: GridSource): Map<number, H
     const first = place.held === "first";
     held.set(i, at(first ? firstSourceFrame(grid, s) : lastSourceFrame(grid, s), place.range, first ? 0 : s.frames - 1));
   });
-  const last = grid.segments.length - 1;
+  // The edit's end: the last frame the export renders, from the last segment that renders any (a final range
+  // shorter than half a frame gets none, and the export ends on the one before it) — its own last, or its
+  // pause's, or, a pause opening the edit all it has, its first.
+  let last = grid.segments.length - 1;
+  while (last > 0 && grid.segments[last].lead + grid.segments[last].frames + grid.segments[last].hold === 0) last--;
   const s = grid.segments[last];
-  held.set(seq.pieces.length, at(lastSourceFrame(grid, s), last, s.frames - 1));
+  const own = s.frames > 0 || s.hold > 0;
+  held.set(seq.pieces.length, at(own ? lastSourceFrame(grid, s) : firstSourceFrame(grid, s), last, own ? s.frames - 1 : 0));
   return held;
 }
 

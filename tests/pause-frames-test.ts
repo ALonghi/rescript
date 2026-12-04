@@ -288,6 +288,19 @@ function checkAgainstGrid(seq: EditSequence, source: GridSource, what: string): 
   const pauseAt = holdTimes(pauseEnd, heldFrames(pauseEnd, { frameRate: FPS30, duration: 10 }));
   near(pauseAt(pauseEnd.pieces.length), pauseAt(1), "an edit ending in a pause ends on its frame");
   eq(nextJump(pauseEnd, 1, pauseAt), null, "nothing to wait on after it");
+  // A final range under half a frame renders nothing (the review's: [5, 9.99] cut from 10 s, a 10 ms tail): the export
+  // ends on the frame before it, 149, and so does the preview, caption and all; never the tail's own frame, 299.
+  for (const [cut, rate] of [[{ start: 5, end: 9.99 }, FPS30], [{ start: 5, end: 9.995 }, NTSC], [{ start: 4.2, end: 9.99 }, FPS30]] as const) {
+    const sliver = edit(10, [cut], []);
+    const source = { frameRate: rate, duration: 10 };
+    const ranges = exportLayout(sliver).ranges;
+    const grid = exportGrid(ranges, source);
+    eq(grid.segments[grid.segments.length - 1].frames, 0, `(${cut.start}–${cut.end}: the tail renders no frame)`);
+    const rendered = gridSourceFrames(grid);
+    const end = heldFrames(sliver, source).get(sliver.pieces.length)!;
+    eq(end.frame, rendered[rendered.length - 1], `${cut.start}–${cut.end}: the edit ends on the export's last frame`);
+    near(end.moment, captionMoments(grid, ranges)(grid.frames - 1), `${cut.start}–${cut.end}: with its caption`);
+  }
   // Sound alone: no frame. The element ends where its media does, as ever.
   const sound = holdTimes(copyEnd, null);
   near(shownTime(copyEnd, inCopy, sound), copy.end, "sound alone: the copy's end");

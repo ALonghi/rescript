@@ -52,9 +52,10 @@ const STOPPED_EPS = 0.005;
  * as with an element just mounted, which is at 0.
  * - "follow": seek the element to `want`. A playhead the element hasn't
  *   shown yet; one the store moved without seeking it (an edit or an undo
- *   took away the copy it was in); and one inside a pause or a copy, whose
- *   frame is the playhead's to say (an edit can change the frame a pause
- *   holds).
+ *   took away the copy it was in); and one whose frame is the playhead's to
+ *   say, not its own time: inside a pause or a copy, or at the edit's end,
+ *   on its last frame (an edit can change the frame a pause holds, or the
+ *   edit's last, without moving the playhead).
  * - "mirror": the element was moved by something else (a seek on it): the
  *   store's playhead goes there.
  * - "stay": it shows the playhead, or is still seeking.
@@ -66,7 +67,8 @@ export function stoppedSync(
   want: number
 ): "follow" | "mirror" | "stay" {
   if (el.seeking || Math.abs(want - el.currentTime) <= STOPPED_EPS) return "stay";
-  if (written === null || !samePlayhead(head, written) || head.insertPlayhead) return "follow";
+  const derived = Boolean(head.insertPlayhead) || Math.abs(want - head.currentTime) > STOPPED_EPS;
+  if (written === null || !samePlayhead(head, written) || derived) return "follow";
   return "mirror";
 }
 

@@ -7,6 +7,7 @@ import type { FrameRate } from "@/lib/exportArgs";
 import { selectHoldTimes, selectPictureRate } from "@/lib/pauseFrames";
 import {
   frameLimit,
+  offFrameGrid,
   pictureDue,
   pictureTarget,
   presentationRough,
@@ -71,6 +72,12 @@ interface PlayerState {
   picture: Slot;
   /** Each element's latest presented frames, oldest first, where the browser reports them (requestVideoFrameCallback). */
   presented: [PresentedFrame[], PresentedFrame[]];
+  /**
+   * The media each element was seen presenting a frame off the picture's
+   * frame grid (`offFrameGrid`), and that grid: its frames start anywhere.
+   * Only for that grid: the rate is a fallback until the media's is read.
+   */
+  offGrid: [OffGrid | null, OffGrid | null];
   /** The latest intervals between animation frames (ms), and the last one's time: the vsync estimate. */
   intervals: number[];
   lastFrame: number | null;
@@ -78,6 +85,17 @@ interface PlayerState {
   ownPause: WeakSet<HTMLMediaElement>;
   /** The retake audition seen playing (vs. still starting). */
   retake: RetakePreview | null;
+}
+
+/** Media seen presenting frames off the grid of `rate` (lib/pictureHandover.ts `offFrameGrid`). */
+interface OffGrid {
+  src: string;
+  rate: FrameRate;
+}
+
+/** Whether `el`'s media was seen presenting frames off `grid`. */
+function seenOffGrid(p: PlayerState, el: HTMLMediaElement, grid: FrameRate): boolean {
+  return p.offGrid.some((o) => o !== null && o.src === el.currentSrc && o.rate.num === grid.num && o.rate.den === grid.den);
 }
 
 /**
@@ -347,7 +365,7 @@ function earlyPicture(p: PlayerState, c: Tick, spot: SequenceSpot, el: HTMLMedia
   const due = pictureDue({
     now: c.now,
     vsync,
-    limit: frameLimit(c.seq, target, c.heldAt, c.grid),
+    limit: frameLimit(c.seq, target, c.heldAt, c.grid, seenOffGrid(p, el, c.grid)),
     currentTime: el.currentTime,
     rate,
     presented: reports[reports.length - 1] ?? null,
@@ -500,9 +518,12 @@ function tick(p: PlayerState, now: number): void {
  */
 function watchFrames(p: PlayerState, slot: Slot, el: HTMLMediaElement): void {
   p.presented[slot] = [];
+  p.offGrid[slot] = null;
   if (!(el instanceof HTMLVideoElement) || typeof el.requestVideoFrameCallback !== "function") return;
   const onFrame = (now: number, meta: VideoFrameCallbackMetadata) => {
     if (p.els[slot] !== el) return;
+    const grid = selectPictureRate(useEditorStore.getState());
+    if (grid && el.currentSrc && offFrameGrid(meta.mediaTime, grid)) p.offGrid[slot] = { src: el.currentSrc, rate: grid };
     const reports = p.presented[slot];
     reports.push({ mediaTime: meta.mediaTime, expectedDisplayTime: meta.expectedDisplayTime, at: now });
     if (reports.length > ROUGH_WINDOW) reports.shift();
@@ -571,6 +592,7 @@ export function useSequencePlayer() {
     parked: null,
     picture: 0,
     presented: [[], []],
+    offGrid: [null, null],
     intervals: [],
     lastFrame: null,
     ownPause: new WeakSet(),
