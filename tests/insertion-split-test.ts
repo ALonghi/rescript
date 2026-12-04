@@ -15,12 +15,12 @@
  *   own, P growing the half it's in, and joining back.
  * Run: bun tests/insertion-split-test.ts
  */
-import { captionScripts } from "../lib/captionReaders";
+import { captionScript } from "../lib/captionFrames";
 import { buildCaptionTrack, captionBurnIn } from "../lib/captionTrack";
 import { DEFAULT_CAPTION_SETTINGS } from "../lib/captionStyle";
 import { editClock, trackClock } from "../lib/clocks";
 import { getCutRanges, getKeepRanges } from "../lib/edits";
-import { buildAudioExport, buildVideoExport, type HeldRange } from "../lib/exportArgs";
+import { buildAudioExport, buildVideoExport, exportGrid, type HeldRange } from "../lib/exportArgs";
 import { WASM_ENCODER_TUNING } from "../lib/ffmpeg";
 import { copyInsertion, MIN_COPY_S, MIN_PAUSE_S, normalizeInsertions, placeInsertions } from "../lib/insertions";
 import { canSplitInsertion, insertionSplits, joinable, joinInsertions, splitHalves, splitInsertion } from "../lib/insertionSplit";
@@ -247,7 +247,8 @@ const pause = (id: number, at: number, duration: number): Insertion => ({ id, at
   const style = DEFAULT_CAPTION_SETTINGS.style;
   const frame = { width: 1280, height: 720 };
   same(buildCaptionTrack(words, cuts, style, frame, placedAfter, rates).cues, buildCaptionTrack(words, cuts, style, frame, placedBefore, rates).cues, "the caption cues");
-  const burn = (placed: typeof placedBefore, ranges: HeldRange[]) => captionScripts(captionBurnIn(words, cuts, style, frame, placed, rates)!, ranges);
+  const burn = (placed: typeof placedBefore, ranges: HeldRange[]) =>
+    captionScript(captionBurnIn(words, cuts, style, frame, placed, rates)!, ranges, exportGrid(ranges, { frameRate: { num: 25, den: 1 } }));
   exact(burn(placedAfter, rangesAfter), burn(placedBefore, rangesBefore), "the burned-in caption scripts");
 
   // Chapters and every interchange file.

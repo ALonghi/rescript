@@ -19,9 +19,9 @@ import {
   type ReaderAudio,
 } from "./audio/exportGraph";
 import { MEASURE_INSTANCE, trialInstance } from "./audio/loudness";
-import { captionLayers } from "./captionReaders";
+import { frameClockBurn } from "./captionFrames";
 import { assignReaders, readerInputArgs, seekArgs, type ReaderPlan } from "./exportReaders";
-import { frameGrid, toMs } from "./frameGrid";
+import { frameGrid, toMs, type FrameGrid } from "./frameGrid";
 import { gridVideoParts, type VideoSource } from "./videoGraph";
 
 /** Same shape as `TimeRange` in ./types: [start, end) in original media seconds. */
@@ -334,16 +334,8 @@ export function frameRateArgs(rate: FrameRate | null | undefined): string[] {
 
 /** Where an engine put the caption files, as paths its ffmpeg can open. */
 export interface CaptionFiles {
-  /** The first caption layer's ASS script (`buildCaptionAss`), on the first reader's clock (source time). */
+  /** The ASS script (lib/captionFrames.ts `captionScript`), timed by the frames of the render it's burned onto. */
   assPath: string;
-  /**
-   * The other layers' scripts, in order (`captionLayers` and
-   * `captionScripts`, lib/captionReaders.ts), each on its reader's clock: an
-   * edit that plays the source out of order reads it more than once
-   * (lib/exportReaders.ts), and a reader given ranges that overlap in the
-   * source burns a script for each layer of them.
-   */
-  layerAssPaths?: readonly string[];
   /** Directory holding the caption font files. */
   fontsDir: string;
   /**
@@ -366,11 +358,11 @@ export function escapeFilterValue(value: string): string {
 }
 
 /**
- * The libass filter that burns `captions` in. It runs on the source frames,
- * ahead of the trims: caption times are original-media times, and each
- * caption then stays on exactly the frames it was spoken over, wherever the
- * frame grid (lib/frameGrid.ts) puts them — a copy carries its own captions,
- * a slowed range holds each one as long as its words take.
+ * The libass filter that burns `captions` in. It runs on the finished frames
+ * (lib/captionFrames.ts `frameClockBurn`), each of which shows the caption
+ * of the moment its picture is from: a copy carries its own captions, a
+ * slowed range holds each one as long as its words take, a pause holds the
+ * frame before it, caption and all.
  */
 export function captionFilter({ assPath, fontsDir, displaySize }: CaptionFiles): string {
   const size = `${Math.round(displaySize.width)}x${Math.round(displaySize.height)}`;
@@ -440,34 +432,24 @@ function chapterArgs(layout: InputLayout, chaptersPath: string | null | undefine
   };
 }
 
+/** Where each range's frames come from (lib/videoGraph.ts): its reader's video. */
+function videoSources(plan: ReaderPlan, layout: InputLayout): (i: number) => VideoSource {
+  return (i) => ({ label: `[${layout.readers[plan.of[i]].source}:v]`, seekMs: toMs(plan.readers[plan.of[i]].seek) });
+}
+
 /**
- * Where each range's frames come from (lib/videoGraph.ts): its reader's,
- * through the caption script of its layer (lib/captionReaders.ts
- * `captionLayers`) when there are captions. A reader's frames go to each of
- * its layers, so a stretch of the source two of its ranges play carries each
- * one's captions only. Pushes the caption filters onto `parts`.
+ * The frame grid a video export of `keepRanges` with `options` renders on
+ * (lib/frameGrid.ts): its rate, and the frames of the source's picture —
+ * to where it ends (lib/pictureEnd.ts), or to the source's duration where
+ * that isn't known. What its frames show, what its progress counts, and what
+ * its burned-in captions are timed by (lib/captionFrames.ts), which have to
+ * agree.
  */
-function videoSources(
-  ranges: readonly HeldRange[],
-  plan: ReaderPlan,
-  layout: InputLayout,
-  captions: CaptionFiles | null,
-  parts: string[]
-): (i: number) => VideoSource {
-  const labels: string[] = ranges.map((_, i) => `[${layout.readers[plan.of[i]].source}:v]`);
-  if (captions) {
-    const scripts = [captions.assPath, ...(captions.layerAssPaths ?? [])];
-    const layers = captionLayers(ranges, plan);
-    layers.forEach(({ reader, ranges: mine }, k) => {
-      const assPath = scripts[k];
-      if (!assPath) return;
-      // One script: the label it has always had.
-      const out = layers.length === 1 ? "[cap]" : `[cap${k}]`;
-      parts.push(`[${layout.readers[reader].source}:v]${captionFilter({ ...captions, assPath })}${out}`);
-      for (const i of mine) labels[i] = out;
-    });
-  }
-  return (i) => ({ label: labels[i], seekMs: toMs(plan.readers[plan.of[i]].seek) });
+export function exportGrid(
+  keepRanges: readonly HeldRange[],
+  { frameRate = null, duration = Infinity, pictureEnd = null }: VideoExportOptions = {}
+): FrameGrid {
+  return frameGrid(keepRanges, exportGridRate(frameRate), pictureEnd ?? duration);
 }
 
 /**
@@ -478,21 +460,15 @@ function videoSources(
  * plays every range for its exact length, so the two never drift apart.
  * `withAudio: false` renders a silent source, whose missing [0:a] would
  * otherwise fail the whole filtergraph. `captions` burns in a subtitle
- * script (see {@link captionFilter}). `audio` adds the gain envelope,
+ * script made for the export's grid ({@link exportGrid}; see
+ * {@link captionFilter}). `audio` adds the gain envelope,
  * loudness gain and limiter (lib/audio/exportGraph.ts); every cut gets a
  * 5 ms fade either way. `sources` has the source's path (for an edit that
  * plays it out of order) and the chapters to write.
  */
 export function buildVideoExport(
   keepRanges: HeldRange[],
-  {
-    withAudio = true,
-    format = "mp4",
-    resolution = "original",
-    frameRate = null,
-    duration = Infinity,
-    pictureEnd = null,
-  }: VideoExportOptions = {},
+  options: VideoExportOptions = {},
   {
     x264Preset = "ultrafast",
     h264Encoder = "libx264",
@@ -503,13 +479,15 @@ export function buildVideoExport(
   audio: AudioGraph = UNPROCESSED_AUDIO,
   sources: ExportSources = {}
 ): ExportPlan {
+  const { withAudio = true, format = "mp4", resolution = "original", frameRate = null } = options;
   const scale = scaleFilter(resolution);
   const plan = assignReaders(keepRanges);
   const layout = inputLayout(keepRanges, plan, withAudio ? audio : null, sources.sourcePath);
-  const parts: string[] = [];
-  const videoFrom = videoSources(keepRanges, plan, layout, captions, parts);
-  const grid = frameGrid(keepRanges, exportGridRate(frameRate), pictureEnd ?? duration);
-  parts.push(...gridVideoParts(grid, videoFrom, "[outv]", PACING));
+  // The options whole, as the caption script's grid gets them: the two have to agree.
+  const grid = exportGrid(keepRanges, options);
+  const parts = gridVideoParts(grid, videoSources(plan, layout), captions ? "[gridv]" : "[outv]", PACING);
+  // Captions on the finished frames (lib/captionFrames.ts), before any scaling: the script is laid out on the source's frame.
+  if (captions) parts.push(`[gridv]${frameClockBurn(captionFilter(captions), grid.rate)}[outv]`);
   let filter = parts.join(";");
   if (withAudio) filter += `;${audioOnlyGraph(keepRanges, audio, "[outa]", plan, layout)}`;
   const videoMap = scale ? "[vout]" : "[outv]";

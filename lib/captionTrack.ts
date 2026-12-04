@@ -9,7 +9,7 @@
  * section played twice (a duplicate) is captioned twice, each copy grouped
  * with what plays around it; speed shortens or lengthens captions with the
  * words. The preview shows cues by the playhead's edited time; the export
- * maps them back onto each of its readers' frames (lib/captionReaders.ts).
+ * times them by the frames of its render (lib/captionFrames.ts).
  */
 import {
   buildCues,

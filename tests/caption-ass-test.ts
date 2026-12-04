@@ -4,7 +4,7 @@
  * caption request, the export filtergraph (lib/exportArgs.ts), and — end to
  * end — real renders through both engines' libass:
  *
- * - the bundled native ffmpeg, exactly as electron/media.ts runs it (skipped
+ * - the bundled native ffmpeg, exactly as electron/exportRender.ts runs it (skipped
  *   when the binary hasn't been fetched: `bun run fetch:ffmpeg --host`);
  * - the ffmpeg.wasm core the web export uses, with the files laid out the way
  *   lib/ffmpeg.ts writes them.
@@ -32,12 +32,13 @@ import {
 } from "../lib/captionAss";
 import { CAPTION_FONTS, CAPTION_PRESETS, type CaptionStyle } from "../lib/captionStyle";
 import { captionBurnIn } from "../lib/captionTrack";
-import { captionScripts } from "../lib/captionReaders";
+import { captionScript } from "../lib/captionFrames";
 import { getCutRanges, getKeepRanges, originalToEdited } from "../lib/edits";
 import {
   buildVideoExport,
   captionFilter,
   escapeFilterValue,
+  exportGrid,
   parseVideoFrameRate,
 } from "../lib/exportArgs";
 import { parseExportRequest } from "../lib/exportRequest";
@@ -227,8 +228,8 @@ function filterGraphTests() {
     displaySize: { width: 1920, height: 1080 },
   };
   const one = buildVideoExport([{ start: 1, end: 2 }], { withAudio: false }, {}, files);
-  // Captions on the source's frames, ahead of everything the frame grid does with them (lib/videoGraph.ts).
-  eq(one.filter, "[0:v]ass=filename=captions.ass:fontsdir=fonts:original_size=1920x1080[cap];[cap]fps=30/1:start_time=0[gc0];[gc0]trim=start=1.000000:end=2.100000,tpad=stop_mode=clone:stop_duration=1.166667,setpts='st(0,0+ceil((2*round(T*30/1)-61)/2));round((if(lte(ld(0),0),0,if(gte(ld(0),30),ld(0)+0,ld(0)))-30)*1/(30*TB))',trim=end=0.033333[gv0];[gv0]split=2[gv0a][gv0b];[gv0b]trim=end_frame=1,setpts=PTS-10/TB[glead];anullsrc=r=100000:cl=mono:n=65535:d=1.000000[gs0];anullsrc=r=100000:cl=mono:n=65535:d=0.000000[gs1];[glead][gs0][gv0a][gs1]concat=n=2:v=1:a=1[gvcat][gpace];[gvcat]fps=30/1:start_time=0,tpad=stop_mode=clone:stop=30,trim=end_frame=30[outv]", "one range: captions on the source");
+  // Captions on the finished frames, after the frame grid (lib/videoGraph.ts), on their frame clock (lib/captionFrames.ts).
+  eq(one.filter, "[0:v]fps=30/1:start_time=0[gc0];[gc0]trim=start=1.000000:end=2.100000,tpad=stop_mode=clone:stop_duration=1.166667,setpts='st(0,0+ceil((2*round(T*30/1)-61)/2));round((if(lte(ld(0),0),0,if(gte(ld(0),30),ld(0)+0,ld(0)))-30)*1/(30*TB))',trim=end=0.033333[gv0];[gv0]split=2[gv0a][gv0b];[gv0b]trim=end_frame=1,setpts=PTS-10/TB[glead];anullsrc=r=100000:cl=mono:n=65535:d=1.000000[gs0];anullsrc=r=100000:cl=mono:n=65535:d=0.000000[gs1];[glead][gs0][gv0a][gs1]concat=n=2:v=1:a=1[gvcat][gpace];[gvcat]fps=30/1:start_time=0,tpad=stop_mode=clone:stop=30,trim=end_frame=30[gridv];[gridv]settb=1/200,setpts=2*N+1,ass=filename=captions.ass:fontsdir=fonts:original_size=1920x1080,settb=1/30,setpts=N[outv]", "one range: captions on the finished frames");
   const two = buildVideoExport(
     [
       { start: 0, end: 1.5 },
@@ -238,9 +239,9 @@ function filterGraphTests() {
     {},
     files
   );
-  eq(two.filter, "[0:v]ass=filename=captions.ass:fontsdir=fonts:original_size=1920x1080[cap];[cap]fps=30/1:start_time=0[gc0];[gc0]segment=timestamps=2.233333[gr0][gr1];[gr0]select='between(t,-0.016667,1.483333)',setpts='st(0,0+ceil((2*round(T*30/1)-1)/2));round((if(lte(ld(0),0),0,ld(0))-45)*1/(30*TB))'[gv0];[gr1]trim=start=2.233333:end=4.100000,tpad=stop_mode=clone:stop_duration=1.933333,setpts='st(0,0+ceil((2*round(T*30/1)-135)/2));round((if(lte(ld(0),0),0,if(gte(ld(0),53),ld(0)+0,ld(0)))-53)*1/(30*TB))',trim=end=0.033333[gv1];[gv0]split=2[gv0a][gv0b];[gv0b]trim=end_frame=1,setpts=PTS-10/TB[glead];anullsrc=r=100000:cl=mono:n=65535:d=1.500000[gs0];anullsrc=r=100000:cl=mono:n=65535:d=1.766670[gs1];anullsrc=r=100000:cl=mono:n=65535:d=0.000000[gs2];[glead][gs0][gv0a][gs1][gv1][gs2]concat=n=3:v=1:a=1[gvcat][gpace];[gvcat]fps=30/1:start_time=0,tpad=stop_mode=clone:stop=98,trim=end_frame=98[outv];[0:a]asetnsamples=n=48000:p=0,asplit=2[seg0][seg1];[seg0]atrim=start=0.000:end=1.500,apad=whole_dur=1.5000,asetpts=N/SR/TB,afade=t=in:d=0.0050,afade=t=out:st=1.4950:d=0.0050[a0];[seg1]atrim=start=2.250:end=4.000,apad=whole_dur=1.7500,asetpts=N/SR/TB,afade=t=in:d=0.0050,afade=t=out:st=1.7450:d=0.0050[a1];[a0][a1]concat=n=2:v=0:a=1[outa];[outv]scale=w='trunc(iw*min(1,720/min(iw,ih))/2)*2':h='trunc(ih*min(1,720/min(iw,ih))/2)*2'[vout]", "several ranges: one captioned source routed to its ranges; scale at the end as before");
+  eq(two.filter, "[0:v]fps=30/1:start_time=0[gc0];[gc0]segment=timestamps=2.233333[gr0][gr1];[gr0]select='between(t,-0.016667,1.483333)',setpts='st(0,0+ceil((2*round(T*30/1)-1)/2));round((if(lte(ld(0),0),0,ld(0))-45)*1/(30*TB))'[gv0];[gr1]trim=start=2.233333:end=4.100000,tpad=stop_mode=clone:stop_duration=1.933333,setpts='st(0,0+ceil((2*round(T*30/1)-135)/2));round((if(lte(ld(0),0),0,if(gte(ld(0),53),ld(0)+0,ld(0)))-53)*1/(30*TB))',trim=end=0.033333[gv1];[gv0]split=2[gv0a][gv0b];[gv0b]trim=end_frame=1,setpts=PTS-10/TB[glead];anullsrc=r=100000:cl=mono:n=65535:d=1.500000[gs0];anullsrc=r=100000:cl=mono:n=65535:d=1.766670[gs1];anullsrc=r=100000:cl=mono:n=65535:d=0.000000[gs2];[glead][gs0][gv0a][gs1][gv1][gs2]concat=n=3:v=1:a=1[gvcat][gpace];[gvcat]fps=30/1:start_time=0,tpad=stop_mode=clone:stop=98,trim=end_frame=98[gridv];[gridv]settb=1/200,setpts=2*N+1,ass=filename=captions.ass:fontsdir=fonts:original_size=1920x1080,settb=1/30,setpts=N[outv];[0:a]asetnsamples=n=48000:p=0,asplit=2[seg0][seg1];[seg0]atrim=start=0.000:end=1.500,apad=whole_dur=1.5000,asetpts=N/SR/TB,afade=t=in:d=0.0050,afade=t=out:st=1.4950:d=0.0050[a0];[seg1]atrim=start=2.250:end=4.000,apad=whole_dur=1.7500,asetpts=N/SR/TB,afade=t=in:d=0.0050,afade=t=out:st=1.7450:d=0.0050[a1];[a0][a1]concat=n=2:v=0:a=1[outa];[outv]scale=w='trunc(iw*min(1,720/min(iw,ih))/2)*2':h='trunc(ih*min(1,720/min(iw,ih))/2)*2'[vout]", "several ranges: captions once, on the joined frames; scale after them");
   eq(two.streamArgs, ["-map", "[vout]", "-map", "[outa]", "-map_chapters", "-1"], "maps unchanged");
-  eq(buildVideoExport([{ start: 0, end: 1 }]).filter, "[0:v]fps=30/1:start_time=0[gc0];[gc0]trim=start=0.000000:end=1.100000,tpad=stop_mode=clone:stop_duration=1.166667,setpts='st(0,0+ceil((2*round(T*30/1)-1)/2));round((if(lte(ld(0),0),0,if(gte(ld(0),30),ld(0)+0,ld(0)))-30)*1/(30*TB))',trim=end=0.033333[gv0];[gv0]split=2[gv0a][gv0b];[gv0b]trim=end_frame=1,setpts=PTS-10/TB[glead];anullsrc=r=100000:cl=mono:n=65535:d=1.000000[gs0];anullsrc=r=100000:cl=mono:n=65535:d=0.000000[gs1];[glead][gs0][gv0a][gs1]concat=n=2:v=1:a=1[gvcat][gpace];[gvcat]fps=30/1:start_time=0,tpad=stop_mode=clone:stop=30,trim=end_frame=30[outv];[0:a]atrim=start=0.000:end=1.000,apad=whole_dur=1.0000,asetpts=N/SR/TB,afade=t=in:d=0.0050,afade=t=out:st=0.9950:d=0.0050[a0];[a0]concat=n=1:v=0:a=1[outa]", "no captions: the source's frames straight in");
+  eq(buildVideoExport([{ start: 0, end: 1 }]).filter, "[0:v]fps=30/1:start_time=0[gc0];[gc0]trim=start=0.000000:end=1.100000,tpad=stop_mode=clone:stop_duration=1.166667,setpts='st(0,0+ceil((2*round(T*30/1)-1)/2));round((if(lte(ld(0),0),0,if(gte(ld(0),30),ld(0)+0,ld(0)))-30)*1/(30*TB))',trim=end=0.033333[gv0];[gv0]split=2[gv0a][gv0b];[gv0b]trim=end_frame=1,setpts=PTS-10/TB[glead];anullsrc=r=100000:cl=mono:n=65535:d=1.000000[gs0];anullsrc=r=100000:cl=mono:n=65535:d=0.000000[gs1];[glead][gs0][gv0a][gs1]concat=n=2:v=1:a=1[gvcat][gpace];[gvcat]fps=30/1:start_time=0,tpad=stop_mode=clone:stop=30,trim=end_frame=30[outv];[0:a]atrim=start=0.000:end=1.000,apad=whole_dur=1.0000,asetpts=N/SR/TB,afade=t=in:d=0.0050,afade=t=out:st=0.9950:d=0.0050[a0];[a0]concat=n=1:v=0:a=1[outa]", "no captions: no burn");
   eq(escapeFilterValue("C:/x"), "C\\\\:/x", "colon escaped at both levels");
   eq(escapeFilterValue("a'b"), "a\\\\\\'b", "quote escaped at both levels");
   eq(escapeFilterValue("[x],y;z"), "\\[x\\]\\,y\\;z", "graph specials escaped");
@@ -403,10 +404,11 @@ async function nativeRender(bin: string, dir: string) {
   const src = makeSource(bin, dir);
   // A job directory with every character the filtergraph would choke on.
   const jobDir = join(dir, "job dir 'quoted' [x], y; z:w");
+  const options = { withAudio: true, frameRate: RATE, duration: DURATION };
   const job = await prepareCaptionJob(jobDir, burnIn, resolveCaptionFontsDir({
     packaged: false, resourcesPath: "", repoRoot: root,
-  }), keeps);
-  const plan = buildVideoExport(keeps, { withAudio: true, frameRate: RATE }, { x264Preset: "veryfast" }, job.files);
+  }), keeps, options);
+  const plan = buildVideoExport(keeps, options, { x264Preset: "veryfast" }, job.files);
   const graph = join(dir, "graph.txt");
   writeFileSync(graph, plan.filter);
   const out = join(dir, "native.mp4");
@@ -450,8 +452,9 @@ async function wasmRender(dir: string, grabber: string) {
   core.FS.writeFile("/input_video", readFileSync(join(dir, "src.mp4")));
   core.FS.mkdir("/caption-fonts");
   core.FS.writeFile(`/caption-fonts/${font.file}`, readFileSync(join(root, "assets", "caption-fonts", font.file)));
-  core.FS.writeFile("/captions.ass", new TextEncoder().encode(captionScripts(burnIn, keeps)[0]));
-  const plan = buildVideoExport(keeps, { withAudio: true, frameRate: RATE }, {}, {
+  const options = { withAudio: true, frameRate: RATE, duration: DURATION };
+  core.FS.writeFile("/captions.ass", new TextEncoder().encode(captionScript(burnIn, keeps, exportGrid(keeps, options))));
+  const plan = buildVideoExport(keeps, options, {}, {
     assPath: "/captions.ass",
     fontsDir: "/caption-fonts",
     displaySize: burnIn.track.frame,

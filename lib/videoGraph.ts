@@ -6,10 +6,9 @@
  *
  * Nothing is left to an ffmpeg's own rounding:
  *
- * - Each source (a reader, lib/exportReaders.ts, or a reader through one
- *   layer of captions) first gets a frame for every grid frame, on the
- *   source's own clock: a reader opened at a seek is moved back to the
- *   source's time, and `fps` gives each grid frame from where it
+ * - Each source (a reader, lib/exportReaders.ts) first gets a frame for every
+ *   grid frame, on the source's own clock: a reader opened at a seek is moved
+ *   back to the source's time, and `fps` gives each grid frame from where it
  *   starts the source frame on screen there, however long before that frame
  *   was stored — a screen recording only stores one when the picture changes,
  *   a phone under load skips some. Each range then finds the frame its first
@@ -73,7 +72,7 @@ function mapped(s: GridSegment, j: number): number {
 
 /** Where a range's frames come from. */
 export interface VideoSource {
-  /** The frames' label: a reader's stream, or a caption layer's output. */
+  /** The frames' label: a reader's video stream. */
   label: string;
   /** The reader's seek, in milliseconds: its clock's zero in the source. */
   seekMs: number;

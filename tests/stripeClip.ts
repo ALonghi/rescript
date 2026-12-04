@@ -62,7 +62,7 @@ function storedNumbers(bin: string, file: string): number[] {
 }
 
 /** Each stored frame's presentation time in seconds, in display order (from `framemd5`). */
-function storedTimes(bin: string, file: string): number[] {
+export function storedTimes(bin: string, file: string): number[] {
   const text = spawnSync(bin, ["-v", "error", "-i", file, "-map", "0:v", "-fps_mode", "passthrough", "-f", "framemd5", "-"], {
     encoding: "utf8",
     maxBuffer: 1 << 30,

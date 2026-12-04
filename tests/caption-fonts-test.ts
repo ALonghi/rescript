@@ -48,7 +48,8 @@ import {
   splitLongWords,
   unsupportedCaptionChars,
 } from "../lib/captionTrack";
-import { buildVideoExport } from "../lib/exportArgs";
+import { buildVideoExport, exportGrid } from "../lib/exportArgs";
+import { captionScript } from "../lib/captionFrames";
 import {
   nativeExportArgs,
   prepareCaptionJob,
@@ -356,10 +357,11 @@ async function renderTests() {
     const keeps = [{ start: 0, end: 2 }];
 
     // Native, as electron/media.ts runs it.
+    const options = { withAudio: false, duration: 2 };
     const job = await prepareCaptionJob(join(dir, "job"), burnIn, resolveCaptionFontsDir({
       packaged: false, resourcesPath: "", repoRoot: root,
-    }), keeps);
-    const plan = buildVideoExport(keeps, { withAudio: false }, { x264Preset: "veryfast" }, job.files);
+    }), keeps, options);
+    const plan = buildVideoExport(keeps, options, { x264Preset: "veryfast" }, job.files);
     const graph = join(dir, "graph.txt");
     writeFileSync(graph, plan.filter);
     const out = join(dir, "native.mp4");
@@ -385,8 +387,8 @@ async function renderTests() {
     for (const file of captionFontFiles(burnIn)) {
       core.FS.writeFile(`/caption-fonts/${file}`, readFileSync(join(fontsDir, file)));
     }
-    core.FS.writeFile("/captions.ass", new TextEncoder().encode(buildCaptionAss(burnIn)));
-    const wasmPlan = buildVideoExport(keeps, { withAudio: false }, {}, {
+    core.FS.writeFile("/captions.ass", new TextEncoder().encode(captionScript(burnIn, keeps, exportGrid(keeps, options))));
+    const wasmPlan = buildVideoExport(keeps, options, {}, {
       assPath: "/captions.ass", fontsDir: "/caption-fonts", displaySize: burnIn.track.frame,
     });
     const code = core.exec("-i", "input_video", "-filter_complex", wasmPlan.filter,
@@ -401,8 +403,8 @@ async function renderTests() {
     const latinOnly = join(dir, "latin-fonts");
     mkdirSync(latinOnly);
     copyFileSync(join(fontsDir, CAPTION_FONTS.inter.file), join(latinOnly, CAPTION_FONTS.inter.file));
-    const bare = await prepareCaptionJob(join(dir, "job-bare"), burnIn, latinOnly, keeps);
-    const barePlan = buildVideoExport(keeps, { withAudio: false }, {}, bare.files);
+    const bare = await prepareCaptionJob(join(dir, "job-bare"), burnIn, latinOnly, keeps, options);
+    const barePlan = buildVideoExport(keeps, options, {}, bare.files);
     const bareGraph = join(dir, "graph-bare.txt");
     writeFileSync(bareGraph, barePlan.filter);
     const bareOut = await runFFmpeg(bin, nativeExportArgs(src, bareGraph, barePlan, join(dir, "bare.mp4")), bare);

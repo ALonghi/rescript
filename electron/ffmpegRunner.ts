@@ -8,9 +8,9 @@ import { spawn } from "node:child_process";
 import { access, copyFile, mkdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { captionFontFiles, type CaptionBurnIn } from "../lib/captionAss";
-import { captionScripts } from "../lib/captionReaders";
+import { captionScript } from "../lib/captionFrames";
 import { FALLBACK_FONTS, type FallbackKey } from "../lib/captionFonts";
-import { type CaptionFiles, type ExportPlan, type FrameRate, type HeldRange } from "../lib/exportArgs";
+import { exportGrid, type CaptionFiles, type ExportPlan, type FrameRate, type HeldRange, type VideoExportOptions } from "../lib/exportArgs";
 import { createProgressParser, type ProgressReport } from "../lib/ffmpegProgress";
 import { measurePictureEnd } from "../lib/pictureEnd";
 
@@ -139,14 +139,18 @@ export interface CaptionJob {
   dispose: () => Promise<void>;
 }
 
+/** The caption script's name in its job directory. */
+const CAPTION_SCRIPT = "captions.ass";
+
 function xmlEscape(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 /**
- * Lay out a caption export of `ranges` in `dir` (created; `dispose()` removes
- * it): an ASS script per caption layer (lib/captionReaders.ts), the
- * fonts they use, and a fontconfig file that knows only those.
+ * Lay out a caption export of `ranges` with `options` in `dir` (created;
+ * `dispose()` removes it): the ASS script, timed by the export's frames
+ * (lib/captionFrames.ts), the fonts it uses, and a fontconfig file that
+ * knows only those.
  * ffmpeg then runs with `dir` as its working directory, so the
  * filtergraph names the files by plain relative names whatever the temp path
  * looks like (`C:\Users\…` needs no escaping).
@@ -161,11 +165,12 @@ export async function prepareCaptionJob(
   dir: string,
   burnIn: CaptionBurnIn,
   fontsDir: string,
-  ranges: readonly HeldRange[]
+  ranges: readonly HeldRange[],
+  options: VideoExportOptions
 ): Promise<CaptionJob> {
   const dispose = () => rm(dir, { recursive: true, force: true }).catch(() => {});
   try {
-    return await layOutCaptionJob(dir, burnIn, fontsDir, ranges, dispose);
+    return await layOutCaptionJob(dir, burnIn, fontsDir, ranges, options, dispose);
   } catch (err) {
     await dispose();
     throw err;
@@ -177,6 +182,7 @@ async function layOutCaptionJob(
   burnIn: CaptionBurnIn,
   fontsDir: string,
   ranges: readonly HeldRange[],
+  options: VideoExportOptions,
   dispose: () => Promise<void>
 ): Promise<CaptionJob> {
   const fonts = join(dir, "fonts");
@@ -197,12 +203,9 @@ async function layOutCaptionJob(
   for (const file of captionFontFiles(burnIn, { unavailable })) {
     await copyFile(join(fontsDir, file), join(fonts, file));
   }
-  const scripts = captionScripts(burnIn, ranges, { unavailable });
-  const names = scripts.map((_, k) => (k === 0 ? "captions.ass" : `captions-${k}.ass`));
-  for (let k = 0; k < scripts.length; k++) {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- inside the job dir the main process just made (tempPath), never a renderer path
-    await writeFile(join(dir, names[k]), scripts[k], "utf8");
-  }
+  const script = captionScript(burnIn, ranges, exportGrid(ranges, options), { unavailable });
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- inside the job dir the main process just made (tempPath), never a renderer path
+  await writeFile(join(dir, CAPTION_SCRIPT), script, "utf8");
   const config = join(dir, "fonts.conf");
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- inside the job dir the main process just made (tempPath), never a renderer path
   await writeFile(
@@ -219,7 +222,7 @@ async function layOutCaptionJob(
     "utf8"
   );
   return {
-    files: { assPath: names[0], layerAssPaths: names.slice(1), fontsDir: "fonts", displaySize: burnIn.track.frame },
+    files: { assPath: CAPTION_SCRIPT, fontsDir: "fonts", displaySize: burnIn.track.frame },
     cwd: dir,
     env: { FONTCONFIG_FILE: config },
     dispose,

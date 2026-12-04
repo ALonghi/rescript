@@ -11,11 +11,12 @@ import {
   buildAudioExport,
   buildVideoExport,
   defaultExportResolution,
+  exportGrid,
   frameRateArgs,
   parseVideoFrameRate,
   scaleFilter,
 } from "../lib/exportArgs";
-import { captionLayers, captionTracksByLayer } from "../lib/captionReaders";
+import { frameClockTrack } from "../lib/captionFrames";
 import { assignReaders, MAX_READERS } from "../lib/exportReaders";
 import { parseExportRequest } from "../lib/exportRequest";
 import { WASM_ENCODER_TUNING } from "../lib/ffmpeg";
@@ -334,47 +335,31 @@ function main() {
 
   // Burned-in captions past the reader cap. 26 copies, each played before its source, then the
   // whole recording: the readers run out, and the first takes the last copies and the recording,
-  // playing the copies' stretches twice. Its frames carry a script per layer of ranges that
-  // don't overlap, so the recording never shows the copies' captions, nor a copy its source's.
+  // playing the copies' stretches twice. The captions go on the finished frames (lib/captionFrames.ts),
+  // so whichever reader read a frame, it shows its own range's caption: the recording never shows the
+  // copies' captions, nor a copy its source's.
   {
     const copies = Array.from({ length: 26 }, (_, k) => ({ start: 300 - k * 10, end: 302 - k * 10 }));
     const played = [...copies, { start: 0, end: 400 }];
     const plan = assignReaders(played);
     eq(plan.readers.length, MAX_READERS, "the readers capped");
     eq(plan.of.slice(24), [0, 0, 0], "the rest back on the first reader");
-    const layers = captionLayers(played, plan);
-    eq(layers.filter((l) => l.reader === 0).map((l) => l.ranges), [[0, 24, 25], [26]], "the first reader: its copies, and the recording apart");
-    eq(layers.length, MAX_READERS + 1, "a script per layer");
-    for (const { ranges: mine } of layers) {
-      const apart = mine.every((i) => mine.every((j) => i === j || played[i].end <= played[j].start || played[j].end <= played[i].start));
-      assert(apart, `a layer's ranges never overlap in the source (${mine})`);
-    }
     // A caption over each copy (2 s each on the edited timeline), one over the recording's start.
     const cue = (start: number, text: string) => ({ start, end: start + 2, lines: [[{ text, start }]] });
     const track = { frame: { width: 1920, height: 1080 }, cues: [...copies.map((_, k) => cue(k * 2, `copy${k + 1}`)), cue(52, "recording")] };
-    const tracks = captionTracksByLayer(track, played, plan);
-    const said = (k: number) => tracks[k].cues.map((c) => `${c.lines[0][0].text}@${c.start}`);
-    eq(said(0), ["copy26@50", "copy25@60", "copy1@300"], "the copies' layer: their own captions, on the source's clock");
-    eq(said(1), ["recording@0"], "the recording's: its own alone");
-    const paths = layers.map((_, k) => `/cap${k}.ass`);
-    const captions = { assPath: paths[0], layerAssPaths: paths.slice(1), fontsDir: "/fonts", displaySize: { width: 1920, height: 1080 } };
-    const filter = buildVideoExport(played, { withAudio: false }, {}, captions, undefined, { sourcePath: "/src" }).filter;
-    // The copies' layer's frames go to its three ranges, in the source's order; the recording's through its own script.
+    const onFrames = frameClockTrack(track, played, exportGrid(played, { frameRate: { num: 30, den: 1 } }));
+    const said = onFrames.cues.map((c) => `${c.lines[0][0].text}@${Math.round(c.start * 100)}-${Math.round(c.end * 100)}`);
+    eq(said, [...copies.map((_, k) => `copy${k + 1}@${k * 60}-${k * 60 + 60}`), "recording@1560-1620"], "each range's frames, its own caption");
+    // One script, burned once onto the grid's frames on its frame clock, before the scale.
+    const captions = { assPath: "/captions.ass", fontsDir: "/fonts", displaySize: { width: 1920, height: 1080 } };
+    const filter = buildVideoExport(played, { withAudio: false, resolution: "720" }, {}, captions, undefined, { sourcePath: "/src" }).filter;
+    eq(filter.match(/ass=/g)?.length, 1, "one caption filter");
     assert(
-      filter.includes("[0:v]ass=filename=/cap0.ass:fontsdir=/fonts:original_size=1920x1080[cap0]") &&
-        filter.includes("[cap0]fps=30/1:start_time=0[gc0]") &&
-        filter.includes("[gc0]segment=timestamps=60.000000|300.000000[gr25][gr24][gr0]"),
-      `the copies' layer:\n${filter}`
+      filter.includes(
+        "[gridv]settb=1/200,setpts=2*N+1,ass=filename=/captions.ass:fontsdir=/fonts:original_size=1920x1080,settb=1/30,setpts=N[outv];[outv]scale="
+      ),
+      `burned onto the grid's frames, then scaled:\n${filter.slice(-600)}`
     );
-    assert(
-      filter.includes("[0:v]ass=filename=/cap1.ass:fontsdir=/fonts:original_size=1920x1080[cap1]") &&
-        filter.includes("[cap1]fps=30/1:start_time=0[gc24]") &&
-        filter.includes("[gc24]trim=start=0.000000:end=400.100000"),
-      "the recording through its own"
-    );
-    // In order (every reader under the cap), a script per reader, as before.
-    const dup = [{ start: 0, end: 3 }, { start: 2, end: 3 }, { start: 3, end: 8 }];
-    eq(captionLayers(dup, assignReaders(dup)), [{ reader: 0, ranges: [0, 2] }, { reader: 1, ranges: [1] }], "a duplicate: one layer per reader");
   }
 
   console.log("export args: ok");

@@ -11,11 +11,10 @@
  *       it has real work to do, so the peaks *between* samples stay under it)
  *
  * The gain curve multiplies the source *before* the trims, in original media
- * time, the same way caption burn-in does for video — so the curve never has
- * to be mapped onto the edited timeline. The micro-fades sit inside each
- * segment and leave its duration alone; each segment is exactly the length
- * the frame grid (lib/frameGrid.ts) gives its range, so audio and video stay
- * in step.
+ * time, so the curve never has to be mapped onto the edited timeline. The
+ * micro-fades sit inside each segment and leave its duration alone; each
+ * segment is exactly the length the frame grid (lib/frameGrid.ts) gives its
+ * range, so audio and video stay in step.
  *
  * Verified on ffmpeg.wasm (ffmpeg 5.1.4) and the Linux desktop binary (7.0.2):
  * `pan=Nc` matches mono, stereo, 5.1 and unspecified layouts; `alimiter`'s

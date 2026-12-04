@@ -3,8 +3,8 @@
  * mapping of words across cuts, and how a transcript becomes a caption track
  * (lib/captionTrack.ts) — grouped and timed on the edited timeline, a copy of
  * a section captioned again where it plays, speed followed — and how an
- * export lays each cue back onto its readers' own clocks
- * (lib/captionReaders.ts). Also the style model's validation and metrics.
+ * export times each cue by the frames of its render (lib/captionFrames.ts).
+ * Also the style model's validation and metrics.
  */
 import { buildCues, splitCueLines, wrapCueLines, type CueLayout } from "../lib/captionCues";
 import {
@@ -26,11 +26,12 @@ import {
   parseCaptionStyle,
   type CaptionStyle,
 } from "../lib/captionStyle";
-import { captionTracksByLayer } from "../lib/captionReaders";
+import { captionMoments, frameClockTrack } from "../lib/captionFrames";
 import { getCutRanges, getKeepRanges, originalToEdited } from "../lib/edits";
 import { selectFrameEdited } from "../lib/editPlan";
 import { serializeTranscript } from "../lib/serializeTranscript";
 import { assignReaders } from "../lib/exportReaders";
+import { frameGrid } from "../lib/frameGrid";
 import { copyInsertion, placeInsertions } from "../lib/insertions";
 import { editSequence, exportRanges } from "../lib/sequence";
 import { NORMAL_SPEED, rateMap } from "../lib/speed";
@@ -189,14 +190,23 @@ function trackTests() {
   flat.forEach((w, i) => near(w.start, originalToEdited(words[i].start, [pause]), `${w.text} at its edited time`));
   assert(cue.end >= originalToEdited(words[words.length - 1].end, [pause]), "cue lasts through its last word");
 
-  // An export burns it onto source frames: mapped back, the times are the words' own again.
+  // An export burns it onto the frames of its render (lib/captionFrames.ts), timed by frame (frame k at k cs):
+  // the cue on every frame across the cut, each word lit from the first frame whose picture has reached it.
   const keeps = getKeepRanges([pause], 5);
   const ranges = exportRanges(editSequence(keeps, [], NORMAL_SPEED));
-  const [onSource] = captionTracksByLayer(cutTrack, ranges, assignReaders(ranges));
-  eq(onSource.cues.length, 2, "one piece of the cue per range it spans");
-  eq(onSource.cues[0].lines.flat().map((w) => w.start).slice(0, 3), words.slice(0, 3).map((w) => w.start), "word starts back in source time");
-  near(onSource.cues[1].start, 3.95, "the second piece starts where its range does");
-  near(onSource.cues[1].lines.flat()[3].start, words[3].start, "a word in it lights at its own time");
+  const grid = frameGrid(ranges, { num: 30, den: 1 }, 5);
+  const onFrames = frameClockTrack(cutTrack, ranges, grid);
+  eq(onFrames.cues.length, 1, "one cue across the cut, never split by it");
+  const frameOf = (t: number) => Math.round(t * 100);
+  eq([frameOf(onFrames.cues[0].start), grid.segments[1].frame], [0, 35], "from the first frame; the second range starts on frame 35");
+  const moment = captionMoments(grid, ranges);
+  onFrames.cues[0].lines.flat().forEach((w, i) => {
+    const k = frameOf(w.start);
+    const t = cue.lines.flat()[i].start;
+    assert(k === 0 || (moment(k) >= t && moment(k - 1) < t), `"${w.text}" lights on frame ${k}, the first whose picture reaches it`);
+  });
+  // "pause" (source 4.0) after the cut-in (3.95): frame 35's middle shows 3.983, frame 36's 4.017.
+  eq(frameOf(onFrames.cues[0].lines.flat()[3].start), 36, '"pause" lights on frame 36');
 
   // Kept pause: the first cue lingers a little, then clears before the next.
   const [a, b] = keptTrack.cues;
@@ -386,19 +396,19 @@ function copyAndSpeedTests() {
   eq(ranges.map((r) => [r.start, r.end]), [[0, 2.1], [1, 2.1], [2.1, 4]], "media, its copy, the rest");
   const plan = assignReaders(ranges);
   eq(plan.of, [0, 1, 0], "the copy reads the source again; the rest goes on from where the first reader is");
-  const tracks = captionTracksByLayer(track, ranges, plan);
-  // Continuous speech: one cue of all six words, shown over both readers' frames.
+  // Continuous speech: one cue of all six words, on the frames of the source and of its copy alike.
   eq(track.cues.length, 1, "one cue across the source and its copy");
-  const seek = plan.readers[1].seek;
-  near(seek, 0.5, "the second reader opens half a second ahead of the copy (its decoder run in)");
-  const piece = tracks[1].cues[0];
-  near(piece.start, 0.5, "on its own clock, the copy's part of the cue starts where the copy does");
-  near(piece.end, 1.6, "and ends with the copy");
-  const lit = piece.lines.flat().map((w) => w.start);
-  eq(lit.slice(0, 3), [0.5, 0.5, 0.5], "the source's words are already lit when the copy plays");
-  near(lit[4], words[1].start - seek, "the copy's own words light at their times, shifted by the seek");
-  const first = tracks[0].cues.map((c) => [c.start, c.end]);
-  near(first[0][0], 1, "the first reader shows the cue from the source's first word");
+  near(plan.readers[1].seek, 0.5, "the second reader opens half a second ahead of the copy (its decoder run in)");
+  const grid = frameGrid(ranges, { num: 30, den: 1 }, 4);
+  const [onFrames] = frameClockTrack(track, ranges, grid).cues;
+  const frameOf = (t: number) => Math.round(t * 100);
+  eq(grid.segments[1].frame, 63, "the copy starts on frame 63 (2.1 s)");
+  // The cue from "one" (1.0 s: frame 30's middle is the first past it) to its end.
+  eq(frameOf(onFrames.start), 30, "from the frame that first shows the source's first word");
+  const lit = onFrames.lines.flat().map((w) => frameOf(w.start));
+  // In the copy, "one" lights on its first frame and "two" (0.4 s in, edited 2.5 s) on frame 75 (middle 2.517 s).
+  eq([lit[3], lit[4]], [63, 75], "the copy's words light on its own frames");
+  eq(lit.slice(0, 3), [30, 42, 54], "the source's own, on theirs (1.0, 1.4, 1.8 s)");
   console.log("copies and speed: ok");
 }
 copyAndSpeedTests();

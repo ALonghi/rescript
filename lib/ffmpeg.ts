@@ -481,7 +481,8 @@ export async function exportVideo(
   audio?: AudioRequest,
   chapters?: readonly Chapter[]
 ): Promise<Blob> {
-  // The options go to buildVideoExport whole, as the desktop's request does: its defaults, and nothing dropped.
+  // The options go to buildVideoExport and the caption script whole, as the desktop's request does: their
+  // defaults, and nothing dropped (the grid both are timed by needs the picture's end).
   const { withAudio = true } = options;
   if (keepRanges.length === 0) {
     throw new Error(en["error.nothingToExport"]);
@@ -490,7 +491,7 @@ export async function exportVideo(
   // exports (Discord: "ffmpeg not starting" in the desktop app; browser OK).
   const ffmpeg = await getFFmpeg(exportCoreKind());
   const input = await ensureInput(ffmpeg, file);
-  const captionJob = captions ? await writeCaptionFiles(ffmpeg, captions, keepRanges) : null;
+  const captionJob = captions ? await writeCaptionFiles(ffmpeg, captions, keepRanges, options) : null;
   const chaptersPath = await writeChapters(ffmpeg, chapters, editedDuration);
   try {
     const prepared = withAudio

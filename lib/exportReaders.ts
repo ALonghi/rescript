@@ -14,15 +14,14 @@
  * moves forward, and only the reader whose segment is playing is read.
  *
  * Each reader's frames and samples are on its own clock: 0 is where it was
- * opened (`seek`). Its sound's trims and envelopes, and its caption scripts,
- * are shifted to match; its frames go back onto the source's clock before
- * they're put on the frame grid (lib/videoGraph.ts). A reader opens a little
- * ahead of its first range ({@link READER_PREROLL_S}): audio decoded straight
- * from a seek point isn't the audio decoded through it — AAC's first frame
- * after a seek is missing the overlap of the one before (measured: up to
- * -24 dB of difference over the first 25 ms, a click at every copy) — and a
- * decoder run in for half a second matches the source's own decode to
- * -56 dBFS.
+ * opened (`seek`). Its sound's trims and envelopes are shifted to match; its
+ * frames go back onto the source's clock before they're put on the frame grid
+ * (lib/videoGraph.ts). A reader opens a little ahead of its first range
+ * ({@link READER_PREROLL_S}): audio decoded straight from a seek point isn't
+ * the audio decoded through it — AAC's first frame after a seek is missing
+ * the overlap of the one before (measured: up to -24 dB of difference over
+ * the first 25 ms, a click at every copy) — and a decoder run in for half a
+ * second matches the source's own decode to -56 dBFS.
  *
  * Dependency-free (compiled into the Electron main process).
  */
@@ -57,8 +56,8 @@ export interface ReaderPlan {
  * In-order edits use reader 0 alone. Past {@link MAX_READERS}, a range goes
  * to the first reader again: still correct (its frames wait in memory, as
  * with a single input), just no longer cheap. That reader can then play a
- * stretch of the source more than once; burned-in captions give each of
- * its ranges that overlap a script of its own (lib/captionReaders.ts).
+ * stretch of the source more than once; burned-in captions go on the
+ * finished frames (lib/captionFrames.ts), so each range still shows its own.
  */
 export function assignReaders(ranges: ReadonlyArray<{ start: number; end: number }>): ReaderPlan {
   const readers: Reader[] = [];

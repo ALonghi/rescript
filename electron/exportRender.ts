@@ -69,7 +69,7 @@ export async function runRenderJob(job: RenderJob): Promise<RenderJobResult> {
   try {
     try {
       if (request.kind === "video" && request.captions && job.captionFontsDir) {
-        captionJob = await prepareCaptionJob(tempPath(""), request.captions, job.captionFontsDir, request.keepRanges);
+        captionJob = await prepareCaptionJob(tempPath(""), request.captions, job.captionFontsDir, request.keepRanges, request.options);
       }
       // Gain envelope and loudness measuring pass (lib/audio/exportJob.ts).
       if (request.kind === "audio" || request.options.withAudio) {

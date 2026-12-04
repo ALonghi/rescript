@@ -2,18 +2,17 @@
 
 /**
  * The files a wasm export puts into ffmpeg's in-memory filesystem besides
- * the media and the audio envelopes: the caption scripts, one per caption
- * layer of the source's readers (lib/captionReaders.ts), with the fonts they
- * need, and the
+ * the media and the audio envelopes: the caption script, timed by the
+ * export's frames (lib/captionFrames.ts), with the fonts it needs, and the
  * chapters (lib/chapters.ts) — and taking them out again afterwards.
  */
 import type { FFmpeg } from "@ffmpeg/ffmpeg";
 import { captionFontFiles, type CaptionBurnIn } from "./captionAss";
 import { FALLBACK_FONTS, type FallbackKey } from "./captionFonts";
-import { captionScripts } from "./captionReaders";
+import { captionScript } from "./captionFrames";
 import { CAPTION_FONT_URL_BASE } from "./captionStyle";
 import { ffmetadata, type Chapter } from "./chapters";
-import type { CaptionFiles, HeldRange } from "./exportArgs";
+import { exportGrid, type CaptionFiles, type HeldRange, type VideoExportOptions } from "./exportArgs";
 
 const CAPTION_ASS_PATH = "/captions.ass";
 const CAPTION_FONTS_DIR = "/caption-fonts";
@@ -35,16 +34,17 @@ function loadCaptionFont(file: string): Promise<Uint8Array> {
 }
 
 /**
- * Put the caption scripts (one per caption layer: lib/captionReaders.ts) and
- * their fonts into MEMFS for the `ass` filter. The wasm core has no
- * fontconfig, so libass only knows the fonts in `fontsdir` — the style's,
- * plus the fallbacks (Inter, Noto Sans CJK) its text needs, which the 20 MB
- * CJK font only is when the captions have CJK in them.
+ * Put the caption script for an export of `ranges` with `options`
+ * (lib/captionFrames.ts) and its fonts into MEMFS for the `ass` filter. The
+ * wasm core has no fontconfig, so libass only knows the fonts in `fontsdir`
+ * — the style's, plus the fallbacks (Inter, Noto Sans CJK) its text needs,
+ * which the 20 MB CJK font only is when the captions have CJK in them.
  */
 export async function writeCaptionFiles(
   ffmpeg: FFmpeg,
   captions: CaptionBurnIn,
-  ranges: readonly HeldRange[]
+  ranges: readonly HeldRange[],
+  options: VideoExportOptions
 ): Promise<{ files: CaptionFiles; paths: string[] }> {
   // The Noto fallbacks are fetched at build time; a dev build missing one
   // draws its script as boxes (the caption panel warns) instead of failing
@@ -68,18 +68,12 @@ export async function writeCaptionFiles(
     // writeFile transfers the buffer to the worker; send a copy so the cache keeps its own.
     await ffmpeg.writeFile(`${CAPTION_FONTS_DIR}/${files[i]}`, fonts[i].slice());
   }
-  const scripts = captionScripts(captions, ranges, { unavailable });
-  const paths = scripts.map((_, k) => (k === 0 ? CAPTION_ASS_PATH : layerAssPath(k)));
-  for (let k = 0; k < scripts.length; k++) await ffmpeg.writeFile(paths[k], new TextEncoder().encode(scripts[k]));
+  const script = captionScript(captions, ranges, exportGrid(ranges, options), { unavailable });
+  await ffmpeg.writeFile(CAPTION_ASS_PATH, new TextEncoder().encode(script));
   return {
-    files: { assPath: paths[0], layerAssPaths: paths.slice(1), fontsDir: CAPTION_FONTS_DIR, displaySize: captions.track.frame },
-    paths: [...paths, ...files.map((f) => `${CAPTION_FONTS_DIR}/${f}`)],
+    files: { assPath: CAPTION_ASS_PATH, fontsDir: CAPTION_FONTS_DIR, displaySize: captions.track.frame },
+    paths: [CAPTION_ASS_PATH, ...files.map((f) => `${CAPTION_FONTS_DIR}/${f}`)],
   };
-}
-
-/** Where caption layer `k`'s script goes (layer 0's is CAPTION_ASS_PATH). */
-function layerAssPath(k: number): string {
-  return `/captions-${k}.ass`;
 }
 
 /** The edit's chapters into MEMFS; resolves the path, or null for none. */
