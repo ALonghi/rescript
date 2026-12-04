@@ -126,18 +126,20 @@ const FAST = ranges([{ start: 0, end: 8 }], [], [], rateMap([{ id: 1, start: 2, 
 // --- the filtergraph ----------------------------------------------------------------------
 {
   const plan = buildVideoExport(DUP.ranges, { withAudio: true }, {}, null, undefined, { sourcePath: "/src.mp4" });
-  eq(plan.inputArgs, ["-ss", "1.500", "-t", "2.500", "-i", "/src.mp4"], "the copy's reader: the source again, seeked");
-  // Its window (source 1.717–2.983 s, a quarter second ahead to its last frame) on its reader's clock, and each
-  // frame's number from that clock plus the reader's seek (lib/videoGraph.ts).
+  eq(plan.inputArgs, ["-noaccurate_seek", "-ss", "1.500", "-i", "/src.mp4"], "the copy's reader: the source again, seeked, from the keyframe before");
+  // Its frames back on the source's clock, one for every grid frame from the keyframe before its seek
+  // (lib/videoGraph.ts); its window from its first frame (source 2 s) to the one after its last, on whole
+  // frames, each frame's number its time in frames.
   assert(
-    plan.filter.includes("[1:v]trim=start=0.216667:end=1.483333,setpts='st(0,0+ceil((2*round((T+1.500)*30/1)-121)/2))"),
-    `the copy's frames on its reader's clock:\n${plan.filter}`
+    plan.filter.includes("[1:v]setpts=PTS+1.500/TB,fps=30/1[gc1]") &&
+      plan.filter.includes("[gc1]trim=start=2.000000:end=3.000000,setpts='st(0,0+ceil((2*round(T*30/1)-121)/2))"),
+    `the copy's frames on the source's clock:\n${plan.filter}`
   );
-  assert(plan.filter.includes("[1:a]atrim=start=0.500:end=1.500"), "its audio too");
-  assert(plan.filter.includes("trim=start=2.716667:end=8.083333"), "the rest from the first reader");
+  assert(plan.filter.includes("[1:a]atrim=start=0[rdr1_]") && plan.filter.includes("[rdr1_]atrim=start=0.500:end=1.500"), "its audio from the seek on, on its reader's clock");
+  assert(plan.filter.includes("[0:v]fps=30/1:start_time=0[gc0]") && plan.filter.includes("trim=start=3.000000:end=8.100000"), "the rest from the first reader");
   // Speed: each frame to the grid frame whose sound reaches it, audio tempo with its pitch.
   const fast = buildVideoExport(FAST.ranges, { withAudio: true });
-  assert(fast.filter.includes("setpts='st(0,0+ceil((2*round((T+0.000)*30/1)-121)/4))"), `video at 2×, two source frames a frame, from its first:\n${fast.filter}`);
+  assert(fast.filter.includes("setpts='st(0,0+ceil((2*round(T*30/1)-121)/4))"), `video at 2×, two source frames a frame, from its first:\n${fast.filter}`);
   assert(fast.filter.includes("atempo=2,apad=whole_dur=1.0000,asetpts=N/SR/TB,atrim=duration=1.0000"), "audio at 2×, held to its length");
   // The output's rate is the grid's: every frame on it, the edit's own length.
   const regridded = buildVideoExport(FAST.ranges, { withAudio: true, frameRate: { num: 25, den: 1 } });
@@ -146,7 +148,7 @@ const FAST = ranges([{ start: 0, end: 8 }], [], [], rateMap([{ id: 1, start: 2, 
   // its last frame through it): 50 + 13 frames (62.5 rounded up), timed that many frames early (lib/videoGraph.ts).
   const slowHeld = buildVideoExport([{ start: 1, end: 2, rate: 0.5, holdAfter: { seconds: 0.5 } }], { withAudio: false, frameRate: { num: 25, den: 1 } });
   assert(
-    slowHeld.filter.includes("setpts='st(0,0+ceil((4*round((T+0.000)*25/1)-101)/2));(if(lte(ld(0),0),0,if(gte(ld(0),50),ld(0)+13,ld(0)))-63)*1/(25*TB)'"),
+    slowHeld.filter.includes("setpts='st(0,0+ceil((4*round(T*25/1)-101)/2));round((if(lte(ld(0),0),0,if(gte(ld(0),50),ld(0)+13,ld(0)))-63)*1/(25*TB))'"),
     `a held, slowed range on the grid:\n${slowHeld.filter}`
   );
   // A sped range too short for atempo to give any sound (or past the audio's end) is padded with
@@ -178,7 +180,7 @@ const FAST = ranges([{ start: 0, end: 8 }], [], [], rateMap([{ id: 1, start: 2, 
   };
   const withAudio = buildVideoExport(DUP.ranges, { withAudio: true }, {}, null, graph, { sourcePath: "/src.mp4" });
   const inputs = withAudio.inputArgs.join(" ");
-  assert(inputs.includes("-ss 1.500 -t 2.500 -i /src.mp4 -ss 1.500 -i /env.wav"), `the second reader's envelope is seeked with it:\n${inputs}`);
+  assert(inputs.includes("-noaccurate_seek -ss 1.500 -i /src.mp4 -ss 1.500 -i /env.wav"), `the second reader's envelope is seeked with it:\n${inputs}`);
   assert(inputs.includes("-ss 1.500 -i /room.wav") && inputs.includes("-ss 1.500 -i /bleep.wav"), "its room-tone and bleep envelopes too");
   // Every filter chain ends in the labels it makes: none may be made twice.
   const produced = withAudio.filter.split(";").flatMap((chain) => {

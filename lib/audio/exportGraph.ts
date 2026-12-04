@@ -24,6 +24,7 @@
  * Dependency-free (compiled into the Electron main process).
  */
 import type { HeldRange, Hold } from "../exportArgs";
+import { READER_AUDIO_TRIM } from "../exportReaders";
 import { msText, renderTiming, ticksText, TICKS_PER_SECOND, toMs } from "../frameGrid";
 import { atempoChain } from "../speed";
 import { parseCleanupRequest, type CleanupRequest } from "./cleanupGraph";
@@ -178,7 +179,12 @@ export function audioSegmentParts(
     const mine = keepRanges.map((_, i) => i).filter((i) => readers.of[i] === r);
     if (mine.length === 0) return;
     const { tag } = reader;
-    const input = `[${reader.source}:a]`;
+    let input = `[${reader.source}:a]`;
+    // A seeked reader's sound from its seek point on, as an accurate seek gives it (lib/exportReaders.ts).
+    if (r > 0) {
+      parts.push(`${input}${READER_AUDIO_TRIM}[rd${tag}]`);
+      input = `[rd${tag}]`;
+    }
     let from = input;
     if (stream?.convert) {
       parts.push(`${input}aresample=${stream.sampleRate},aformat=channel_layouts=stereo[src${tag}]`);

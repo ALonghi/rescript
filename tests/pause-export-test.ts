@@ -118,10 +118,10 @@ const HOLD = { start: 1.5, end: 3 };
   assert(RANGES[1].holdAfter?.seconds === 1 && RANGES[1].holdAfter.tone === TONE, "held after the range before the cut");
 
   const plan = buildVideoExport(SILENT_RANGES, { withAudio: true });
-  // The first range's frames (1.5 s, to its last at 1.967 s) on the grid, timed 90 frames — its own 45 and its
-  // pause's 45 — early (lib/videoGraph.ts): the pause has no frames, and the last fps holds its last through it.
+  // The first range's frames (1.5 s from 0.5 s, to its last at 1.967 s) on the grid, timed 90 frames — its own 45
+  // and its pause's 45 — early (lib/videoGraph.ts): the pause has no frames, and the last fps holds its last through it.
   assert(
-    plan.filter.includes("select='between(t,0.216667,1.983333)',setpts='st(0,0+ceil((2*round((T+0.000)*30/1)-31)/2));(if(lte(ld(0),0),0,ld(0))-90)*1/(30*TB)'[gv0]"),
+    plan.filter.includes("select='between(t,0.483333,1.983333)',setpts='st(0,0+ceil((2*round(T*30/1)-31)/2));round((if(lte(ld(0),0),0,ld(0))-90)*1/(30*TB))'[gv0]"),
     `the frame held through the pause:\n${plan.filter}`
   );
   assert(plan.filter.includes("apad=whole_dur=1.5000,asetpts=N/SR/TB,afade=t=in:d=0.0050,afade=t=out:st=1.4950:d=0.0050,apad=pad_dur=1.500,asetpts=N/SR/TB[a0]"), "silence after, stamped from its samples");
@@ -131,7 +131,7 @@ const HOLD = { start: 1.5, end: 3 };
   // the range's own first on the first of them.
   const lead = buildVideoExport([{ start: 2, end: 3, holdBefore: { seconds: 0.75 } }], { withAudio: true });
   assert(
-    lead.filter.includes("setpts='st(0,23+ceil((2*round((T+0.000)*30/1)-121)/2));(if(lte(ld(0),23),0,if(gte(ld(0),53),ld(0)+0,ld(0)))-53)*1/(30*TB)'"),
+    lead.filter.includes("setpts='st(0,23+ceil((2*round(T*30/1)-121)/2));round((if(lte(ld(0),23),0,if(gte(ld(0),53),ld(0)+0,ld(0)))-53)*1/(30*TB))'"),
     `leading hold:\n${lead.filter}`
   );
   assert(lead.filter.includes("adelay=delays=750:all=1,asetpts=N/SR/TB[a0]"), "silence before, stamped from its samples");

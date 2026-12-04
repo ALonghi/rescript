@@ -14,13 +14,15 @@
  * moves forward, and only the reader whose segment is playing is read.
  *
  * Each reader's frames and samples are on its own clock: 0 is where it was
- * opened (`seek`). Trims, caption scripts and the audio envelopes are shifted
- * to match. A reader opens a little ahead of its first range
- * ({@link READER_PREROLL_S}): audio decoded straight from a seek point isn't
- * the audio decoded through it — AAC's first frame after a seek is missing
- * the overlap of the one before (measured: up to -24 dB of difference over
- * the first 25 ms, a click at every copy) — and a decoder run in for half a
- * second matches the source's own decode to -56 dBFS.
+ * opened (`seek`). Its sound's trims and envelopes, and its caption scripts,
+ * are shifted to match; its frames go back onto the source's clock before
+ * they're put on the frame grid (lib/videoGraph.ts). A reader opens a little
+ * ahead of its first range ({@link READER_PREROLL_S}): audio decoded straight
+ * from a seek point isn't the audio decoded through it — AAC's first frame
+ * after a seek is missing the overlap of the one before (measured: up to
+ * -24 dB of difference over the first 25 ms, a click at every copy) — and a
+ * decoder run in for half a second matches the source's own decode to
+ * -56 dBFS.
  *
  * Dependency-free (compiled into the Electron main process).
  */
@@ -79,14 +81,33 @@ export function assignReaders(ranges: ReadonlyArray<{ start: number; end: number
   return { readers, of };
 }
 
-/** Seconds past its last range a seeked reader is let read, so its last frame is always there. */
-const READ_PAST_S = 1;
-
-/** `-ss`/`-t`/`-i` opening the source again as reader `reader` (never reader 0, the main input). */
+/**
+ * `-noaccurate_seek -ss -i` opening the source again as reader `reader`
+ * (never reader 0, the main input).
+ *
+ * Not ffmpeg's accurate seek, which drops every frame before the seek point,
+ * and with them the one on screen there: a source that only stores a frame
+ * when the picture changes (a screen recording) can have shown it for
+ * seconds. The reader's frames start at the keyframe before the seek instead,
+ * on the same clock (earlier ones at negative times), and lib/videoGraph.ts
+ * puts the one on screen on every grid frame from the seek on. Its sound gets
+ * the trim accurate seek would have made ({@link READER_AUDIO_TRIM}).
+ *
+ * Nor `-t`: without accurate seek it counts from the first frame read, the
+ * keyframe, which can be long before the seek, and would stop the reader
+ * short. The graph closes every stream a reader feeds after its last range,
+ * and ffmpeg reads no further.
+ */
 export function readerInputArgs(reader: Reader, sourcePath: string): string[] {
-  const length = reader.until - reader.seek + READ_PAST_S;
-  return ["-ss", reader.seek.toFixed(3), "-t", length.toFixed(3), "-i", sourcePath];
+  return ["-noaccurate_seek", "-ss", reader.seek.toFixed(3), "-i", sourcePath];
 }
+
+/**
+ * The trim a seeked reader's sound starts with: what ffmpeg's accurate seek
+ * does (its samples from the seek point on), so the sound and every input
+ * lined up with it (envelopes, by sample) are as before.
+ */
+export const READER_AUDIO_TRIM = "atrim=start=0";
 
 /** `-ss` that lines a time-aligned input (an envelope WAV) up with reader `reader`. */
 export function seekArgs(reader: Reader): string[] {

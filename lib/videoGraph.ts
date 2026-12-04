@@ -6,23 +6,30 @@
  *
  * Nothing is left to an ffmpeg's own rounding:
  *
- * - Each source (a reader, or a reader through one layer of captions) is
- *   cut into the ranges' windows by one `segment` filter: every frame goes to
- *   the one range whose stretch of the source it is in, rather than through a
- *   trim for every range. ffmpeg looks over the whole graph each time a filter
- *   runs, so a frame visiting every range's trim made a long edit's render
- *   grow with the square of its cuts. Windows that share frames (cuts a frame
- *   or two apart) go to separate `segment`s, each fed a copy (`split`). Each
- *   range keeps its own window of what it gets (`select`, which never closes:
- *   `segment` stops altogether when one of its outputs closes early); the
- *   last of a `segment`'s ranges cuts its window with `trim`, which closes it,
- *   and with it the reading of that copy.
+ * - Each source (a reader, lib/exportReaders.ts, or a reader through one
+ *   layer of captions) first gets a frame for every grid frame, on the
+ *   source's own clock: a reader opened at a seek is moved back to the
+ *   source's time, and `fps` gives each grid frame from where it
+ *   starts the source frame on screen there, however long before that frame
+ *   was stored — a screen recording only stores one when the picture changes,
+ *   a phone under load skips some. Each range then finds the frame its first
+ *   grid frame shows in its own stretch of the source, and never takes the
+ *   frame before it from the range played before.
+ * - Each source is cut into the ranges' windows by one `segment` filter:
+ *   every frame goes to the one range whose stretch of the source it is in,
+ *   rather than through a trim for every range. ffmpeg looks over the whole
+ *   graph each time a filter runs, so a frame visiting every range's trim made
+ *   a long edit's render grow with the square of its cuts. Windows that share
+ *   frames (cuts a frame or two apart) go to separate `segment`s, each fed a
+ *   copy (`split`). Each range keeps its own window of what it gets (`select`,
+ *   which never closes: `segment` stops altogether when one of its outputs
+ *   closes early); the last of a `segment`'s ranges cuts its window with
+ *   `trim`, which closes it, and with it the reading of that copy.
  * - Each range's `setpts` puts every frame on the grid frame it first shows
- *   on: its source frame number (its time on the reader's clock plus the
- *   reader's seek, in frames, rounded) through the grid's mapping — integers
- *   both ways, never a tie. Earlier frames of the window go on the range's
- *   first frame; the last of them shows there (through a pause opening the
- *   edit).
+ *   on: its source frame number (its time in frames) through the grid's
+ *   mapping — integers both ways, never a tie. The window starts at the
+ *   frame the range's first grid frame shows, which also stays through a
+ *   pause opening the edit.
  * - The ranges are joined by a `concat` of their own, apart from the sound
  *   (whose stretches are exact lengths, not whole frames). `concat` starts
  *   each segment where it estimates the last one's streams ended, and its
@@ -34,8 +41,8 @@
  *   own grid frame. (The first segment's frame is a copy of the first range's,
  *   ten seconds early, dropped below.) The silence goes to a null output.
  * - One last `fps` then repeats each frame through any frames without one — a
- *   pause after a range, a slowed range, a stretch the source has no frames
- *   for — and keeps the last of any frames on one, as the grid's mapping says.
+ *   pause after a range, a slowed range — and keeps the last of any frames on
+ *   one (a sped-up range), as the grid's mapping says.
  *   The last range's window runs on past its end (with clones of the media's
  *   last frame, should it end first), so `fps` meets a frame past the edit's
  *   last and decides that one too without its end-of-stream handling, which
@@ -49,11 +56,6 @@
 import type { FrameRate } from "./exportArgs";
 import { floorDiv, msText, sourceFrameAt, type FrameGrid, type GridSegment } from "./frameGrid";
 
-/**
- * How far ahead of a range its window starts: where the source skips frames
- * (variable frame rate), the frame on screen at its first frame is earlier.
- */
-const LOOKBACK_S = 0.25;
 /** How far before the edit the first segment's frame goes, in seconds: `fps` drops it. */
 const LEAD_FRAME_S = 10;
 /** Sample rate of the silence the frames are joined by: its lengths are whole 10 µs, which `concat` (in µs) adds up exactly. */
@@ -77,13 +79,12 @@ export interface VideoSource {
   seekMs: number;
 }
 
-/** One range: its window on its reader's clock and its frames' timing. */
+/** One range: the source frames it takes (its window) and its frames' timing. */
 interface Window {
   s: GridSegment;
-  seekMs: number;
-  /** Seconds on its reader's clock: the window is [lo, hi]; empty (lo = hi) for a range with no frames. */
-  lo: number;
-  hi: number;
+  /** Its window, source frames [from, to]; none (to < from) for a range with no frames. */
+  from: number;
+  to: number;
   /** Grid frames it takes: its pauses' and its own. */
   total: number;
   last: boolean;
@@ -99,18 +100,20 @@ interface Window {
 function slotExpression(w: Window, rate: FrameRate): string {
   const { s, total } = w;
   const { p, q } = s.speed;
-  const k = `round((T+${msText(w.seekMs)})*${rate.num}/${rate.den})`;
+  const k = `round(T*${rate.num}/${rate.den})`;
   const x = `${s.lead}+ceil((${2 * q}*${k}-${2 * s.phase + 1})/${2 * p})`;
   const end = s.lead + s.frames;
   const placed = w.last ? `if(gte(ld(0),${end}),ld(0)+${total - end},ld(0))` : "ld(0)";
-  return `st(0,${x});(if(lte(ld(0),${s.lead}),0,${placed})-${total})*${rate.den}/(${rate.num}*TB)`;
+  // Rounded: `setpts` truncates, and a frame's time base is a frame (`fps`), so a hair under a whole frame
+  // would put it a frame late.
+  return `st(0,${x});round((if(lte(ld(0),${s.lead}),0,${placed})-${total})*${rate.den}/(${rate.num}*TB))`;
 }
 
-/** Windows into layers whose windows don't overlap, each in order: greedy, first layer that fits. */
+/** Windows into layers whose windows share no frame, each in order: greedy, first layer that fits. */
 function layered(windows: Window[]): Window[][] {
   const layers: Window[][] = [];
-  for (const w of [...windows].sort((a, b) => a.lo - b.lo)) {
-    const layer = layers.find((l) => l[l.length - 1].hi <= w.lo + 1e-9);
+  for (const w of [...windows].sort((a, b) => a.from - b.from)) {
+    const layer = layers.find((l) => l[l.length - 1].to < w.from);
     if (layer) layer.push(w);
     else layers.push([w]);
   }
@@ -131,19 +134,36 @@ export function gridVideoParts(grid: FrameGrid, sourceOf: (i: number) => VideoSo
   const { rate, segments } = grid;
   const frameS = rate.den / rate.num;
   const parts: string[] = [];
+  /** Each source's frames on the grid, on the source's clock, by its label. */
+  const onGrid = new Map<string, string>();
+  const gridded = ({ label, seekMs }: VideoSource) => {
+    let out = onGrid.get(label);
+    if (!out) {
+      out = `[gc${onGrid.size}]`;
+      // From the start (the first frame held until it's stored, as a player shows it), or for a seeked reader
+      // from the first frame it reads, the keyframe before its seek. `fps` rounds every frame from its
+      // `start_time`, which off a grid frame's own time would move them all.
+      const placed = seekMs > 0 ? `setpts=PTS+${msText(seekMs)}/TB,fps=${rate.num}/${rate.den}` : `fps=${rate.num}/${rate.den}:start_time=0`;
+      parts.push(`${label}${placed}${out}`);
+      onGrid.set(label, out);
+    }
+    return out;
+  };
   const windows = segments.map((s, n) => {
-    const source = sourceOf(s.range);
+    const label = gridded(sourceOf(s.range));
     const last = n === segments.length - 1;
     const total = s.lead + s.frames + s.hold;
-    const seek = source.seekMs / 1000;
-    const first = sourceFrameAt(grid, s, 0);
-    const from = Math.max(0, first - Math.ceil(LOOKBACK_S / frameS));
+    const from = sourceFrameAt(grid, s, 0);
     // Its last frame; the last range's, two past the frame its first frame past its end would show.
-    const to = last ? mapped(s, s.frames + 1) + 1 : Math.max(first, mapped(s, s.frames - 1));
-    const lo = (from - 0.5) * frameS - seek;
-    const w: Window = { s, seekMs: source.seekMs, lo, hi: total === 0 ? lo : (to + 0.5) * frameS - seek, total, last };
-    return { w, label: source.label };
+    const to = total === 0 ? from - 1 : last ? mapped(s, s.frames + 1) + 1 : Math.max(from, mapped(s, s.frames - 1));
+    const w: Window = { s, from, to, total, last };
+    return { w, label };
   });
+  // A frame's time base is a frame, and `segment` and `trim` round their times to it: a window's edges go on
+  // whole frames (its first, and the one after its last), never on a half, where the rounding could go either
+  // way. `select` compares seconds: half a frame either side.
+  const at = (frame: number) => us(frame * frameS);
+  const half = (frame: number) => us((frame - 0.5) * frameS);
   // Route each source's frames to its ranges.
   const bySource = new Map<string, Window[]>();
   for (const { w, label } of windows) bySource.set(label, [...(bySource.get(label) ?? []), w]);
@@ -156,10 +176,10 @@ export function gridVideoParts(grid: FrameGrid, sourceOf: (i: number) => VideoSo
     if (layers.length > 1) parts.push(`${label}split=${layers.length}${feeds.join("")}`);
     layers.forEach((layer, l) => {
       const outs = layer.map((w) => `[gr${w.s.range}]`);
-      if (layer.length > 1) parts.push(`${feeds[l]}segment=timestamps=${layer.slice(1).map((w) => us(w.lo)).join("|")}${outs.join("")}`);
+      if (layer.length > 1) parts.push(`${feeds[l]}segment=timestamps=${layer.slice(1).map((w) => at(w.from)).join("|")}${outs.join("")}`);
       layer.forEach((w, k) => {
         const input = layer.length > 1 ? outs[k] : feeds[l];
-        const cut = k === layer.length - 1 ? `trim=start=${us(w.lo)}:end=${us(w.hi)}` : `select='between(t,${us(w.lo)},${us(w.hi)})'`;
+        const cut = k === layer.length - 1 ? `trim=start=${at(w.from)}:end=${at(w.to + 1)}` : `select='between(t,${half(w.from)},${half(w.to + 1)})'`;
         routed.set(w.s.range, `${input}${cut}`);
       });
     });
@@ -167,8 +187,8 @@ export function gridVideoParts(grid: FrameGrid, sourceOf: (i: number) => VideoSo
   // Each range's frames on the grid; the last range's clones of its last frame run on past the end, cut one frame past it.
   for (const { w } of windows) {
     const i = w.s.range;
-    const pad = w.last ? `,tpad=stop_mode=clone:stop_duration=${us(w.hi - w.lo + 2 * frameS)}` : "";
-    const past = w.last ? `,trim=end=${us(0.5 * frameS)}` : "";
+    const pad = w.last ? `,tpad=stop_mode=clone:stop_duration=${us((w.to - w.from + 3) * frameS)}` : "";
+    const past = w.last ? `,trim=end=${at(1)}` : "";
     parts.push(`${routed.get(i)}${pad},setpts='${slotExpression(w, rate)}'${past}[gv${i}]`);
   }
   // The first segment's frame: a copy of the first range's first, well before the edit.

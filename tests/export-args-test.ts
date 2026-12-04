@@ -45,14 +45,17 @@ function main() {
     const plan = buildVideoExport(ranges, {});
     eq(
       plan.filter,
-      // Each frame to the range whose window it is in.
-      "[0:v]segment=timestamps=1.950000[gr0][gr1];" +
+      // The source's frame on screen at every grid frame, from the start.
+      "[0:v]fps=30/1:start_time=0[gc0];" +
+        // Each frame to the range whose window it is in: from the frame its first grid frame shows (2.233 s,
+        // the one the cut-in at 2.25 falls inside), on whole frames.
+        "[gc0]segment=timestamps=2.233333[gr0][gr1];" +
         "[gr0]select='between(t,-0.016667,1.483333)'," +
-        "setpts='st(0,0+ceil((2*round((T+0.000)*30/1)-1)/2));(if(lte(ld(0),0),0,ld(0))-45)*1/(30*TB)'[gv0];" +
+        "setpts='st(0,0+ceil((2*round(T*30/1)-1)/2));round((if(lte(ld(0),0),0,ld(0))-45)*1/(30*TB))'[gv0];" +
         // The last range runs on past the edit's end, its last frame cloned where the media ends first.
-        "[gr1]trim=start=1.950000:end=4.083333,tpad=stop_mode=clone:stop_duration=2.200000," +
-        "setpts='st(0,0+ceil((2*round((T+0.000)*30/1)-135)/2));(if(lte(ld(0),0),0,if(gte(ld(0),53),ld(0)+0,ld(0)))-53)*1/(30*TB)'," +
-        "trim=end=0.016667[gv1];" +
+        "[gr1]trim=start=2.233333:end=4.100000,tpad=stop_mode=clone:stop_duration=1.933333," +
+        "setpts='st(0,0+ceil((2*round(T*30/1)-135)/2));round((if(lte(ld(0),0),0,if(gte(ld(0),53),ld(0)+0,ld(0)))-53)*1/(30*TB))'," +
+        "trim=end=0.033333[gv1];" +
         "[gv0]split=2[gv0a][gv0b];[gv0b]trim=end_frame=1,setpts=PTS-10/TB[glead];" +
         // Each range's frames with silence as long as the next one's: the silence sets where each segment starts.
         "anullsrc=r=100000:cl=mono:n=65535:d=1.500000[gs0];anullsrc=r=100000:cl=mono:n=65535:d=1.766670[gs1];" +
@@ -359,11 +362,14 @@ function main() {
     // The copies' layer's frames go to its three ranges, in the source's order; the recording's through its own script.
     assert(
       filter.includes("[0:v]ass=filename=/cap0.ass:fontsdir=/fonts:original_size=1920x1080[cap0]") &&
-        filter.includes("[cap0]segment=timestamps=59.716667|299.716667[gr25][gr24][gr0]"),
+        filter.includes("[cap0]fps=30/1:start_time=0[gc0]") &&
+        filter.includes("[gc0]segment=timestamps=60.000000|300.000000[gr25][gr24][gr0]"),
       `the copies' layer:\n${filter}`
     );
     assert(
-      filter.includes("[0:v]ass=filename=/cap1.ass:fontsdir=/fonts:original_size=1920x1080[cap1]") && filter.includes("[cap1]trim=start=-0.016667:end=400.083333"),
+      filter.includes("[0:v]ass=filename=/cap1.ass:fontsdir=/fonts:original_size=1920x1080[cap1]") &&
+        filter.includes("[cap1]fps=30/1:start_time=0[gc24]") &&
+        filter.includes("[gc24]trim=start=0.000000:end=400.100000"),
       "the recording through its own"
     );
     // In order (every reader under the cap), a script per reader, as before.
