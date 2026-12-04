@@ -6,6 +6,7 @@ import { selectCuts, selectEditClock, selectSequence } from "@/lib/editPlan";
 import { selectHoldTimes } from "@/lib/pauseFrames";
 import type { EditSequence, HoldPiece, MediaPiece } from "@/lib/sequence";
 import {
+  frameSeekTime,
   hiddenWake,
   holdAtRate,
   holdOffset,
@@ -123,7 +124,7 @@ function prefetch(p: PlayerState, c: Pick<Tick, "seq" | "heldAt">, spot: Sequenc
   const standby = p.els[slot];
   if (!standby || waitsAt(p, slot, jump.start)) return;
   pauseOwn(p, standby);
-  standby.currentTime = jump.start;
+  standby.currentTime = frameSeekTime(jump.start);
   p.parked = { slot, start: jump.start };
 }
 
@@ -144,7 +145,7 @@ function holdOn(p: PlayerState, at: number): void {
   }
   if (!showing) return;
   pauseOwn(p, showing);
-  if (Math.abs(showing.currentTime - at) > AT_FRAME_S) showing.currentTime = at;
+  if (Math.abs(showing.currentTime - at) > AT_FRAME_S) showing.currentTime = frameSeekTime(at);
 }
 
 /** Edited seconds into the piece `mode` plays, at `now`: the element's time into it, or the pause's clock. */
@@ -174,7 +175,7 @@ function enter(p: PlayerState, c: Tick, spot: SequenceSpot): void {
     return;
   }
   const t = piece.start + spot.offset * piece.rate;
-  if (Math.abs(el.currentTime - t) > 0.02) el.currentTime = t;
+  if (Math.abs(el.currentTime - t) > 0.02) el.currentTime = frameSeekTime(t);
   el.playbackRate = c.rate * piece.rate;
   p.mode = { kind: "media", index: spot.index, piece };
   play(el);
@@ -243,7 +244,7 @@ function endWindow(p: PlayerState, c: Tick, end: WindowEnd): void {
   if (!end.back) return;
   const home = playheadAt(c.seq, end.back);
   const el = shown(p);
-  if (el) el.currentTime = shownTime(c.seq, home, c.heldAt);
+  if (el) el.currentTime = frameSeekTime(shownTime(c.seq, home, c.heldAt));
   write(p, home);
 }
 
@@ -309,7 +310,7 @@ function tick(p: PlayerState, now: number): void {
     const sync = stoppedSync(head, p.written, el, want);
     if (sync === "mirror") write(p, { currentTime: el.currentTime, insertPlayhead: null });
     else {
-      if (sync === "follow") el.currentTime = want;
+      if (sync === "follow") el.currentTime = frameSeekTime(want);
       p.written = head;
     }
     prefetch(p, c, locate(seq, head, edit));
@@ -344,7 +345,7 @@ function tick(p: PlayerState, now: number): void {
     mode.clock = holdAtRate(mode.clock, now, c.rate);
     // So may the frame it holds (the media's frame rate read, its length): the element follows.
     const at = c.heldAt(mode.index);
-    if (!playing.seeking && Math.abs(playing.currentTime - at) > AT_FRAME_S) playing.currentTime = at;
+    if (!playing.seeking && Math.abs(playing.currentTime - at) > AT_FRAME_S) playing.currentTime = frameSeekTime(at);
     offset = offsetIn(mode, playing, now);
     over = offset >= mode.piece.length;
   }

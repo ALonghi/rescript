@@ -9,7 +9,8 @@
  * one element's), at what level and until when, faded in and out as the
  * export fades it (lib/audio/previewCleanup.ts), where the playhead goes
  * when an edit or an undo changes the pause or copy it's in, and, stopped,
- * whether the element follows the playhead or the playhead the element.
+ * whether the element follows the playhead or the playhead the element; and
+ * that a seek lands on the frame holding its time.
  * Run: bun tests/sequence-playback-test.ts
  */
 import { fillLevels, HOLD_RAMP_S, holdEnd } from "../lib/audio/previewCleanup";
@@ -20,6 +21,8 @@ import { editSequence, exportRanges } from "../lib/sequence";
 import {
   aroundWindow,
   continues,
+  FRAME_SEEK_NUDGE_S,
+  frameSeekTime,
   heldPause,
   hiddenWake,
   holdAtRate,
@@ -314,6 +317,24 @@ eq(
   const into5 = carryEach(new Map([[1, (offset: number) => ({ id: 5, offset })]]));
   eq(after(at(2, { id: 1, offset: 0.4 }), [moved, c2], into5), at(4.5, { id: 5, offset: 0.4 }), "moved: in the pause that plays it now");
   console.log("playhead after an edit: ok");
+}
+
+// --- seeks land on the frame holding their time ---------------------------------------------------
+{
+  // A browser truncates a seek to microseconds; frames' times are rounded. Frame 234 at 30 fps starts at
+  // 7.8 s: its time in microseconds rounds to 7800000, while 7.8 seeks to 7799999 (the double's below it).
+  const truncate = (t: number) => Math.trunc(t * 1e6);
+  const frameUs = (k: number) => Math.round((k / 30) * 1e6);
+  let before = 0;
+  for (let k = 1; k < 2000; k++) {
+    const start = k / 30;
+    if (truncate(start) < frameUs(k)) before++;
+    assert(truncate(frameSeekTime(start)) >= frameUs(k), `frame ${k}: the seek lands in it`);
+    assert(truncate(frameSeekTime(start)) < frameUs(k + 1), `frame ${k}: not in the next`);
+  }
+  assert(before > 0, `a seek right onto a frame's start lands before it (${before} of 1999 frames)`);
+  near(frameSeekTime(3) - 3, FRAME_SEEK_NUDGE_S, "a microsecond on", 1e-12);
+  console.log(`seeks: ok (${before} frame starts would have shown the frame before)`);
 }
 
 console.log("ALL SEQUENCE PLAYBACK TESTS PASSED");

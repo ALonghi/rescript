@@ -222,6 +222,20 @@ export function shownTime(seq: EditSequence, head: Playhead, heldAt: HeldAt): nu
   return head.currentTime;
 }
 
+/** How far past a time a seek goes to show the frame holding it ({@link frameSeekTime}). */
+export const FRAME_SEEK_NUDGE_S = 1e-6;
+
+/**
+ * The time to seek a media element to for the frame holding media time `t`:
+ * a microsecond on. A browser truncates a seek's time to microseconds where a
+ * frame's own time is rounded to them, so a seek right onto the start of a
+ * frame (a cut's far side on a frame boundary) lands on the frame before it:
+ * the last one cut. Nothing hears a microsecond.
+ */
+export function frameSeekTime(t: number): number {
+  return t + FRAME_SEEK_NUDGE_S;
+}
+
 /**
  * The next piece from `index` on that the element showing the edit can't
  * just play on into, and the media time it starts at: media after a jump in

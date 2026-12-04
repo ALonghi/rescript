@@ -14,6 +14,7 @@ import {
 } from "../retakes";
 import type { TimeRange, Word } from "../types";
 import { labelled } from "./history";
+import { frameSeekTime } from "../sequencePlayback";
 
 /**
  * A suggestion being auditioned. Playback runs from `start` to `end`, jumping
@@ -221,7 +222,7 @@ export const createRetakesSlice: StateCreator<RetakesHost, [], [], RetakesSlice>
       mode === "result" && target.keepStart > target.cutStart
         ? [{ start: target.cutStart, end: target.keepStart }]
         : [];
-    media.currentTime = start;
+    media.currentTime = frameSeekTime(start);
     set({
       currentTime: start,
       retakePreview: { id, mode, start, end, skip },

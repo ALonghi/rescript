@@ -28,6 +28,7 @@ async function main() {
   const { insertionsStateFromProject } = await import("../lib/store/insertionsSlice");
   const { selectEditPlan, selectPlacedInsertions } = await import("../lib/editPlan");
   const { insertionRange } = await import("../lib/trackRange");
+  const { frameSeekTime } = await import("../lib/sequencePlayback");
   let saves = 0;
   registerAutosaveScheduler(() => saves++);
   const store = useEditorStore;
@@ -167,8 +168,9 @@ async function main() {
   const media = { paused: false, currentTime: 0, playbackRate: 1, play: async () => {}, pause: () => void storePauses++ };
   store.setState({ videoEl: media as unknown as HTMLMediaElement, playing: true });
   store.getState().seekToInsertion(held, 0.2);
-  // The last frame before 4 s on the export's grid (30 fps without a frame rate read), in its middle: 119.
-  assert(storePauses === 0 && Math.abs(media.currentTime - 119.5 / 30) < 1e-9, `seeking into a pause: on the frame it holds, not paused from the store (${media.currentTime})`);
+  // The last frame before 4 s on the export's grid (30 fps without a frame rate read), in its middle (a seek's
+  // microsecond on: lib/sequencePlayback.ts `frameSeekTime`): 119.
+  assert(storePauses === 0 && Math.abs(media.currentTime - frameSeekTime(119.5 / 30)) < 1e-9, `seeking into a pause: on the frame it holds, not paused from the store (${media.currentTime})`);
   store.getState().seekToEdited(4.5);
   store.getState().playWindowed({ from: 4.5, to: 5.5, loop: false });
   h = store.getState();

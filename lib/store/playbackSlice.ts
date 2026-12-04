@@ -18,7 +18,7 @@ import {
   snapPlaybackRate,
   stepPlaybackRate as stepPlaybackRateValue,
 } from "../playbackRate";
-import { aroundWindow, locate, playheadAt, spotAtEdited, spotEdited, type PlayWindow } from "../sequencePlayback";
+import { aroundWindow, frameSeekTime, locate, playheadAt, spotAtEdited, spotEdited, type PlayWindow } from "../sequencePlayback";
 
 /** One press of the `<` / `>` speed shortcuts. */
 export type PlaybackRateNudge = {
@@ -107,7 +107,7 @@ export const createPlaybackSlice: StateCreator<EditorState, [], [], PlaybackSlic
     const spot = spotAtEdited(seq, e);
     if (!spot) return;
     const head = playheadAt(seq, spot);
-    if (s.videoEl) s.videoEl.currentTime = selectShownTime(s, head);
+    if (s.videoEl) s.videoEl.currentTime = frameSeekTime(selectShownTime(s, head));
     set({ currentTime: head.currentTime, insertPlayhead: head.insertPlayhead, retakePreview: null });
   };
   return {
@@ -118,8 +118,10 @@ export const createPlaybackSlice: StateCreator<EditorState, [], [], PlaybackSlic
 
     setCurrentTime: (currentTime) => set({ currentTime }),
     seekTo: (time) => {
-      const media = get().videoEl;
-      if (media) media.currentTime = time;
+      const s = get();
+      const media = s.videoEl;
+      // On the frame holding it (at the edit's end, its last: lib/sequencePlayback.ts `shownTime`).
+      if (media) media.currentTime = frameSeekTime(selectShownTime(s, { currentTime: time, insertPlayhead: null }));
       // Jumping elsewhere ends an audition (it would otherwise stop mid-sentence) and a played stretch.
       set({ currentTime: time, retakePreview: null, insertPlayhead: null, playWindow: null });
     },
@@ -133,7 +135,7 @@ export const createPlaybackSlice: StateCreator<EditorState, [], [], PlaybackSlic
       const time = placed.fill.kind === "range" ? placed.fill.start + at * placed.fill.rate : placed.point;
       const head = { currentTime: time, insertPlayhead: { id, offset: at } };
       set({ ...head, retakePreview: null, playWindow: null });
-      if (s.videoEl) s.videoEl.currentTime = selectShownTime(s, head);
+      if (s.videoEl) s.videoEl.currentTime = frameSeekTime(selectShownTime(s, head));
     },
     seekToEdited: (e) => {
       placeAtEdited(e);
@@ -190,7 +192,7 @@ export const createPlaybackSlice: StateCreator<EditorState, [], [], PlaybackSlic
       // browser may refuse a play() that isn't); a pause only runs its clock.
       const head = playheadAt(seq, spot);
       const shown = selectShownTime(s, head);
-      if (Math.abs(media.currentTime - shown) > 1e-3) media.currentTime = shown;
+      if (Math.abs(media.currentTime - shown) > 1e-3) media.currentTime = frameSeekTime(shown);
       set({ ...head, playing: true });
       if (seq.pieces[spot.index].kind === "media") void media.play().catch(() => set({ playing: false }));
     },
