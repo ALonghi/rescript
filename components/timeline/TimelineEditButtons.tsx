@@ -2,19 +2,40 @@
 
 import { useMemo, type ReactNode } from "react";
 import { RotateCcw, SquareSplitHorizontal, Trash2, type LucideIcon } from "lucide-react";
-import { canSplitAt, isWordCutOut } from "@/lib/edits";
+import { isWordCutOut } from "@/lib/edits";
+import { selectCuts, selectPlacedInsertions } from "@/lib/editPlan";
 import type { MessageKey } from "@/lib/i18n/messages/en";
-import { useEditorStore } from "@/lib/store";
+import { useEditorStore, type EditorState } from "@/lib/store";
 import type { ClipSegment, TimeRange } from "@/lib/types";
 import { useI18n } from "../I18nProvider";
 import { deleteSelection, runClipAction } from "./clipActions";
+import { splitCommand } from "./timelineCommands";
+
+/** What S splits now (`splitCommand`): a clip, the copy or pause the playhead is in, or nothing. */
+function splitKind(s: EditorState): "clip" | "copy" | "pause" | null {
+  const command = splitCommand({
+    pauses: selectPlacedInsertions(s),
+    cuts: selectCuts(s),
+    sceneBoundaries: s.sceneBoundaries,
+    duration: s.duration,
+    currentTime: s.currentTime,
+    insertPlayhead: s.insertPlayhead,
+  });
+  if (command?.type !== "split-insertion") return command ? "clip" : null;
+  return s.insertions.find((i) => i.id === command.id)?.fill.kind === "range" ? "copy" : "pause";
+}
+
+const SPLIT_TITLES: Record<NonNullable<ReturnType<typeof splitKind>>, MessageKey> = {
+  clip: "timeline.splitTitle",
+  copy: "timeline.splitCopyTitle",
+  pause: "timeline.splitPauseTitle",
+};
 
 /**
- * The timeline header's edit buttons: Split at the playhead (S: not inside a
- * pause or a copy, where there's no clip to split), Delete the
- * selected marker, pause or clip (⌫, and what ⌫ does to it) and Restore the
- * selected cut or cut words (⌫), each disabled until there's something for
- * it to act on.
+ * The timeline header's edit buttons: Split at the playhead (S: the clip,
+ * or the pause or copy it's in), Delete the selected marker, pause or clip
+ * (⌫, and what ⌫ does to it) and Restore the selected cut or cut words (⌫),
+ * each disabled until there's something for it to act on.
  */
 export default function TimelineEditButtons({
   ready,
@@ -26,17 +47,13 @@ export default function TimelineEditButtons({
   clips: ClipSegment[];
 }) {
   const words = useEditorStore((s) => s.words);
-  const sceneBoundaries = useEditorStore((s) => s.sceneBoundaries);
-  const duration = useEditorStore((s) => s.duration);
-  const currentTime = useEditorStore((s) => s.currentTime);
-  const inPause = useEditorStore((s) => s.insertPlayhead !== null);
+  const split = useEditorStore(splitKind);
   const selectedClipIndex = useEditorStore((s) => s.selectedClipIndex);
   const selectedCutIndex = useEditorStore((s) => s.selectedCutIndex);
   const selectedWordIds = useEditorStore((s) => s.selectedWordIds);
   const selectedPause = useEditorStore((s) => s.selectedInsertionId);
   const selectedMarker = useEditorStore((s) => s.selectedMarkerId);
 
-  const splitOk = !inPause && canSplitAt(currentTime, duration, cuts, sceneBoundaries);
   // A clip clicked on the track (words selected are a range, which ⌫ cuts or restores as words).
   const deleteOk =
     selectedMarker !== null ||
@@ -68,9 +85,9 @@ export default function TimelineEditButtons({
       <EditButton
         icon={SquareSplitHorizontal}
         label="timeline.split"
-        title={splitOk ? "timeline.splitTitle" : "timeline.splitDisabled"}
+        title={split ? SPLIT_TITLES[split] : "timeline.splitDisabled"}
         kbd="S"
-        enabled={ready && splitOk}
+        enabled={ready && split !== null}
         // As S.
         onPress={() => runClipAction("split", useEditorStore.getState())}
       />

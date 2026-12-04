@@ -7,6 +7,9 @@
  * - a WebVTT chapters track;
  * - a YouTube description list, which YouTube only takes as chapters when
  *   the first one is at 0:00 — so one is put there when no marker is.
+ * Rendered media starts at 0:00 too ({@link chaptersFromStart}): MP4 and M4A
+ * stretch the first chapter back to the start, which would put its title on
+ * everything before its marker.
  *
  * Dependency-free (compiled into the Electron main process).
  */
@@ -66,6 +69,17 @@ export function parseChapters(value: unknown, editedDuration: number): Chapter[]
     out.push({ start, title });
   }
   return out;
+}
+
+/**
+ * The chapters as rendered media writes them: from 0:00, with `introTitle`
+ * there when no marker is. ffmpeg's MP4 muxer (and so M4A and MOV) starts
+ * the first chapter at 0 whatever its START, so without this a first marker
+ * at 0:18 would name 0:00–0:18 too; every container gets the same list.
+ */
+export function chaptersFromStart(chapters: readonly Chapter[], introTitle: string): Chapter[] {
+  if (chapters.length === 0 || chapters[0].start < 0.001) return [...chapters];
+  return [{ start: 0, title: cleanChapterTitle(introTitle) || "Intro" }, ...chapters].slice(0, MAX_CHAPTERS);
 }
 
 /** A value escaped for an FFMETADATA file (`=`, `;`, `#`, `\` and newlines). */

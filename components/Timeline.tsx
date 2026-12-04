@@ -3,10 +3,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useEditorStore } from "@/lib/store";
 import { getActiveSceneBoundaries, getClipSegments, getKeepRanges } from "@/lib/edits";
-import { selectEditClock, selectPlacedInsertions, selectPlayheadTrack, selectSequence, selectTrackClock } from "@/lib/editPlan";
+import { selectEditClock, selectPlacedInsertions, selectPlayheadTrack, selectTrackClock } from "@/lib/editPlan";
 import { markerTrack } from "@/lib/markers";
 import { rangeTrack } from "@/lib/trackRange";
-import { isInModalDialog, isTypingTarget } from "@/lib/keyboard";
+import { isTypingTarget, modalOpen } from "@/lib/keyboard";
 import { useCutRanges } from "@/hooks/useCutRanges";
 import { useIsDark } from "@/hooks/useIsDark";
 import { RULER_H, WORDBAR_H, trackScale, laneAt } from "./timeline/geometry";
@@ -28,30 +28,15 @@ import TimelineTransport, { TimelineTime } from "./timeline/TimelineTransport";
 import TimelineWordChips from "./timeline/TimelineWordChips";
 import TimelineZoom, { ZoomHint } from "./timeline/TimelineZoom";
 import { timelineMenu, type MenuPreview } from "./timeline/timelineMenu";
+import { contextMenuState } from "./contextMenuState";
 import { targetSpanX, timelineTargetAt, type TargetScene, type TimelineTarget } from "./timeline/targets";
 import { keyboardTarget, selectTarget } from "./timeline/targetSelection";
 import { HANDLE_VIS_PPS, useTimelinePointer } from "./timeline/useTimelinePointer";
 import { useTimelineViewport } from "./timeline/useTimelineViewport";
 
 /** The menu entries for `target`, from the editor as it stands. */
-function menuEntries(target: TimelineTarget, scene: TargetScene) {
-  const s = useEditorStore.getState();
-  return timelineMenu({
-    target,
-    words: s.words,
-    clips: scene.clips,
-    cuts: scene.cuts,
-    sceneBoundaries: s.sceneBoundaries,
-    pauses: selectPlacedInsertions(s),
-    regions: s.volumeRegions,
-    duration: s.duration,
-    playhead: s.insertPlayhead ? null : s.currentTime,
-    range: s.timeRange,
-    markers: s.markers,
-    clock: selectTrackClock(s),
-    edit: selectEditClock(s),
-    editedLength: selectSequence(s).length,
-  });
+function menuEntries(target: TimelineTarget) {
+  return timelineMenu(contextMenuState(useEditorStore.getState(), target));
 }
 
 /** Where a target sits on the track (px): the selection and markers, which `targetSpanX` leaves to the timeline. */
@@ -114,14 +99,14 @@ export default function Timeline() {
   const [menu, setMenu] = useState<(OpenMenu & { target: TimelineTarget }) | null>(null);
   const [preview, setPreview] = useState<MenuPreview | null>(null);
   const openMenu = useCallback((target: TimelineTarget, x: number, y: number, keyboard: boolean) => {
-    const entries = menuEntries(target, sceneRef.current);
+    const entries = menuEntries(target);
     if (entries.length > 0) setMenu({ x, y, entries, keyboard, target });
   }, []);
   /** An entry that keeps the menu open (a volume step) changed the edit: decide its entries again. */
   const refreshMenu = useCallback(() => {
     setMenu((m) => {
       if (!m) return m;
-      const entries = menuEntries(m.target, sceneRef.current);
+      const entries = menuEntries(m.target);
       return entries.length > 0 ? { ...m, entries } : null;
     });
   }, []);
@@ -168,7 +153,8 @@ export default function Timeline() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!((e.key === "F10" && e.shiftKey) || e.key === "ContextMenu")) return;
-      if (isTypingTarget(e.target) || isInModalDialog(e.target)) return;
+      // A modal dialog has the keyboard, even with focus left on the page behind it.
+      if (isTypingTarget(e.target) || modalOpen()) return;
       if (useEditorStore.getState().status !== "ready" || !scrollRef.current) return;
       e.preventDefault();
       // Held down: the menu it opened stays as it is.
@@ -228,6 +214,8 @@ export default function Timeline() {
   }, [waveform, cuts, clips, duration, scale, scrollLeft, width, height, selectedClipIndex, hover.clip, selectedCutIndex, hover.cut, dark, gain]);
 
   const playheadX = playheadTrack * pps - scrollLeft;
+  /** A split inside a pause or a copy the hovered menu entry would join (its second half). */
+  const joining = preview?.kind === "join-insertions" ? preview.second : null;
   const cursor = !dragging
     ? hover.movable
       ? "grab"
@@ -286,7 +274,7 @@ export default function Timeline() {
         >
           <div className="relative h-full" style={{ width: totalWidth }}>
             <TimelineRetakeMarkers scale={scale} scrollLeft={scrollLeft} width={width} playing={playing} scrollRef={scrollRef} />
-            <TimelineCopies scale={scale} scrollLeft={scrollLeft} width={width} onEdgeDown={pointer.startCopyTrim} />
+            <TimelineCopies scale={scale} scrollLeft={scrollLeft} width={width} joining={joining} onEdgeDown={pointer.startCopyTrim} />
             <TimelineSpeed scale={scale} scrollLeft={scrollLeft} width={width} />
             <ChangeMarks scale={scale} scrollLeft={scrollLeft} width={width} />
             <TimelineEdits
@@ -297,6 +285,8 @@ export default function Timeline() {
               hoveredClip={hover.clip}
               hoveredSplit={hover.split}
               hiddenSplit={preview?.kind === "join" ? preview.id : null}
+              hoveredInsertionSplit={hover.insertionSplit}
+              hiddenInsertionSplit={joining}
               onTrimDown={pointer.startTrimDrag}
             />
             <TimelinePauses
@@ -304,6 +294,7 @@ export default function Timeline() {
               scrollLeft={scrollLeft}
               width={width}
               hovered={hover.pause}
+              joining={joining}
               gap={dragging ? null : (hover.gap ?? pointer.tappedGap)}
               onResizeDown={pointer.startPauseResize}
               onOpenDown={pointer.startPauseOpen}

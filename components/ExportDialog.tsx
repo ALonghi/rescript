@@ -13,6 +13,7 @@ import {
 import { useEditorStore, type ExportResult } from "@/lib/store";
 import { reportError } from "@/lib/sentry";
 import { formatTime } from "@/lib/edits";
+import { chaptersFromStart } from "@/lib/chapters";
 import { selectChapters, selectEditPlan } from "@/lib/editPlan";
 import {
   defaultExportResolution,
@@ -114,6 +115,8 @@ export default function ExportDialog() {
     [markers, keeps, t]
   );
   const hasChapters = chapters.length > 0;
+  // Rendered media's chapters start at 0:00 (an intro when no marker is there).
+  const mediaChapters = useMemo(() => chaptersFromStart(chapters, t("chapters.intro")), [chapters, t]);
 
   // Fall back when the remembered tab isn't valid for this project.
   const activeTab = resolveExportTab(tab, { isAudioProject, hasAudioTrack, hasWords, hasChapters });
@@ -191,8 +194,8 @@ export default function ExportDialog() {
         editedDuration,
         setProgress,
         activeTab === "audio"
-          ? { kind: "audio", format: audioFormat, audio, chapters }
-          : { kind: "video", withAudio: hasAudioTrack, format: videoFormat, resolution, captions, audio, chapters }
+          ? { kind: "audio", format: audioFormat, audio, chapters: mediaChapters }
+          : { kind: "video", withAudio: hasAudioTrack, format: videoFormat, resolution, captions, audio, chapters: mediaChapters }
       );
       setRenderEngine(result.engine);
       if (!stillCurrent()) {
@@ -227,7 +230,7 @@ export default function ExportDialog() {
     videoFormat,
     resolution,
     sourceVideo,
-    chapters,
+    mediaChapters,
     setStatus,
     setExportResult,
   ]);

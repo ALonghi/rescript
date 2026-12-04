@@ -8,8 +8,9 @@ import { onProjectsChanged } from "@/lib/projectSync";
 import { pickProjectBundle } from "@/lib/projectBundle";
 import { useBundleRequests } from "@/lib/bundleRequests";
 import { useEditorStore } from "@/lib/store";
-import { runClipAction } from "@/components/timeline/clipActions";
+import { runClipMenuAction } from "@/components/clipMenuState";
 import { behindModal, runMenuEdit, watchEditKeys } from "@/lib/editMenu";
+import { useDesktopMenuState } from "@/hooks/useDesktopMenuState";
 import type { MenuCommand } from "@/types/rescript-desktop";
 import { useI18n } from "@/components/I18nProvider";
 import { localizeRuntimeMessage } from "@/lib/i18n";
@@ -26,7 +27,9 @@ import { localizeRuntimeMessage } from "@/lib/i18n";
  * unsaved edits.
  * It also tells the shell which project this window has open, so the window
  * can be titled and "open project X" can go to the window that already has X,
- * and whether the editor has one ready to edit, for the Clip menu.
+ * and keeps the menus in step with the page: where its keys go, what Edit ›
+ * Undo and Redo would take, which Clip items would act and their keys
+ * (hooks/useDesktopMenuState.ts).
  *
  * @param openFilePicker Opens the media picker. Published on `window` because
  *   the main process has to invoke it through executeJavaScript to give the
@@ -97,12 +100,9 @@ export function useDesktopMenu(openFilePicker: () => void, ready: boolean): void
     );
   }, [projectId, videoFile]);
 
-  // Whether there's a project to edit, for the Clip menu: once it's ready,
-  // whether or not it's saved (a first save can fail, and it's still edited).
-  const editorReady = status === "ready";
-  useEffect(() => {
-    window.rescriptDesktop?.setEditorReady?.(editorReady);
-  }, [editorReady]);
+  // What the menus show for this page: Edit's undo steps, Clip's items and
+  // their keys, and where the keys go.
+  useDesktopMenuState();
 
   // The whole library, not just the menu's list: every project is "recent".
   const deleteAllProjects = useCallback(async () => {
@@ -197,10 +197,11 @@ export function useDesktopMenu(openFilePicker: () => void, ready: boolean): void
           }
           return;
         // Clip › …: the same edits as their shortcuts, and like them, none
-        // behind the Export dialog or another modal.
+        // behind the Export dialog or another modal; only an item that would
+        // be on now (the menu may have been drawn before a change).
         case "clip": {
           const s = useEditorStore.getState();
-          if (!behindModal(s.exportOpen)) runClipAction(command.action, s);
+          if (!behindModal(s.exportOpen)) runClipMenuAction(command.action, s);
           return;
         }
         // Edit › Undo / Redo: a focused text field's, else the editor's.

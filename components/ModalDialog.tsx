@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { X } from "lucide-react";
+import { isTopModal, openModal } from "@/lib/modalStack";
 import { useI18n } from "./I18nProvider";
 import { FOCUS_RING } from "./focusRing";
 import { tabStops, tabTarget } from "./modalFocus";
@@ -33,9 +34,6 @@ function stopsIn(root: HTMLElement): HTMLElement[] {
   }));
   return tabStops(candidates).map((c) => c.el);
 }
-
-/** The dialogs open now, oldest first: only the newest keeps focus in. */
-const openDialogs: object[] = [];
 
 const SIZE = {
   md: "max-w-md p-5 sm:p-6",
@@ -71,12 +69,17 @@ type ModalDialogProps = {
  * flows), with what a modal owes the keyboard and screen readers:
  * - it's a `dialog`, `aria-modal`, named by its title;
  * - focus moves in when it opens and stays in while it's open (Tab wraps,
- *   and focus that lands outside is brought back), and it goes back where
- *   it came from on close, unless something else has taken it by then;
- * - Escape, the close button or a press outside dismisses it;
+ *   and focus that lands outside is brought back, as is focus left on the
+ *   page once a native panel — Save, Open, a message box — closes, or once
+ *   the focused control goes away), and it goes back where it came from on
+ *   close, unless something else has taken it by then;
+ * - Escape, the close button or a press outside dismisses it; Escape
+ *   wherever focus is (the newest dialog's), unless a menu or popover
+ *   inside it takes the key first;
  * - files dropped on it never reach the browser, which would open them in
  *   place of the app.
- * The editor's shortcuts stand down inside it (lib/keyboard.ts).
+ * The editor's shortcuts, and the desktop menus' edits, stand down while
+ * it's open, wherever focus is (lib/keyboard.ts, lib/editMenu.ts).
  */
 export default function ModalDialog({
   title,
@@ -103,22 +106,68 @@ export default function ModalDialog({
     typeof document !== "undefined" && document.activeElement instanceof HTMLElement ? document.activeElement : null
   );
 
+  // How it's dismissed now, for the document's Escape (listened for once).
+  const dismissal = useRef({ onDismiss, dismissible });
+  useEffect(() => {
+    dismissal.current = { onDismiss, dismissible };
+  });
+
   // Keep focus inside while open, and hand it back on close. One effect, so
   // the trap is gone before focus returns to the page.
   useEffect(() => {
     const self = {};
-    openDialogs.push(self);
+    const close = openModal(self);
+    /** Focus left outside the panel (on the page's body, typically) back in: the view's main control, else the panel. */
+    const bringBack = () => {
+      const panel = panelRef.current;
+      if (!panel || !isTopModal(self)) return;
+      const active = document.activeElement;
+      if (active instanceof Node && active !== document.body && panel.contains(active)) return;
+      (panel.querySelector<HTMLElement>("[data-autofocus]:not(:disabled)") ?? panel).focus({ preventScroll: true });
+    };
     const onFocusIn = (event: FocusEvent) => {
       const panel = panelRef.current;
-      if (openDialogs[openDialogs.length - 1] !== self) return;
+      if (!isTopModal(self)) return;
       if (panel && event.target instanceof Node && !panel.contains(event.target)) {
         panel.focus({ preventScroll: true });
       }
     };
+    // Escape wherever focus is. Inside the panel its own handler has it (and
+    // stops it); a menu or popover that takes the key first marks it taken.
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || !isTopModal(self)) return;
+      const panel = panelRef.current;
+      if (panel && event.target instanceof Node && panel.contains(event.target)) return;
+      event.preventDefault();
+      if (dismissal.current.dismissible) dismissal.current.onDismiss();
+    };
+    // Back from a native panel (it took the window's focus; the control that
+    // opened it may have been disabled or replaced meanwhile, which leaves
+    // focus on the body), now and once the page has settled which element
+    // still has it.
+    let frame = 0;
+    const onWindowFocus = () => {
+      bringBack();
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(bringBack);
+    };
+    // The focused control disabled or replaced while the window has focus.
+    const watch = new MutationObserver(() => {
+      if (document.hasFocus()) bringBack();
+    });
+    if (panelRef.current) {
+      watch.observe(panelRef.current, { subtree: true, childList: true, attributes: true, attributeFilter: ["disabled", "hidden", "inert"] });
+    }
     document.addEventListener("focusin", onFocusIn);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("focus", onWindowFocus);
     return () => {
+      watch.disconnect();
+      cancelAnimationFrame(frame);
       document.removeEventListener("focusin", onFocusIn);
-      openDialogs.splice(openDialogs.indexOf(self), 1);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("focus", onWindowFocus);
+      close();
       // The panel's gone, so focus is nowhere unless what closed it moved it
       // on (a panel the dialog hands over to): then it stays there.
       const nowhere = !document.activeElement || document.activeElement === document.body;
@@ -136,6 +185,8 @@ export default function ModalDialog({
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
+      // A menu or popover in the panel took it, or it ends an IME composition.
+      if (event.nativeEvent.defaultPrevented || event.nativeEvent.isComposing) return;
       event.preventDefault();
       event.stopPropagation();
       if (dismissible) onDismiss();

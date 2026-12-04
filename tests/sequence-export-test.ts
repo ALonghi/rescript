@@ -24,7 +24,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AudioRequest } from "../lib/audio/exportGraph";
 import { planBlendStrips } from "../lib/blend/writeBlend";
-import { ffmetadata, tidyChapters, webvttChapters, youtubeChapters, youtubeChaptersValid } from "../lib/chapters";
+import { chaptersFromStart, ffmetadata, tidyChapters, webvttChapters, youtubeChapters, youtubeChaptersValid } from "../lib/chapters";
 import { getKeepRanges } from "../lib/edits";
 import { buildAudioExport, buildVideoExport, type HeldRange } from "../lib/exportArgs";
 import { assignReaders, READER_PREROLL_S } from "../lib/exportReaders";
@@ -201,6 +201,9 @@ const FAST = ranges([{ start: 0, end: 8 }], [], [], rateMap([{ id: 1, start: 2, 
   const meta = ffmetadata([{ start: 0, title: "A=b;c#d\\e" }, { start: 75, title: "End" }], 300);
   assert(meta.startsWith(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=75000\ntitle=A\\=b\\;c\\#d\\\\e\n"), `FFMETADATA:\n${meta}`);
   assert(meta.includes("START=75000\nEND=300000\ntitle=End"), "the last to the end");
+  eq(chaptersFromStart(chapters, "Intro"), [{ start: 0, title: "Intro" }, ...chapters], "rendered media: an intro at 0:00 before a later first marker");
+  eq(chaptersFromStart([{ start: 0.0004, title: "Cold open" }, { start: 9, title: "B" }], "Intro"), [{ start: 0.0004, title: "Cold open" }, { start: 9, title: "B" }], "a marker at the start is the first");
+  eq(chaptersFromStart([], "Intro"), [], "no markers, no chapters");
   const vtt = webvttChapters(chapters, 300);
   assert(vtt.startsWith("WEBVTT\n\n1\n00:00:12.400 --> 00:01:15.000\nChapter 1\n\n2\n00:01:15.000 --> 00:05:00.000\nSecond line"), `WebVTT:\n${vtt}`);
   eq(youtubeChapters(chapters, 300, "Intro"), "00:00 Intro\n00:12 Chapter 1\n01:15 Second line", "YouTube: 00:00 first, an intro put there");
@@ -429,6 +432,18 @@ async function renders() {
         const probe = run(bin.replace(/ffmpeg$/, "ffprobe"), ["-v", "error", "-show_chapters", "-of", "json", out.file]);
         const read = existsSync(bin.replace(/ffmpeg$/, "ffprobe")) ? probe.stdout : run(bin, ["-i", out.file, "-f", "ffmetadata", "-"]).stdout;
         for (const title of ["Teaser", "Intro", "Ending"]) assert(read.includes(title), label(`${format}: chapter "${title}" in the file:\n${read}`));
+      }
+      // MP4 and M4A start the first chapter at 0 whatever its START: a first
+      // marker after 0:00 keeps its time only behind an intro chapter.
+      const later = ffmetadata(chaptersFromStart([{ start: 2, title: "Part" }, { start: 6, title: "Ending" }], "Intro"), MOVE.length);
+      for (const [format, plan] of [
+        ["m4a", (g, sources) => buildAudioExport(MOVE.ranges, { format: "m4a" }, g, sources)],
+        ["mp4", (g, sources) => buildVideoExport(MOVE.ranges, { withAudio: true, format: "mp4", frameRate: { num: FPS, den: 1 } }, WASM_ENCODER_TUNING, null, g, sources)],
+      ] as const satisfies readonly (readonly [string, PlanFor])[]) {
+        const out = await render(src, { request: undefined, plan, ranges: MOVE.ranges, editedDuration: MOVE.length, chapters: later });
+        const meta = run(bin, ["-v", "error", "-i", out.file, "-f", "ffmetadata", "-"]).stdout;
+        const starts = [...meta.matchAll(/START=(\d+)\nEND=\d+\ntitle=(\w+)/g)].map((m) => `${m[2]}@${m[1]}`);
+        eq(starts, ["Intro@0", "Part@2000", "Ending@6000"], label(`${format}: chapters where the markers are`));
       }
       const m4a = await render(src, {
         request: undefined,

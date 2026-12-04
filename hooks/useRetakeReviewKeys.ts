@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import { useEditorStore } from "@/lib/store";
+import { behindModal } from "@/lib/editMenu";
 import { isTypingTarget } from "@/lib/keyboard";
 import {
   retakeKeyAction,
@@ -63,7 +64,8 @@ export function useRetakeReviewKeys(
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
       const s = useEditorStore.getState();
-      if (s.exportOpen || s.status !== "ready") return;
+      // A modal dialog has the keyboard, even with focus left on the page behind it.
+      if (behindModal(s.exportOpen) || s.status !== "ready") return;
       const action = retakeKeyAction(e, {
         target: keyTarget(e.target),
         hasSelection: s.selectedWordIds.length > 0,

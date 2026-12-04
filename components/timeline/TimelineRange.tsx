@@ -2,15 +2,17 @@
 
 import { memo, type PointerEvent as ReactPointerEvent } from "react";
 import { useEditorStore } from "@/lib/store";
-import { rangeTrack } from "@/lib/trackRange";
+import { coversInsertion, rangeTrack } from "@/lib/trackRange";
 import { RULER_H, type TrackScale } from "./geometry";
 import type { MoveGhost } from "./useTimelinePointer";
 
 /**
  * The selected range over the track: a band through every lane, its span
- * marked on the ruler, and a bracket at each end that drags to change it.
- * While the selection is dragged to move it, it dims where it is, a ghost
- * of it follows the pointer, and a line shows where it would land.
+ * marked on the ruler, and a bracket at each end that drags to change it —
+ * except on a pause or a copy selected whole, whose own edges are there and
+ * resize or trim it (./TimelinePauses.tsx, ./TimelineCopies.tsx). While the
+ * selection is dragged to move it, it dims where it is, a ghost of it follows
+ * the pointer, and a line shows where it would land.
  */
 function TimelineRange({
   scale,
@@ -22,6 +24,8 @@ function TimelineRange({
   onEdgeDown: (e: ReactPointerEvent, edge: "start" | "end") => void;
 }) {
   const timeRange = useEditorStore((s) => s.timeRange);
+  // A pause or copy selected whole: its own edges are there, so no bracket over them.
+  const whole = useEditorStore((s) => !!s.timeRange && s.insertions.some((i) => coversInsertion(s.timeRange!, i)));
   const span = timeRange ? rangeTrack(scale.clock, timeRange) : null;
   const left = span ? span.start * scale.pps : 0;
   const width = span ? Math.max(1, (span.end - span.start) * scale.pps) : 0;
@@ -41,8 +45,12 @@ function TimelineRange({
             }`}
             style={{ left, width, top: RULER_H }}
           />
-          <RangeEdge x={left} side="start" onDown={(e) => onEdgeDown(e, "start")} />
-          <RangeEdge x={left + width} side="end" onDown={(e) => onEdgeDown(e, "end")} />
+          {!whole && (
+            <>
+              <RangeEdge x={left} side="start" onDown={(e) => onEdgeDown(e, "start")} />
+              <RangeEdge x={left + width} side="end" onDown={(e) => onEdgeDown(e, "end")} />
+            </>
+          )}
         </>
       )}
       {ghost && (

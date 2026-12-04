@@ -2,14 +2,16 @@
  * What the timeline's context menu and shortcuts do, as commands: plain data
  * a menu entry carries, carried out through the store's actions by
  * `runTimelineCommand`. And the edit a playhead shortcut makes
- * (`playheadCommand`), and what a change to a range's sound acts on
- * (`soundTarget`). ./timelineMenu.ts decides which commands a target offers;
+ * (`playheadCommand`; S's on its own, `splitCommand`, which the Split button
+ * asks too), and what a change to a range's sound acts on (`soundTarget`).
+ * ./timelineMenu.ts decides which commands a target offers;
  * components/timeline/clipActions.ts runs the keyboard's.
  */
 import { selectionSpans, type VolumeChange } from "@/lib/audio/regions";
 import type { TrackClock } from "@/lib/clocks";
 import { canSplitAt, MIN_CLIP_DURATION } from "@/lib/edits";
 import { DEFAULT_PAUSE_S, pausePointNear, type PlacedInsertion } from "@/lib/insertions";
+import { canSplitInsertion } from "@/lib/insertionSplit";
 import type { PlayWindow } from "@/lib/sequencePlayback";
 import type { MarkerAnchor } from "@/lib/store/markersSlice";
 import { rangeParts, rangeSoundSpans, rangeTrack, wordsCovered, type TrackRange } from "@/lib/trackRange";
@@ -17,7 +19,12 @@ import type { ClipSegment, SceneBoundary, TimeRange, Word } from "@/lib/types";
 
 export type TimelineCommand =
   | { type: "split"; at: number }
-  | { type: "add-pause"; at: number; seconds: number }
+  /** Split pause or copy `id` `offset` seconds into it (lib/insertionSplit.ts). */
+  | { type: "split-insertion"; id: number; offset: number }
+  /** Join a split pause's or copy's halves back. */
+  | { type: "join-insertions"; first: number; second: number }
+  /** `into`: the pause to lengthen, when the one there is (the half of a split one the playhead is in). */
+  | { type: "add-pause"; at: number; seconds: number; into?: number }
   | { type: "pause-length"; id: number; seconds: number }
   | { type: "delete-pause"; id: number }
   | { type: "trim"; edge: "in" | "out"; from: number; to: number }
@@ -48,7 +55,9 @@ export type TimelineCommand =
 /** The store actions commands go through (a subset of `EditorState`). */
 export interface TimelineActions {
   splitAt: (t: number) => boolean;
-  addPause: (at: number, seconds?: number) => number | null;
+  splitInsertion: (id: number, offset: number) => boolean;
+  joinInsertions: (first: number, second: number) => boolean;
+  addPause: (at: number, seconds?: number, into?: number) => number | null;
   setPauseDuration: (id: number, seconds: number) => void;
   removeInsertion: (id: number) => void;
   trimEdge: (edge: "in" | "out", from: number, to: number) => void;
@@ -81,8 +90,14 @@ export function runTimelineCommand(command: TimelineCommand, actions: TimelineAc
     case "split":
       actions.splitAt(command.at);
       return;
+    case "split-insertion":
+      actions.splitInsertion(command.id, command.offset);
+      return;
+    case "join-insertions":
+      actions.joinInsertions(command.first, command.second);
+      return;
     case "add-pause":
-      actions.addPause(command.at, command.seconds);
+      actions.addPause(command.at, command.seconds, command.into);
       return;
     case "pause-length":
       actions.setPauseDuration(command.id, command.seconds);
@@ -167,29 +182,47 @@ export interface PlayheadState {
   duration: number;
   /** The media's time; inside a pause, its point, inside a copy, the source second it shows. */
   currentTime: number;
-  /** The pause or copy the playhead is in, if any. */
-  insertPlayhead: { id: number } | null;
+  /** The pause or copy the playhead is in (and how far in), if any. */
+  insertPlayhead: { id: number; offset: number } | null;
+}
+
+/** What S reads (a `PlayheadState`, which is all it takes, or just these). */
+export type SplitState = Pick<PlayheadState, "pauses" | "cuts" | "sceneBoundaries" | "duration" | "currentTime" | "insertPlayhead">;
+
+/**
+ * S: split the clip at the playhead, or inside a pause or a copy, that one
+ * where the playhead is in it (lib/insertionSplit.ts). Null with nothing to
+ * split there: on a cut, a split, an end, or too near a pause's or copy's
+ * ends for both halves to be long enough.
+ */
+export function splitCommand(s: SplitState): TimelineCommand | null {
+  const inside = s.insertPlayhead;
+  if (inside) {
+    const i = s.pauses.find((p) => p.id === inside.id);
+    return i && canSplitInsertion(i, inside.offset) ? { type: "split-insertion", id: i.id, offset: inside.offset } : null;
+  }
+  const t = s.currentTime;
+  return canSplitAt(t, s.duration, s.cuts as TimeRange[], s.sceneBoundaries as SceneBoundary[]) ? { type: "split", at: t } : null;
 }
 
 /**
- * The edit a playhead shortcut makes: S splits the clip at the playhead, P
- * adds a pause there (between words; inside a pause, it lengthens that
- * one), Q and W trim the clip under the playhead's start or end to it. Null
- * when it has nothing to act on. Inside a pause or a copy there's no clip to
- * split or trim: `currentTime` is then the pause's point or the copy's
- * source, which is somewhere else in the edit.
+ * The edit a playhead shortcut makes: S splits the clip at the playhead
+ * (`splitCommand`), P adds a pause there (between words; inside a pause, it
+ * lengthens that one), Q and W trim the clip under the playhead's start or
+ * end to it. Null when it has nothing to act on. Inside a pause or a copy
+ * there's no clip to trim: `currentTime` is then the pause's point or the
+ * copy's source, which is somewhere else in the edit.
  */
 export function playheadCommand(key: "s" | "p" | "q" | "w", s: PlayheadState): TimelineCommand | null {
+  if (key === "s") return splitCommand(s);
   if (key === "p") {
     const inside = s.insertPlayhead ? s.pauses.find((p) => p.id === s.insertPlayhead!.id) : undefined;
     const at = inside ? inside.at : pausePointNear(s.currentTime, s.words);
-    return { type: "add-pause", at, seconds: DEFAULT_PAUSE_S };
+    // In a pause it's that one that grows, not the first at its point (a split one's other half).
+    return { type: "add-pause", at, seconds: DEFAULT_PAUSE_S, ...(inside?.fill.kind === "pause" ? { into: inside.id } : {}) };
   }
   if (s.insertPlayhead) return null;
   const t = s.currentTime;
-  if (key === "s") {
-    return canSplitAt(t, s.duration, s.cuts as TimeRange[], s.sceneBoundaries as SceneBoundary[]) ? { type: "split", at: t } : null;
-  }
   const clip = s.clips.find((c) => t > c.start + MIN_CLIP_DURATION && t < c.end - MIN_CLIP_DURATION);
   if (!clip) return null;
   return key === "q"

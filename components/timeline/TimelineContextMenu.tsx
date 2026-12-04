@@ -39,6 +39,7 @@ import type { MessageKey } from "@/lib/i18n/messages/en";
 import { formatRate, parseRate } from "@/lib/speed";
 import { useEditorStore } from "@/lib/store";
 import { useI18n } from "../I18nProvider";
+import { glyphKeyName } from "../menuShortcuts";
 import { gainText } from "./audioMarks";
 import { runTimelineCommand, type TimelineCommand } from "./timelineCommands";
 import { MENU_SPEEDS, type MenuEntry, type MenuItemId, type MenuPreview } from "./timelineMenu";
@@ -55,6 +56,8 @@ const LABELS: Record<MenuItemId, MessageKey> = {
   "delete-clip": "timeline.menu.deleteClip",
   restore: "timeline.menu.restore",
   join: "timeline.menu.join",
+  "join-copies": "timeline.menu.joinCopies",
+  "join-pauses": "timeline.menu.joinPauses",
   "delete-word": "timeline.menu.deleteWord",
   "restore-word": "timeline.menu.restoreWord",
   "play-range": "timeline.menu.playRange",
@@ -80,6 +83,8 @@ const ICONS: Record<MenuItemId, LucideIcon> = {
   "delete-clip": Trash2,
   restore: RotateCcw,
   join: Merge,
+  "join-copies": Merge,
+  "join-pauses": Merge,
   "delete-word": Scissors,
   "restore-word": RotateCcw,
   "play-range": Repeat,
@@ -92,9 +97,6 @@ const ICONS: Record<MenuItemId, LucideIcon> = {
   "rename-marker": Pencil,
   "delete-marker": Trash2,
 };
-
-/** What `aria-keyshortcuts` names a shortcut glyph as. */
-const ARIA_KEYS: Record<string, string> = { "⌫": "Backspace", "⇧/": "Shift+?", "↵": "Enter", "⇧M": "Shift+M", "⇧B": "Shift+B" };
 
 /** Every focusable control in the menu, in reading order (a volume step that's off included: `StepButton`). */
 const FOCUSABLE = "[data-menu-focus]:not(:disabled)";
@@ -283,7 +285,7 @@ export default function TimelineContextMenu({
                     data-menu-focus
                     role={toggle ? "menuitemcheckbox" : "menuitem"}
                     {...(toggle ? { "aria-checked": !!entry.checked } : {})}
-                    aria-keyshortcuts={entry.shortcut ? (ARIA_KEYS[entry.shortcut] ?? entry.shortcut) : undefined}
+                    aria-keyshortcuts={entry.shortcut ? glyphKeyName(entry.shortcut) : undefined}
                     onClick={() => run(entry.command)}
                     {...previewOn(entry.preview)}
                     className={`${ROW} cursor-pointer ${

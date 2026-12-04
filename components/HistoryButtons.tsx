@@ -1,6 +1,5 @@
 "use client";
 
-import { useEffect } from "react";
 import { Redo2, Undo2 } from "lucide-react";
 import { useEditorStore } from "@/lib/store";
 import { useI18n } from "./I18nProvider";
@@ -10,8 +9,8 @@ const BUTTON =
 
 /**
  * Undo and redo, named after the step each would take ("Undo Add Pause") in
- * their tooltip and accessible name — and in the desktop app's Edit menu,
- * which this keeps up to date.
+ * their tooltip and accessible name, as the desktop app's Edit menu names
+ * them (components/desktopMenuState.ts).
  */
 export default function HistoryButtons() {
   const { t } = useI18n();
@@ -21,12 +20,6 @@ export default function HistoryButtons() {
   const redo = useEditorStore((s) => s.redo);
   const undoName = undoLabel ? t(undoLabel) : null;
   const redoName = redoLabel ? t(redoLabel) : null;
-
-  useEffect(() => {
-    window.rescriptDesktop?.setEditLabels?.({ undo: undoName, redo: redoName });
-  }, [undoName, redoName]);
-  // Leaving the editor leaves nothing to undo by name.
-  useEffect(() => () => window.rescriptDesktop?.setEditLabels?.({ undo: null, redo: null }), []);
 
   const undoText = undoName ? t("editor.undoAction", { action: undoName }) : t("editor.undo");
   const redoText = redoName ? t("editor.redoAction", { action: redoName }) : t("editor.redo");

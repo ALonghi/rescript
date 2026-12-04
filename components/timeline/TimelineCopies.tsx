@@ -1,16 +1,18 @@
 "use client";
 
-import { memo, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useMemo, type PointerEvent as ReactPointerEvent } from "react";
 import { isCopy, wordsInRange } from "@/lib/insertions";
 import { isNormalRate } from "@/lib/speed";
 import { useEditorStore } from "@/lib/store";
-import { RULER_H, SELECTION_INSET, WORDBAR_H, MIN_CHIP_PX, type TrackScale } from "./geometry";
+import { RULER_H, SELECTION_INSET, WORDBAR_H, MIN_CHIP_PX, splitSides, type TrackScale } from "./geometry";
 import { SpeedBadge } from "./TimelineSpeed";
 
 /**
  * The copies the edit plays — duplicates, sections moved, copied to the
  * start — each a block through both lanes where it plays, with the words it
- * plays as chips (the waveform under it is the canvas's). Presses go through
+ * plays as chips (the waveform under it is the canvas's). A copy split in
+ * two (lib/insertionSplit.ts) is one block with the split as a line through
+ * it, each half selected, trimmed and dragged on its own. Presses go through
  * to the track, which selects a copy as a range and drags it to move it;
  * the block's edges drag to trim what it plays from the recording.
  */
@@ -18,15 +20,19 @@ function TimelineCopies({
   scale,
   scrollLeft,
   width,
+  joining,
   onEdgeDown,
 }: {
   scale: TrackScale;
   scrollLeft: number;
   width: number;
+  /** A split a menu entry is about to join, by its second half: drawn joined. */
+  joining: number | null;
   onEdgeDown: (e: ReactPointerEvent, id: number, edge: "start" | "end") => void;
 }) {
   const words = useEditorStore((s) => s.words);
   const timeRange = useEditorStore((s) => s.timeRange);
+  const sides = useMemo(() => splitSides(scale.clock), [scale.clock]);
   const { pps } = scale;
   return (
     <>
@@ -41,6 +47,10 @@ function TimelineCopies({
           timeRange.from.id === insertion.id &&
           timeRange.to.kind === "insert" &&
           timeRange.to.id === insertion.id;
+        const side = sides.get(insertion.id);
+        // Split: no corners or edge where it meets its other half, whose edge is the split's line (none when it's about to be joined).
+        const after = side?.next !== undefined ? "rounded-r-none border-r-0" : "";
+        const before = side?.prev !== undefined ? `rounded-l-none ${joining === insertion.id ? "border-l-transparent" : ""}` : "";
         // Only the chips in view (a long copy holds many words).
         const visible = wordsInRange(words, fill).filter((word) => {
           const x0 = left + ((word.start - fill.start) / fill.rate) * pps;
@@ -51,7 +61,7 @@ function TimelineCopies({
           <div
             key={insertion.id}
             data-copy={insertion.id}
-            className={`pointer-events-none absolute z-[2] overflow-hidden rounded-md border transition-[border-color,background-color,box-shadow] duration-150 ${
+            className={`pointer-events-none absolute z-[2] overflow-hidden rounded-md border transition-[border-color,background-color,box-shadow] duration-150 ${after} ${before} ${
               selected
                 ? "border-violet-400 bg-violet-100/30 shadow-[0_0_0_3px_rgba(139,92,246,0.16)] dark:border-violet-400/80 dark:bg-violet-900/30"
                 : "border-violet-300/80 bg-violet-50/20 dark:border-violet-700/70 dark:bg-violet-950/20"
@@ -71,7 +81,8 @@ function TimelineCopies({
                 </span>
               );
             })}
-            {!isNormalRate(fill.rate) && (
+            {/* A split copy plays at one speed: the badge once, on its first half. */}
+            {!isNormalRate(fill.rate) && side?.prev === undefined && (
               <span className="absolute left-1" style={{ top: WORDBAR_H }}>
                 <SpeedBadge rate={fill.rate} />
               </span>

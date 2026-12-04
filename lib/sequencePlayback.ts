@@ -192,13 +192,38 @@ export function stepAfter(seq: EditSequence, index: number): Step {
 }
 
 /**
- * Seconds of real time until the piece playing ends at playback speed `rate`
- * (the preview's speed control): when a hidden tab's timer should next wake
- * the player. Never less than a few milliseconds.
+ * Seconds of real time until the player next has something to do, playing
+ * from `spot` at playback speed `rate` (the preview's speed control): the
+ * piece playing ends, or the stretch `win` it plays (Play Around, Play Range)
+ * does, whichever comes first. When a hidden tab's timer should next wake the
+ * player, so a stretch ending partway through a piece stops (or goes round)
+ * there, not up to a timer's period later. Edited time runs at `rate` whatever
+ * the piece's own speed. Never less than a few milliseconds.
  */
-export function wakeIn(seq: EditSequence, spot: SequenceSpot, rate: number): number {
+export function wakeIn(seq: EditSequence, spot: SequenceSpot, rate: number, win: PlayWindow | null = null): number {
   const p = seq.pieces[spot.index];
-  return Math.max(0.005, (p.length - spot.offset) / Math.max(0.0625, rate));
+  let left = p.length - spot.offset;
+  if (win) left = Math.min(left, windowTo(seq, win) - spotEdited(seq, spot));
+  return Math.max(0.005, left / Math.max(0.0625, rate));
+}
+
+/**
+ * A hidden tab's next wake-up while playing from `spot`: at the next thing
+ * to do ({@link wakeIn}) when it comes within `periodMs`, the time readout's
+ * tick, else at that tick. `quiet` when it's the end that comes first: the
+ * player then leaves the readout as it is until the end. A readout write sets
+ * off a render, and one still running when the end is due holds the end back
+ * for as long as it runs (tens of milliseconds, measured).
+ */
+export function hiddenWake(
+  seq: EditSequence,
+  spot: SequenceSpot,
+  rate: number,
+  win: PlayWindow | null,
+  periodMs: number
+): { ms: number; quiet: boolean } {
+  const due = wakeIn(seq, spot, rate, win) * 1000;
+  return due < periodMs ? { ms: due, quiet: true } : { ms: periodMs, quiet: false };
 }
 
 /** The pause a placed insertion list has at `id`, if it's a pause. */
@@ -311,6 +336,11 @@ export function rangeWindow(start: number, end: number): PlayWindow {
 /** How close (edited seconds) playback has to get to a stretch's end to have played it. */
 const WINDOW_EPS = 1e-3;
 
+/** Where (edited seconds) a stretch ends in `seq`: its end, or the edit's when that comes first. */
+function windowTo(seq: EditSequence, win: PlayWindow): number {
+  return Math.min(win.to, seq.length);
+}
+
 /** What a played stretch does once it's played out. */
 export type WindowEnd =
   /** Round again, from its start. */
@@ -329,7 +359,7 @@ export type WindowEnd =
  */
 export function windowEnd(seq: EditSequence, win: PlayWindow | null, at: number): WindowEnd | null {
   if (!win) return null;
-  const to = Math.min(win.to, seq.length);
+  const to = windowTo(seq, win);
   if (at < to - WINDOW_EPS) return null;
   const from = win.loop && win.from < to - WINDOW_EPS ? spotAtEdited(seq, win.from) : null;
   if (from) return { kind: "loop", from };

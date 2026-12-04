@@ -3,15 +3,17 @@
 import { useEffect } from "react";
 import { editorKeyAction } from "@/components/editorKeys";
 import { runClipAction } from "@/components/timeline/clipActions";
-import { isInModalDialog, isTypingTarget } from "@/lib/keyboard";
+import { behindModal } from "@/lib/editMenu";
+import { editorKeyPlace } from "@/lib/keyboard";
 import { useEditorStore } from "@/lib/store";
 
 /**
  * The editor's keyboard shortcuts (components/editorKeys.ts says which key
  * does what), listened for on the whole document while the editor is up.
- * Hides where a key press belongs:
- * - typing in a field, an open menu (Space picks its item, S mustn't edit
- *   the transcript behind it) and a modal dialog keep their keys;
+ * Hides where a key press belongs (`editorKeyPlace`, lib/keyboard.ts):
+ * - typing in a field and an open menu (Space picks its item, S mustn't
+ *   edit the transcript behind it) keep their keys, and while a modal dialog
+ *   is open none reach the editor, wherever focus is;
  * - a popup panel keeps everything but the transport keys, and one marked
  *   `data-own-space` keeps Space for its focused control;
  * - the open retake review keeps its own keys (D, P) wherever they're
@@ -21,22 +23,17 @@ import { useEditorStore } from "@/lib/store";
  *   work").
  * A key is only taken (default prevented) when it did something; the
  * repeats of one held down always are (`held`), so they reach nothing else.
+ * On macOS a key the page leaves alone goes on to the menu bar's key
+ * equivalents, so taking each one acted on is also what keeps the Clip
+ * menu's key from doing it a second time (electron/menu.ts).
  */
 export function useEditorShortcuts(): void {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (isTypingTarget(e.target)) return;
-      const popup = e.target instanceof Element ? e.target.closest('[role="menu"], [role="dialog"]') : null;
-      if (popup?.getAttribute("role") === "menu") return;
-      if (isInModalDialog(e.target)) return;
-      const onControl = e.target instanceof Element && !!e.target.closest("button, a[href], select, [role='button']");
       const s = useEditorStore.getState();
-      const action = editorKeyAction(e, {
-        inPopup: popup != null,
-        ownSpace: !!popup?.hasAttribute("data-own-space"),
-        onControl,
-        review: s.retakeReview.open,
-      });
+      const place = editorKeyPlace(e.target, behindModal(s.exportOpen));
+      if (!place) return;
+      const action = editorKeyAction(e, { ...place, review: s.retakeReview.open });
       if (!action) return;
       switch (action.kind) {
         case "held":
@@ -45,13 +42,13 @@ export function useEditorShortcuts(): void {
           e.stopPropagation();
           return;
         case "play":
-          if (!s.videoEl || s.exportOpen) return;
+          if (!s.videoEl) return;
           e.preventDefault();
           e.stopPropagation();
           s.togglePlayback();
           return;
         case "rate":
-          if (!s.videoEl || s.exportOpen) return;
+          if (!s.videoEl) return;
           e.preventDefault();
           s.stepPlaybackRate(action.direction);
           return;
@@ -62,12 +59,12 @@ export function useEditorShortcuts(): void {
           else s.undo();
           return;
         case "rename-marker":
-          if (s.exportOpen || s.selectedMarkerId === null) return;
+          if (s.selectedMarkerId === null) return;
           e.preventDefault();
           s.editMarkerName(s.selectedMarkerId);
           return;
         case "clip":
-          if (s.exportOpen || !runClipAction(action.action, s)) return;
+          if (!runClipAction(action.action, s)) return;
           e.preventDefault();
           if (action.action === "delete") e.stopPropagation();
       }

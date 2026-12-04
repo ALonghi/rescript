@@ -200,13 +200,13 @@ contextBridge.exposeInMainWorld("rescriptDesktop", {
       projects.map(({ id, name }) => ({ id, name }))
     );
   },
-  /** Name Edit › Undo and Redo after the steps they'd take (null: nothing to name). */
-  setEditLabels: (labels: { undo: string | null; redo: string | null }) => {
-    ipcRenderer.send("menu:edit-labels", { undo: labels.undo, redo: labels.redo });
-  },
-  /** Whether the editor has a project ready to edit, saved or not (the Clip menu acts on it). */
-  setEditorReady: (ready: boolean) => {
-    ipcRenderer.send("menu:editor-ready", ready === true);
+  /**
+   * What this page tells the menus: where its keys go, Edit › Undo and Redo's
+   * steps, which Clip items would act and their keys (the main process
+   * checks it all, electron/menu.ts `parsePageMenuState`).
+   */
+  setMenuState: (state: unknown) => {
+    ipcRenderer.send("menu:state", state);
   },
   /**
    * Report which project this window is editing (null on the home screen), so

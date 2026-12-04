@@ -43,7 +43,23 @@ export interface SceneState {
   duration: number;
 }
 
+/** The last scene built, and what it was built from (by reference: the store's state is never changed in place). */
+let lastScene: { from: unknown[]; scene: RangeScene } | null = null;
+
+/**
+ * The scene for `s`. The last one is kept: every range command, and the
+ * desktop Clip menu working out which of them would act, measures against
+ * the same edit many times over. Read-only, as the edit it describes.
+ */
 export function rangeScene(s: SceneState): RangeScene {
+  const from = [s.words, s.manualCuts, s.insertions, s.speedRegions, s.duration];
+  if (lastScene && from.every((v, i) => v === lastScene!.from[i])) return lastScene.scene;
+  const scene = buildScene(s);
+  lastScene = { from, scene };
+  return scene;
+}
+
+function buildScene(s: SceneState): RangeScene {
   const cuts = s.duration > 0 ? getCutRanges(s.words, s.duration, s.manualCuts) : [];
   const placed = placeInsertions(s.insertions, cuts, s.duration);
   const rates = rateMap(s.speedRegions);
@@ -108,6 +124,13 @@ export function baseRange(range: TimeRange, words = false): TrackRange {
 /** The range covering a whole insertion. */
 export function insertionRange(i: Insertion): TrackRange {
   return { from: { kind: "insert", id: i.id, offset: 0 }, to: { kind: "insert", id: i.id, offset: i.duration } };
+}
+
+/** Whether `r` is the whole of insertion `i` (`insertionRange`, either way round): that pause or copy, selected. */
+export function coversInsertion(r: TrackRange, i: Insertion): boolean {
+  const { from, to } = r;
+  if (from.kind !== "insert" || to.kind !== "insert" || from.id !== i.id || to.id !== i.id) return false;
+  return Math.min(from.offset, to.offset) <= EPS && Math.max(from.offset, to.offset) >= i.duration - EPS;
 }
 
 /** How much of an insertion a range covers, in seconds into it. */

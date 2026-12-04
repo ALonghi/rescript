@@ -2,15 +2,18 @@
 
 import { memo, type PointerEvent as ReactPointerEvent } from "react";
 import { Merge } from "lucide-react";
+import { isCopy } from "@/lib/insertions";
+import type { MessageKey } from "@/lib/i18n/messages/en";
 import { useEditorStore } from "@/lib/store";
 import type { ClipSegment, SceneBoundary, TimeRange } from "@/lib/types";
 import { useI18n } from "../I18nProvider";
-import { RULER_H, SELECTION_INSET, spanX, WORDBAR_H, type TrackScale } from "./geometry";
+import { RULER_H, SELECTION_INSET, spanX, trackSplits, WORDBAR_H, type TrackScale } from "./geometry";
 
 /**
  * The edit's own marks over the track: a join button on the split under the
- * pointer, the selected cut's outline, and the trim handles on the selected
- * or hovered clip (with the selected one's outline).
+ * pointer (between two clips, or inside a pause or a copy), the selected
+ * cut's outline, and the trim handles on the selected or hovered clip (with
+ * the selected one's outline).
  */
 function TimelineEdits({
   scale,
@@ -20,6 +23,8 @@ function TimelineEdits({
   hoveredClip,
   hoveredSplit,
   hiddenSplit,
+  hoveredInsertionSplit,
+  hiddenInsertionSplit,
   onTrimDown,
 }: {
   scale: TrackScale;
@@ -30,40 +35,40 @@ function TimelineEdits({
   hoveredSplit: number | null;
   /** A split whose marker a menu preview hides (it's about to be joined). */
   hiddenSplit: number | null;
+  /** The split inside a pause or a copy under the pointer, by its second half; and one a menu preview hides. */
+  hoveredInsertionSplit: number | null;
+  hiddenInsertionSplit: number | null;
   onTrimDown: (e: ReactPointerEvent, clip: ClipSegment, edge: "in" | "out") => void;
 }) {
-  const { t } = useI18n();
   const selectedClipIndex = useEditorStore((s) => s.selectedClipIndex);
   const selectedCutIndex = useEditorStore((s) => s.selectedCutIndex);
   const cut = selectedCutIndex != null ? cuts[selectedCutIndex] : undefined;
+  const { t } = useI18n();
+  const inside = trackSplits(scale.clock).find(
+    (s) => s.second.insertion.id === hoveredInsertionSplit && s.second.insertion.id !== hiddenInsertionSplit
+  );
 
   return (
     <>
       {splits.map((b) => {
         if (b.id === hiddenSplit || hoveredSplit !== b.id) return null;
         return (
-          <div
+          <JoinButton
             key={`split-${b.id}`}
-            className="pointer-events-none absolute z-[8] flex w-[18px] -translate-x-1/2 items-center justify-center"
-            style={{ left: scale.x(b.time, "before"), top: RULER_H + WORDBAR_H + 4, bottom: 0 }}
-          >
-            <button
-              type="button"
-              data-tl-interactive
-              title={t("timeline.joinClips")}
-              aria-label={t("transcript.joinClips")}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                useEditorStore.getState().removeSceneBoundary(b.id);
-              }}
-              className="pointer-events-auto flex h-4 w-4 cursor-pointer items-center justify-center rounded-full border border-zinc-300 bg-white text-zinc-500 shadow-sm transition hover:border-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-400 dark:hover:border-zinc-500 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
-            >
-              <Merge size={9} />
-            </button>
-          </div>
+            x={scale.x(b.time, "before")}
+            title={t("timeline.joinClips")}
+            label="transcript.joinClips"
+            onJoin={() => useEditorStore.getState().removeSceneBoundary(b.id)}
+          />
         );
       })}
+      {inside && (
+        <JoinButton
+          x={inside.second.start * scale.pps}
+          label={isCopy(inside.first.insertion) ? "timeline.menu.joinCopies" : "timeline.menu.joinPauses"}
+          onJoin={() => useEditorStore.getState().joinInsertions(inside.first.insertion.id, inside.second.insertion.id)}
+        />
+      )}
 
       {cut && (
         <div
@@ -108,6 +113,32 @@ function TimelineEdits({
 
 function widthAtLeast(span: { left: number; width: number }, min: number) {
   return { left: span.left, width: Math.max(min, span.width) };
+}
+
+/** The join button on a split at track x, in the middle of the track lane. */
+function JoinButton({ x, title, label, onJoin }: { x: number; title?: string; label: MessageKey; onJoin: () => void }) {
+  const { t } = useI18n();
+  return (
+    <div
+      className="pointer-events-none absolute z-[8] flex w-[18px] -translate-x-1/2 items-center justify-center"
+      style={{ left: x, top: RULER_H + WORDBAR_H + 4, bottom: 0 }}
+    >
+      <button
+        type="button"
+        data-tl-interactive
+        title={title ?? t(label)}
+        aria-label={t(label)}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          onJoin();
+        }}
+        className="pointer-events-auto flex h-4 w-4 cursor-pointer items-center justify-center rounded-full border border-zinc-300 bg-white text-zinc-500 shadow-sm transition hover:border-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-400 dark:hover:border-zinc-500 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
+      >
+        <Merge size={9} />
+      </button>
+    </div>
+  );
 }
 
 function TrimHandle({

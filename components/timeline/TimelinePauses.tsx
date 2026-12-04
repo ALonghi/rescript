@@ -1,10 +1,10 @@
 "use client";
 
-import { memo, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useMemo, type PointerEvent as ReactPointerEvent } from "react";
 import { formatPauseDuration } from "@/lib/insertions";
 import { useEditorStore } from "@/lib/store";
 import { useI18n } from "../I18nProvider";
-import { RULER_H, SELECTION_INSET, WORDBAR_H, type TrackScale } from "./geometry";
+import { RULER_H, SELECTION_INSET, splitSides, WORDBAR_H, type TrackScale } from "./geometry";
 
 /** Narrower than this (px), a pause shows no label. */
 const LABEL_MIN_PX = 28;
@@ -16,15 +16,17 @@ const TRACK_TOP_PX = WORDBAR_H - 5;
  * its length on top, in line with the words, and the room tone it holds as a
  * flat line through the track. Pressing one selects it and puts the playhead
  * in it (holding a touch on it opens its menu); its right edge drags to
- * resize it. While the pointer is on a gap
- * between words (`gap`), or a finger has tapped one, a grip shows there to
- * pull a new pause open.
+ * resize it. A pause split in two (lib/insertionSplit.ts) is one block with
+ * the split as a line through it, each half with its own length and edge.
+ * While the pointer is on a gap between words (`gap`), or a finger has tapped
+ * one, a grip shows there to pull a new pause open.
  */
 function TimelinePauses({
   scale,
   scrollLeft,
   width,
   hovered,
+  joining,
   gap,
   onResizeDown,
   onOpenDown,
@@ -35,6 +37,8 @@ function TimelinePauses({
   width: number;
   /** The pause under the pointer. */
   hovered: number | null;
+  /** A split a menu entry is about to join, by its second half: drawn joined. */
+  joining: number | null;
   /** The gap a pause can be pulled open in, original seconds. */
   gap: number | null;
   onResizeDown: (e: ReactPointerEvent, id: number) => void;
@@ -44,6 +48,7 @@ function TimelinePauses({
 }) {
   const { t } = useI18n();
   const selected = useEditorStore((s) => s.selectedInsertionId);
+  const sides = useMemo(() => splitSides(scale.clock), [scale.clock]);
   const { pps } = scale;
   return (
     <>
@@ -55,6 +60,10 @@ function TimelinePauses({
         const active = selected === insertion.id;
         const hover = hovered === insertion.id;
         const label = formatPauseDuration(insertion.duration);
+        const side = sides.get(insertion.id);
+        // Split: no corners or edge where it meets its other half, whose edge is the split's line (none when it's about to be joined).
+        const after = side?.next !== undefined ? "rounded-r-none border-r-0" : "";
+        const before = side?.prev !== undefined ? `rounded-l-none ${joining === insertion.id ? "border-l-transparent" : ""}` : "";
         return (
           <div
             key={insertion.id}
@@ -63,7 +72,7 @@ function TimelinePauses({
             role="img"
             aria-label={t("timeline.pause", { duration: label })}
             onPointerDown={(e) => onBlockDown(e, insertion.id)}
-            className={`group absolute z-[6] flex cursor-pointer flex-col items-center overflow-hidden rounded-md border transition-[background-color,border-color,box-shadow] duration-150 ease-out ${
+            className={`group absolute z-[6] flex cursor-pointer flex-col items-center overflow-hidden rounded-md border transition-[background-color,border-color,box-shadow] duration-150 ease-out ${after} ${before} ${
               active
                 ? "border-sky-400 bg-sky-100/90 shadow-[0_0_0_3px_rgba(14,165,233,0.18)] dark:border-sky-400/80 dark:bg-sky-900/45"
                 : hover
@@ -79,9 +88,11 @@ function TimelinePauses({
             >
               {label}
             </span>
-            {/* The room tone it holds: flat, through the middle of the track. */}
+            {/* The room tone it holds: flat, through the middle of the track (on through a split). */}
             <span
-              className="pointer-events-none absolute inset-x-1.5 h-px rounded-full bg-sky-400/70 dark:bg-sky-400/50"
+              className={`pointer-events-none absolute h-px rounded-full bg-sky-400/70 dark:bg-sky-400/50 ${
+                side?.prev !== undefined ? "left-0" : "left-1.5"
+              } ${side?.next !== undefined ? "right-0" : "right-1.5"}`}
               style={{ top: `calc(${TRACK_TOP_PX}px + (100% - ${TRACK_TOP_PX}px) / 2)` }}
               aria-hidden
             />

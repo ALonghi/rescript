@@ -96,8 +96,23 @@ export function getCutRanges(
   return merged;
 }
 
-/** Invert cut ranges into the ranges of the original media that remain. */
-export function getKeepRanges(cuts: TimeRange[], duration: number): TimeRange[] {
+/**
+ * `fn` remembering its last call: the same arguments (by reference; the
+ * editor's state is never changed in place) give back the same result, which
+ * callers only read. The edit commands, the timeline and the desktop Clip
+ * menu ask for the same clips many times over between two edits.
+ */
+function remembered<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+  let last: { args: A; result: R } | null = null;
+  return (...args: A) => {
+    if (last && args.length === last.args.length && args.every((a, i) => a === last!.args[i])) return last.result;
+    const result = fn(...args);
+    last = { args, result };
+    return result;
+  };
+}
+
+const keepRangesOf = remembered((cuts: TimeRange[], duration: number) => {
   const keeps: TimeRange[] = [];
   let cursor = 0;
   for (const cut of cuts) {
@@ -106,16 +121,14 @@ export function getKeepRanges(cuts: TimeRange[], duration: number): TimeRange[] 
   }
   if (cursor < duration - 1e-4) keeps.push({ start: cursor, end: duration });
   return keeps;
+});
+
+/** Invert cut ranges into the ranges of the original media that remain (read-only: the last result is shared). */
+export function getKeepRanges(cuts: TimeRange[], duration: number): TimeRange[] {
+  return keepRangesOf(cuts, duration);
 }
 
-/**
- * Subdivide keep ranges by scene boundaries into selectable clip segments.
- * Boundaries that fall inside a cut are ignored for geometry.
- */
-export function getClipSegments(
-  keepRanges: TimeRange[],
-  sceneBoundaries: SceneBoundary[]
-): ClipSegment[] {
+const clipSegmentsOf = remembered((keepRanges: TimeRange[], sceneBoundaries: SceneBoundary[]): ClipSegment[] => {
   const times = sceneBoundaries
     .map((b) => b.time)
     .sort((a, b) => a - b);
@@ -143,6 +156,15 @@ export function getClipSegments(
     });
   }
   return clips;
+});
+
+/**
+ * Subdivide keep ranges by scene boundaries into selectable clip segments.
+ * Boundaries that fall inside a cut are ignored for geometry. Read-only: the
+ * last result is shared.
+ */
+export function getClipSegments(keepRanges: TimeRange[], sceneBoundaries: SceneBoundary[]): ClipSegment[] {
+  return clipSegmentsOf(keepRanges, sceneBoundaries);
 }
 
 /**
@@ -393,7 +415,8 @@ export function shrinkManualCuts(
   to: number,
   nextId = 1_000_000
 ): { cuts: ManualCut[]; nextId: number } {
-  if (to <= from) return { cuts: manualCuts, nextId };
+  // None reaching into [from, to]: the same list, so callers can tell nothing changed.
+  if (to <= from || !manualCuts.some((c) => c.end > from && c.start < to)) return { cuts: manualCuts, nextId };
   const out: ManualCut[] = [];
   let id = nextId;
   for (const c of manualCuts) {

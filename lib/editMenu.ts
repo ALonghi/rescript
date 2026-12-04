@@ -3,15 +3,16 @@
 /**
  * Undo and redo from the desktop Edit menu (electron/menu.ts), alongside the
  * keyboard's ⌘Z / ⇧⌘Z, and what the desktop menus may edit. Hides:
- * - what a menu Undo means: a focused text field's own undo (as the built-in
- *   role did), else the editor's history;
+ * - what a menu Undo means: the editor's history. (While a text field has
+ *   the keys the menu is the built-in role, which undoes the field itself;
+ *   one that took focus after the menu was drawn still gets its own undo.)
  * - one key press arriving twice — as a key event in the page and as the
  *   menu item its accelerator fires, in either order depending on the
  *   platform — being one step, not two;
  * - a modal dialog (the Export dialog, a project bundle flow) owning the
  *   menus as it owns the keys: no edit reaches the project behind it.
  */
-import { isTypingTarget } from "./keyboard";
+import { isTypingTarget, modalOpen } from "./keyboard";
 import { useEditorStore } from "./store";
 
 export type EditAction = "undo" | "redo";
@@ -36,12 +37,13 @@ export function samePress(last: Press | null, source: Source, action: EditAction
 
 /**
  * Whether the editor is behind the Export dialog or another modal dialog
- * (`aria-modal`, components/ModalDialog.tsx) in `doc`. The editor's keys
- * stand down there (hooks/useEditorShortcuts.ts); so do the menus' edits,
- * which come with no key event to tell where they were aimed.
+ * (`aria-modal`, components/ModalDialog.tsx) in `doc`, wherever focus is.
+ * The editor's keys stand down there (hooks/useEditorShortcuts.ts); so do
+ * the menus' edits, which come with no key event to tell where they were
+ * aimed, and the menus show them off (components/desktopMenuState.ts).
  */
 export function behindModal(exportOpen: boolean, doc: Pick<Document, "querySelector"> | undefined = globalThis.document): boolean {
-  return exportOpen || !!doc?.querySelector('[aria-modal="true"]');
+  return exportOpen || modalOpen(doc);
 }
 
 let last: Press | null = null;

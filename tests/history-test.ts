@@ -102,7 +102,13 @@ const empty: HistoryState = {
   s = { ...s, ...commitEdit(s, { insertions: [{ ...p1, duration: 0.5 }] }, "history.pauseLength") };
   assert(s.insertPlayhead?.offset === 0.5, "shortened under the playhead: it stays inside");
   s = { ...s, ...undoEdit(s)! };
-  assert(s.insertPlayhead?.id === 1 && s.insertPlayhead.offset === 0.5, "undo the shortening: still in the pause");
+  assert(s.insertPlayhead?.id === 1 && s.insertPlayhead.offset === 0.8, "undo the shortening: back where it was before it");
+  // Moved after the shortening: undo leaves it where it was moved to.
+  let moved: HistoryState = { ...s, ...redoEdit(s)! };
+  assert(moved.insertPlayhead?.offset === 0.5, "redone: where the shortening left it");
+  moved = { ...moved, insertPlayhead: { id: 1, offset: 0.2 } };
+  moved = { ...moved, ...undoEdit(moved)! };
+  assert(moved.insertPlayhead?.id === 1 && moved.insertPlayhead.offset === 0.2, "moved since: undo leaves it there");
   s = { ...s, ...undoEdit(s)! };
   assert(s.insertions.length === 0 && s.insertPlayhead === null && s.currentTime === 1, "undo the add: out of it, on its frame");
   s = { ...s, ...redoEdit(s)! };
@@ -165,6 +171,78 @@ const empty: HistoryState = {
   const undone = { ...sped, ...undoEdit(sped)! };
   assert(undone.insertPlayhead?.offset === 3 && undone.currentTime === 7 && undone.markers === s.markers, "undone: back on second 7");
   console.log("history carries markers and playhead together: ok");
+}
+
+// --- a drag past the playhead and back leaves it where it was ----------------------------------------
+{
+  // Copy 1 plays [4, 8] at 8; the playhead 3 s into it, on second 7.
+  const copy = (start: number, end: number) => [copyInsertion(1, 8, { start, end })];
+  const head = (st: HistoryState) => JSON.stringify([st.currentTime, st.insertPlayhead]);
+  let s: HistoryState = { ...empty, insertions: copy(4, 8), currentTime: 7, insertPlayhead: { id: 1, offset: 3 } };
+  s = { ...s, ...beginGestureEdit(s)! };
+  // Its start dragged past second 7: the playhead goes to the new start, as any trim leaves it.
+  s = { ...s, ...commitEdit(s, { insertions: copy(7.5, 8) }, "history.trimClip") };
+  assert(head(s) === JSON.stringify([7.5, { id: 1, offset: 0 }]), `trimmed past it: at the start (${head(s)})`);
+  // Dragged back: second 7 is in the copy again, and so is the playhead.
+  s = { ...s, ...commitEdit(s, { insertions: copy(5, 8) }, "history.trimClip") };
+  assert(head(s) === JSON.stringify([7, { id: 1, offset: 2 }]), `back over it: on second 7 again (${head(s)})`);
+  // Its end dragged in past it and out again: the same.
+  s = { ...s, ...commitEdit(s, { insertions: copy(5, 6.5) }, "history.trimClip") };
+  assert(head(s) === JSON.stringify([6.5, { id: 1, offset: 1.5 }]), `end trimmed past it: at the end (${head(s)})`);
+  s = { ...s, ...commitEdit(s, { insertions: copy(4, 8) }, "history.trimClip") };
+  assert(head(s) === JSON.stringify([7, { id: 1, offset: 3 }]), `back where the drag began (${head(s)})`);
+  const ended = endGestureEdit(s)!;
+  assert(!ended.changed, "and the drag that ends where it began is no step");
+
+  // Played on while it's dragged: carried from where playback has it, not pulled back.
+  let p: HistoryState = { ...empty, insertions: copy(4, 8), currentTime: 7, insertPlayhead: { id: 1, offset: 3 } };
+  p = { ...p, ...beginGestureEdit(p)! };
+  p = { ...p, ...commitEdit(p, { insertions: copy(7.5, 8) }, "history.trimClip") };
+  p = { ...p, currentTime: 7.75, insertPlayhead: { id: 1, offset: 0.25 } };
+  p = { ...p, ...commitEdit(p, { insertions: copy(5, 8) }, "history.trimClip") };
+  assert(head(p) === JSON.stringify([7.75, { id: 1, offset: 2.75 }]), `moved by playback: from where it played to (${head(p)})`);
+
+  // A pause shortened under the playhead and lengthened again: as far in as it was.
+  const pause = (duration: number) => [{ id: 2, at: 3, duration, fill: { kind: "pause" as const } }];
+  let q: HistoryState = { ...empty, insertions: pause(2), currentTime: 3, insertPlayhead: { id: 2, offset: 1.5 } };
+  q = { ...q, ...beginGestureEdit(q)! };
+  q = { ...q, ...commitEdit(q, { insertions: pause(1) }, "history.pauseLength") };
+  assert(q.insertPlayhead?.offset === 1, "shortened under it: at its end");
+  q = { ...q, ...commitEdit(q, { insertions: pause(1.8) }, "history.pauseLength") };
+  assert(q.insertPlayhead?.offset === 1.5 && q.currentTime === 3, `lengthened past it again: where it was (${head(q)})`);
+  console.log("history drag past the playhead and back: ok");
+}
+
+// --- undo and redo put the playhead back where it was --------------------------------------------
+{
+  // Copy 1 plays [4, 8] at 8, the playhead 3 s in (second 7); split at 2 s, the playhead goes into the second half.
+  const whole = copyInsertion(1, 8, { start: 4, end: 8 });
+  const halves = [copyInsertion(1, 8, { start: 4, end: 6 }), copyInsertion(2, 8, { start: 6, end: 8 })];
+  const head = (st: HistoryState) => JSON.stringify([st.currentTime, st.insertPlayhead]);
+  let s: HistoryState = { ...empty, insertions: [whole], currentTime: 7, insertPlayhead: { id: 1, offset: 3 } };
+  s = { ...s, ...commitEdit(s, { insertions: halves }, "history.splitClip", (id, offset) => (id === 1 ? (offset < 2 ? { id: 1, offset } : { id: 2, offset: offset - 2 }) : undefined)) };
+  assert(head(s) === JSON.stringify([7, { id: 2, offset: 1 }]), `split: in the second half, on second 7 (${head(s)})`);
+  s = { ...s, ...undoEdit(s)! };
+  assert(head(s) === JSON.stringify([7, { id: 1, offset: 3 }]), `undone: back in the copy, not on the recording (${head(s)})`);
+  s = { ...s, ...redoEdit(s)! };
+  assert(head(s) === JSON.stringify([7, { id: 2, offset: 1 }]), `redone: in the second half again (${head(s)})`);
+  // Moved after the edit, further into the half undo takes away: as far into the whole copy (second 7.5).
+  s = { ...s, currentTime: 7.5, insertPlayhead: { id: 2, offset: 1.5 } };
+  s = { ...s, ...undoEdit(s)! };
+  assert(head(s) === JSON.stringify([7.5, { id: 1, offset: 3.5 }]), `undone: on the same second, in the whole copy (${head(s)})`);
+  s = { ...s, ...redoEdit(s)! };
+  assert(head(s) === JSON.stringify([7.5, { id: 2, offset: 1.5 }]), `redone: in the second half again (${head(s)})`);
+  // Moved after the edit somewhere the undone state still has: undo leaves it there.
+  s = { ...s, currentTime: 4.5, insertPlayhead: { id: 1, offset: 0.5 } };
+  s = { ...s, ...undoEdit(s)! };
+  assert(head(s) === JSON.stringify([4.5, { id: 1, offset: 0.5 }]), `undone: where it was moved to, still in the copy (${head(s)})`);
+  s = { ...s, ...redoEdit(s)! };
+  assert(head(s) === JSON.stringify([4.5, { id: 1, offset: 0.5 }]), `redone: still there, in the first half (${head(s)})`);
+  // A step taken without a playhead to remember (no playhead in the state) carries it as before.
+  const bare: HistoryState = { ...empty, insertions: [whole] };
+  const split = { ...bare, ...commitEdit(bare, { insertions: halves }, "history.splitClip") };
+  assert(split.past[0].playhead === undefined, "nothing to remember");
+  console.log("history undo puts the playhead back: ok");
 }
 
 // --- a drag that changes nothing leaves redo as it was ---------------------------------------------
@@ -317,6 +395,22 @@ async function main() {
   store.getState().undo();
   assert(historyLabels(store.getState()).redo === "history.shortenPauses", "redo names what undo took back");
   console.log("store labels: ok");
+
+  // A copy's edge dragged past the playhead and back, through the store: the playhead ends where it was.
+  store.getState().setWords(words);
+  assert(store.getState().duplicateTimeRange(baseRange({ start: 2, end: 3.5 })), "copied");
+  const copy = store.getState().insertions[0];
+  store.getState().seekToInsertion(copy.id, 1); // second 3
+  store.getState().beginGesture();
+  store.getState().setCopySource(copy.id, 3.2, 3.5);
+  let h = store.getState();
+  assert(h.insertPlayhead?.offset === 0 && Math.abs(h.currentTime - 3.2) < 1e-9, "trimmed past it: at the edge");
+  store.getState().setCopySource(copy.id, 2.5, 3.5);
+  store.getState().setCopySource(copy.id, 2, 3.5);
+  store.getState().endGesture();
+  h = store.getState();
+  assert(h.insertPlayhead?.id === copy.id && Math.abs(h.insertPlayhead.offset - 1) < 1e-9 && Math.abs(h.currentTime - 3) < 1e-9, `back on second 3 (${JSON.stringify(h.insertPlayhead)})`);
+  console.log("store drag past the playhead and back: ok");
   console.log("ALL HISTORY TESTS PASSED");
 }
 

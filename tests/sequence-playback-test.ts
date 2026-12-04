@@ -20,6 +20,7 @@ import {
   aroundWindow,
   continues,
   heldPause,
+  hiddenWake,
   holdAtRate,
   holdFrame,
   holdOffset,
@@ -121,6 +122,23 @@ eq(
   near(wakeIn(SEQ, { index: 1, offset: 0.25 }, 1), 0.75, "the rest of the pause");
   near(wakeIn(SEQ, { index: 1, offset: 0.25 }, 2), 0.375, "at 2× preview speed, half that");
   assert(wakeIn(SEQ, { index: 1, offset: 1 }, 1) >= 0.005, "never zero");
+  // A played stretch ending partway through a piece wakes the player at its
+  // end, not up to a readout tick later. [5, 8] plays at edited 5–8.
+  const in58 = { index: 3, offset: 1 };
+  near(wakeIn(SEQ, in58, 1, aroundWindow(5, SEQ.length)), 1, "Play Around ends at 7, inside the piece: its end");
+  near(wakeIn(SEQ, in58, 2, aroundWindow(5, SEQ.length)), 0.5, "at 2× preview speed, half that");
+  near(wakeIn(SEQ, in58, 1, rangeWindow(5, 9)), 2, "a stretch ending after the piece: the piece's end first");
+  near(wakeIn(SEQ, in58, 1, null), 2, "no stretch: the piece's end");
+  near(wakeIn(SEQ, { index: 1, offset: 0.25 }, 1, rangeWindow(0, 2.5)), 0.25, "inside a pause");
+  near(wakeIn(SEQ, { index: 6, offset: 0.1 }, 1, rangeWindow(9, 9.8)), 0.2, "in a 2× piece edited time still runs at the preview's speed");
+  near(wakeIn(SEQ, { index: 7, offset: 0.2 }, 1, rangeWindow(9, 99)), 0.3, "a stretch past the edit ends with it");
+  near(wakeIn(SEQ, in58, 1, rangeWindow(2, 5.5)), 0.005, "already past its end: as soon as can be");
+  // Hidden, the readout ticks every 250 ms; an end due before the next tick
+  // wakes the player at it, and the readout waits for it.
+  const first = hiddenWake(SEQ, in58, 1, rangeWindow(5, 6.1), 250);
+  assert(first.quiet && Math.abs(first.ms - 100) < 1e-6, `the end first: woken at it, the readout waiting (${JSON.stringify(first)})`);
+  eq(hiddenWake(SEQ, in58, 1, aroundWindow(5, SEQ.length), 250), { ms: 250, quiet: false }, "the end later: a readout tick, written");
+  eq(hiddenWake(SEQ, { index: 3, offset: 2.9 }, 1, null, 250).quiet, true, "a piece's end (a cut, a jump) counts the same");
   eq(aroundWindow(5, 12), { from: 3, to: 7, loop: false, back: 5 }, "two seconds either side, back to the point");
   eq(aroundWindow(1, 12), { from: 0, to: 3, loop: false, back: 1 }, "not before the start");
   eq(aroundWindow(11, 12), { from: 9, to: 12, loop: false, back: 11 }, "nor past the end");

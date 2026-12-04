@@ -15,6 +15,7 @@ import {
   mapSplitsToWords,
   MIN_CLIP_DURATION,
   restoreRangesResult,
+  shrinkManualCuts,
   trimEdgeBounds,
   trimEdgeResult,
 } from "../lib/edits";
@@ -376,6 +377,32 @@ function nearly(a: number, b: number, eps = 1e-3) {
       .length === 1,
     "fully restored keep"
   );
+}
+
+// --- Restoring what can't come back is nothing (no empty undo step, no Restore that does nothing) ---
+{
+  // Part of a deleted word: words come back whole or not at all, and no manual cut is there.
+  const words = [word(1, "keep", 0, 1), word(2, "gone", 1, 2, true), word(3, "end", 2, 3)];
+  assert(restoreRangesResult(words, [], [{ start: 1.2, end: 1.8 }], 1) === null, "part of a deleted word: nothing");
+  // A manual cut elsewhere is left alone, and the list with it.
+  const manual: ManualCut[] = [{ id: 1, start: 2.2, end: 2.6 }];
+  assert(restoreRangesResult(words, manual, [{ start: 1.2, end: 1.8 }], 2) === null, "a cut elsewhere: still nothing");
+  const shrunk = shrinkManualCuts(manual, 1.2, 1.8, 2);
+  assert(shrunk.cuts === manual && shrunk.nextId === 2, "nothing reached: the same list");
+  assert(shrinkManualCuts(manual, 2.4, 3, 2).cuts !== manual, "one reached: a new list");
+}
+
+// --- Keeps and clips: the same arguments give the same (shared, read-only) result; new ones are worked out ---
+{
+  const cuts = [{ start: 2, end: 3 }];
+  const keeps = getKeepRanges(cuts, 10);
+  assert(getKeepRanges(cuts, 10) === keeps, "the same cuts: the same keeps");
+  assert(JSON.stringify(getKeepRanges(cuts, 12)) === JSON.stringify([{ start: 0, end: 2 }, { start: 3, end: 12 }]), "a new length: worked out");
+  assert(JSON.stringify(getKeepRanges([{ start: 2, end: 3 }], 10)) === JSON.stringify(keeps), "equal cuts, another list: the same answer");
+  const splits: SceneBoundary[] = [{ id: 1, time: 5 }];
+  const clips = getClipSegments(keeps, splits);
+  assert(getClipSegments(keeps, splits) === clips && clips.length === 3, "the same keeps and splits: the same clips");
+  assert(getClipSegments(keeps, [{ id: 1, time: 6 }])[1].end === 6, "a split moved: worked out again");
 }
 
 console.log("edits-test: all passed");

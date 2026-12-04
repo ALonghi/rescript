@@ -4,14 +4,17 @@
  * drawn with (geometry.ts), so what you see is what you hit.
  */
 import type { ClipSegment, SceneBoundary, TimeRange, Word } from "@/lib/types";
-import { MIN_CHIP_PX, SPLIT_HOVER_PX, spanX, type Lane, type TrackScale } from "./geometry";
+import { MIN_CHIP_PX, SPLIT_HOVER_PX, spanX, trackSplitReach, trackSplits, type Lane, type TrackScale } from "./geometry";
 
 export type TimelineTarget =
-  | { kind: "pause"; id: number }
-  /** A copy of a section played here (a duplicate, or a section moved here); `time` is how far in. */
+  /** A pause the edit adds; `offset` is how far in (seconds). */
+  | { kind: "pause"; id: number; offset: number }
+  /** A copy of a section played here (a duplicate, or a section moved here); `offset` is how far in. */
   | { kind: "copy"; id: number; offset: number }
   /** A split between two touching clips. */
   | { kind: "split"; id: number; time: number }
+  /** A split inside a pause or a copy (lib/insertionSplit.ts): its two halves. */
+  | { kind: "insertion-split"; first: number; second: number }
   | { kind: "word"; wordId: number; time: number }
   /** `index` into the cut ranges. */
   | { kind: "cut"; index: number; time: number }
@@ -51,22 +54,32 @@ export function wordChipAt(x: number, scene: TargetScene): Word | null {
   return null;
 }
 
-/** The thing at track x in `lane`. */
-export function timelineTargetAt(x: number, lane: Lane, scene: TargetScene): TimelineTarget {
+/**
+ * The thing at track x in `lane`: on the track lane, a split near it (on the
+ * recording, or inside a pause or a copy) — what hovering shows a join for,
+ * and a right-click opens the split's menu on. A press that selects goes by
+ * what's under the split instead (`splits: false`), so the pieces either
+ * side of one are pressed right up to it.
+ */
+export function timelineTargetAt(x: number, lane: Lane, scene: TargetScene, { splits: near = true } = {}): TimelineTarget {
   const { scale, clips, cuts, splits } = scene;
   const at = scale.at(x);
+  if (near && lane === "track") {
+    const inside = trackSplits(scale.clock).find((s) => Math.abs(s.second.start * scale.pps - x) <= trackSplitReach(s, scale.pps));
+    if (inside) return { kind: "insertion-split", first: inside.first.insertion.id, second: inside.second.insertion.id };
+  }
   if (at.span) {
     const { insertion } = at.span;
     return insertion.fill.kind === "range"
       ? { kind: "copy", id: insertion.id, offset: at.offset }
-      : { kind: "pause", id: insertion.id };
+      : { kind: "pause", id: insertion.id, offset: at.offset };
   }
   const t = at.t;
   if (lane === "words") {
     const word = wordChipAt(x, scene);
     if (word) return { kind: "word", wordId: word.id, time: t };
   }
-  if (lane === "track") {
+  if (near && lane === "track") {
     const split = splits.find((b) => Math.abs(scale.x(b.time, "before") - x) <= SPLIT_HOVER_PX);
     if (split) return { kind: "split", id: split.id, time: split.time };
   }
@@ -91,6 +104,10 @@ export function targetSpanX(
     }
     case "split":
       return { left: scale.x(target.time, "before"), width: 0 };
+    case "insertion-split": {
+      const span = scale.clock.span(target.second);
+      return span ? { left: span.start * scale.pps, width: 0 } : null;
+    }
     case "word": {
       const w = words.find((x) => x.id === target.wordId);
       return w ? spanX(scale, w.start, w.end) : null;

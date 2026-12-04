@@ -12,6 +12,7 @@
  */
 import type { Hold, HeldRange } from "./exportArgs";
 import { isCopy, type PlacedInsertion } from "./insertions";
+import { joinable } from "./insertionSplit";
 import { isNormalRate, type RateMap } from "./speed";
 import type { TimeRange } from "./types";
 
@@ -120,7 +121,8 @@ export function sourceTimeIn(piece: MediaPiece, offset: number): number {
  * its speed, and each run of holds on the frame before it (`holdAfter`), or on
  * the first frame when they open the edit (`holdBefore`). `toneAt` gives the
  * room-tone level at an original time (null: silence); a hold takes the level
- * of the media it's held on.
+ * of the media it's held on. A copy split in two (lib/insertionSplit.ts) is
+ * the one range it was: a split changes nothing an export renders.
  */
 export function exportRanges(seq: EditSequence, toneAt: (point: number) => number | null = () => null): HeldRange[] {
   const out: HeldRange[] = [];
@@ -135,10 +137,17 @@ export function exportRanges(seq: EditSequence, toneAt: (point: number) => numbe
     if (run > EPS && last) last.holdAfter = hold(run, last.end);
     run = 0;
   };
+  let prev: Piece | null = null;
   for (const piece of seq.pieces) {
+    const before = prev;
+    prev = piece;
     if (piece.kind === "hold") {
       if (out.length === 0) lead += piece.length;
       else run += piece.length;
+      continue;
+    }
+    if (before?.kind === "media" && before.insertion && piece.insertion && joinable(before.insertion, piece.insertion)) {
+      out[out.length - 1].end = piece.end;
       continue;
     }
     flush();

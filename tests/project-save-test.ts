@@ -437,6 +437,25 @@ async function main() {
   store().addPause(1.5, 1);
   assert(store().markers[0].insertion === undefined, "where no new pause takes it in, whatever its id");
 
+  // ── A hand-made save with 100,000 volume regions opens at once ────────────
+  // (Uncapped, opening it froze the tab for 93 s.) The first ones open;
+  // autosave writes back what's open, and that reopens the same.
+
+  const { MAX_VOLUME_REGIONS } = await import("../lib/audio/regions");
+  const heavy = idb.rows("projects").get(marked) as Record<string, unknown>;
+  heavy.volumeRegions = Array.from({ length: 100_000 }, (_, i) => ({ id: i + 1, start: i / 10, end: i / 10 + 0.05, gainDb: -6, muted: false }));
+  const opening100k = performance.now();
+  await store().openProject(marked);
+  const openMs = performance.now() - opening100k;
+  assert(store().volumeRegions.length === MAX_VOLUME_REGIONS && openMs < 2000, `opened capped, in ${openMs.toFixed(0)} ms`);
+  useEditorStore.setState({ status: "ready" });
+  assert((await autosave.flushProjectAutosave()) === "saved", "saved back");
+  const written = idb.rows("projects").get(marked) as { volumeRegions: unknown[] };
+  assert(written.volumeRegions.length === MAX_VOLUME_REGIONS, "autosave writes what's open");
+  const reopenedRegions = JSON.stringify(store().volumeRegions);
+  await store().openProject(marked);
+  assert(JSON.stringify(store().volumeRegions) === reopenedRegions, "and it reopens the same");
+
   otherTab.close();
   console.log("ALL PROJECT SAVE TESTS PASSED");
 }

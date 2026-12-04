@@ -3,8 +3,9 @@
  * and pointer hit-testing, so none of them can disagree about where the
  * lanes are or where a time sits.
  */
-import type { TrackClock } from "@/lib/clocks";
+import type { InsertSpan, TrackClock } from "@/lib/clocks";
 import type { Side } from "@/lib/insertions";
+import { insertionSplits } from "@/lib/insertionSplit";
 
 /** Height of the time ruler at the top. */
 export const RULER_H = 18;
@@ -65,6 +66,51 @@ export function spanPieces(scale: TrackScale, start: number, end: number): Array
   }
   out.push(spanX(scale, from, end));
   return out;
+}
+
+/** A split inside a pause or a copy (lib/insertionSplit.ts) on the track: its halves' room, the split where the second starts. */
+export interface TrackSplit {
+  first: InsertSpan;
+  second: InsertSpan;
+}
+
+const splitsByClock = new WeakMap<TrackClock, TrackSplit[]>();
+
+/** The splits inside pauses and copies on `clock`'s track, in order: worked out once per clock, as the layers and hit-testing all ask. */
+export function trackSplits(clock: TrackClock): TrackSplit[] {
+  let splits = splitsByClock.get(clock);
+  if (!splits) {
+    const spans = clock.spans;
+    const byId = new Map(spans.map((s) => [s.insertion.id, s]));
+    splits = insertionSplits(spans.map((s) => s.insertion)).map(({ first, second }) => ({
+      first: byId.get(first.id)!,
+      second: byId.get(second.id)!,
+    }));
+    splitsByClock.set(clock, splits);
+  }
+  return splits;
+}
+
+/** For each half of a split inside a pause or a copy, its other half: the one before it (`prev`), or after it (`next`). */
+export function splitSides(clock: TrackClock): Map<number, { prev?: number; next?: number }> {
+  const sides = new Map<number, { prev?: number; next?: number }>();
+  for (const { first, second } of trackSplits(clock)) {
+    const a = first.insertion.id;
+    const b = second.insertion.id;
+    sides.set(a, { ...sides.get(a), next: b });
+    sides.set(b, { ...sides.get(b), prev: a });
+  }
+  return sides;
+}
+
+/**
+ * How near (px) a split inside a pause or a copy the pointer must be to be on
+ * it: as near as a split on the recording, but no more than a third of either
+ * half, so a short half can still be pressed.
+ */
+export function trackSplitReach(split: TrackSplit, pps: number): number {
+  const width = (s: InsertSpan) => (s.end - s.start) * pps;
+  return Math.min(SPLIT_HOVER_PX, width(split.first) / 3, width(split.second) / 3);
 }
 
 /** The lanes, top to bottom. */

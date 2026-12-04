@@ -2,8 +2,9 @@
 
 /**
  * The files a wasm export puts into ffmpeg's in-memory filesystem besides
- * the media and the audio envelopes: the caption scripts, one per reader of
- * the source (lib/captionReaders.ts), with the fonts they need, and the
+ * the media and the audio envelopes: the caption scripts, one per caption
+ * layer of the source's readers (lib/captionReaders.ts), with the fonts they
+ * need, and the
  * chapters (lib/chapters.ts) — and taking them out again afterwards.
  */
 import type { FFmpeg } from "@ffmpeg/ffmpeg";
@@ -34,8 +35,8 @@ function loadCaptionFont(file: string): Promise<Uint8Array> {
 }
 
 /**
- * Put the caption scripts (one per reader of the source: lib/captionReaders.ts)
- * and their fonts into MEMFS for the `ass` filter. The wasm core has no
+ * Put the caption scripts (one per caption layer: lib/captionReaders.ts) and
+ * their fonts into MEMFS for the `ass` filter. The wasm core has no
  * fontconfig, so libass only knows the fonts in `fontsdir` — the style's,
  * plus the fallbacks (Inter, Noto Sans CJK) its text needs, which the 20 MB
  * CJK font only is when the captions have CJK in them.
@@ -68,17 +69,17 @@ export async function writeCaptionFiles(
     await ffmpeg.writeFile(`${CAPTION_FONTS_DIR}/${files[i]}`, fonts[i].slice());
   }
   const scripts = captionScripts(captions, ranges, { unavailable });
-  const paths = scripts.map((_, r) => (r === 0 ? CAPTION_ASS_PATH : readerAssPath(r)));
-  for (let r = 0; r < scripts.length; r++) await ffmpeg.writeFile(paths[r], new TextEncoder().encode(scripts[r]));
+  const paths = scripts.map((_, k) => (k === 0 ? CAPTION_ASS_PATH : layerAssPath(k)));
+  for (let k = 0; k < scripts.length; k++) await ffmpeg.writeFile(paths[k], new TextEncoder().encode(scripts[k]));
   return {
-    files: { assPath: paths[0], readerAssPaths: paths.slice(1), fontsDir: CAPTION_FONTS_DIR, displaySize: captions.track.frame },
+    files: { assPath: paths[0], layerAssPaths: paths.slice(1), fontsDir: CAPTION_FONTS_DIR, displaySize: captions.track.frame },
     paths: [...paths, ...files.map((f) => `${CAPTION_FONTS_DIR}/${f}`)],
   };
 }
 
-/** Where reader `r`'s caption script goes (reader 0's is CAPTION_ASS_PATH). */
-function readerAssPath(r: number): string {
-  return `/captions-${r}.ass`;
+/** Where caption layer `k`'s script goes (layer 0's is CAPTION_ASS_PATH). */
+function layerAssPath(k: number): string {
+  return `/captions-${k}.ass`;
 }
 
 /** The edit's chapters into MEMFS; resolves the path, or null for none. */

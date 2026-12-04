@@ -9,6 +9,7 @@
  */
 import { editClock } from "./clocks";
 import { isCopy, lastStartingBy, wordsInRange, type PlacedInsertion } from "./insertions";
+import { joinable } from "./insertionSplit";
 import { NORMAL_SPEED, type RateMap } from "./speed";
 import type { TimeRange, Word } from "./types";
 
@@ -62,11 +63,12 @@ export function playedWords(
     });
   }
   let copies = false;
-  for (const p of pauses) {
-    if (!isCopy(p)) continue;
+  for (const run of copyRuns(pauses)) {
+    const p = run[0];
     const at = clock.atInsertion(p.id, 0);
     if (at === null) continue;
-    const { start, end, rate } = p.fill;
+    const { start, rate } = p.fill;
+    const end = run[run.length - 1].fill.end;
     for (const w of wordsInRange(words, { start, end })) {
       copies = true;
       const s0 = Math.max(w.start, start);
@@ -75,4 +77,26 @@ export function playedWords(
     }
   }
   return copies ? out.sort((a, b) => a.start - b.start) : out;
+}
+
+type PlacedCopy = PlacedInsertion & { fill: Extract<PlacedInsertion["fill"], { kind: "range" }> };
+
+/**
+ * The copies among `placed` (in play order), the halves of each one split
+ * (lib/insertionSplit.ts) together: what one copy plays. A word the split
+ * falls in is heard once, whole, as it was before the split, under the
+ * first half's id.
+ */
+function copyRuns(placed: readonly PlacedInsertion[]): PlacedCopy[][] {
+  const runs: PlacedCopy[][] = [];
+  let prev: PlacedInsertion | null = null;
+  for (const p of placed) {
+    const last = runs[runs.length - 1];
+    if (isCopy(p)) {
+      if (prev && last && prev === last[last.length - 1] && joinable(prev, p)) last.push(p);
+      else runs.push([p]);
+    }
+    prev = p;
+  }
+  return runs;
 }

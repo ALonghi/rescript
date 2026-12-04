@@ -13,7 +13,8 @@ const CUT_HATCH =
  * What the hovered menu entry would do, drawn over the track before it's
  * done: a span about to be cut is hatched red over both lanes, one about to
  * be restored outlined in emerald, a pause about to go struck through, and
- * two clips about to be joined outlined as one.
+ * two clips, or a split pause's or copy's halves, about to be joined
+ * outlined as one.
  */
 export default function TimelineMenuPreview({
   preview,
@@ -80,6 +81,18 @@ export default function TimelineMenuPreview({
         <div
           className={`${box} rounded-sm bg-indigo-500/10 ring-2 ring-indigo-400/70 dark:bg-indigo-400/10 dark:ring-indigo-300/60`}
           style={{ ...span, top: RULER_H + WORDBAR_H + SELECTION_INSET, bottom: SELECTION_INSET }}
+        />
+      );
+    }
+    case "join-insertions": {
+      // The halves' blocks, which run through both lanes, as one.
+      const first = scale.clock.span(preview.first);
+      const second = scale.clock.span(preview.second);
+      if (!first || !second) return null;
+      return (
+        <div
+          className={`${box} bg-indigo-500/10 ring-2 ring-indigo-400/70 dark:bg-indigo-400/10 dark:ring-indigo-300/60`}
+          style={{ left: first.start * scale.pps, width: Math.max(2, (second.end - first.start) * scale.pps), top: RULER_H + 3, bottom: SELECTION_INSET }}
         />
       );
     }

@@ -75,6 +75,8 @@ export interface TimelineHover {
   clip: number | null;
   cut: number | null;
   split: number | null;
+  /** A split inside a pause or a copy, by its second half. */
+  insertionSplit: number | null;
   pause: number | null;
   /** A gap between words a pause can be pulled open in (original seconds). */
   gap: number | null;
@@ -90,7 +92,7 @@ export interface MoveGhost {
   target: number | null;
 }
 
-const NO_HOVER: TimelineHover = { clip: null, cut: null, split: null, pause: null, gap: null, movable: false };
+const NO_HOVER: TimelineHover = { clip: null, cut: null, split: null, insertionSplit: null, pause: null, gap: null, movable: false };
 
 /** macOS takes Control-click as the secondary click. */
 const CONTROL_CLICK_IS_SECONDARY = typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
@@ -306,15 +308,19 @@ export function useTimelinePointer({
     (x: number, y: number): TimelineHover => {
       const lane = laneAt(y);
       const target = timelineTargetAt(x, lane === "ruler" ? "track" : lane, scene);
-      const t = scale.at(x).t;
+      const at = scale.at(x);
+      const t = at.t;
       const u = x / scale.pps;
       const selected = lane === "track" ? selectedSpan(scale, scene.clips) : null;
+      // The pause under the pointer, by a split inside it too (its handle shows at that half's end).
+      const pause = at.span?.insertion.fill.kind === "pause" ? at.span.insertion.id : null;
       return {
-        clip: scene.clips.find((c) => t >= c.start && t < c.end && !scale.at(x).span)?.index ?? null,
+        clip: scene.clips.find((c) => t >= c.start && t < c.end && !at.span)?.index ?? null,
         cut: target.kind === "cut" ? target.index : null,
         split: target.kind === "split" ? target.id : null,
-        pause: target.kind === "pause" ? target.id : null,
-        gap: lane === "words" && target.kind !== "pause" ? gapNear(x, PAUSE_GRIP_PX) : null,
+        insertionSplit: target.kind === "insertion-split" ? target.second : null,
+        pause,
+        gap: lane === "words" && pause === null ? gapNear(x, PAUSE_GRIP_PX) : null,
         movable: !!selected && u >= selected.start && u <= selected.end,
       };
     },
@@ -350,6 +356,7 @@ export function useTimelinePointer({
           prev.clip === next.clip &&
           prev.cut === next.cut &&
           prev.split === next.split &&
+          prev.insertionSplit === next.insertionSplit &&
           prev.pause === next.pause &&
           prev.gap === next.gap &&
           prev.movable === next.movable
@@ -515,7 +522,8 @@ export function useTimelinePointer({
         armLongPress(e);
         return;
       }
-      const target = timelineTargetAt(x, lane === "words" ? "track" : lane, scene);
+      // What's under it, a split there or not: the piece either side of one is pressed right up to it.
+      const target = timelineTargetAt(x, lane === "words" ? "track" : lane, scene, { splits: false });
       const gap = lane === "words" && e.pointerType !== "mouse" ? gapNear(x, TAP_GAP_PX, true) : null;
       begin(e, {
         type: "select",

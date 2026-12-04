@@ -18,8 +18,9 @@ import {
   type VolumeRegion,
 } from "@/lib/audio/regions";
 import type { EditClock, TrackClock } from "@/lib/clocks";
-import { canSplitAt, MIN_CLIP_DURATION } from "@/lib/edits";
-import { isCopy, PAUSE_PRESETS, pausePointNear, type PlacedInsertion } from "@/lib/insertions";
+import { canSplitAt, MIN_CLIP_DURATION, restoreRangesResult } from "@/lib/edits";
+import { isCopy, PAUSE_PRESETS, PAUSE_STEP_S, pausePointNear, type PlacedInsertion } from "@/lib/insertions";
+import { canSplitInsertion } from "@/lib/insertionSplit";
 import { markerAnchorAt, markerEdited } from "@/lib/markers";
 import { aroundSpanWindow, aroundWindow, rangeWindow } from "@/lib/sequencePlayback";
 import { SPEED_PRESETS } from "@/lib/speed";
@@ -33,7 +34,8 @@ import {
   type RangeParts,
   type TrackRange,
 } from "@/lib/trackRange";
-import type { ClipSegment, Marker, SceneBoundary, TimeRange, Word } from "@/lib/types";
+import type { ClipSegment, ManualCut, Marker, SceneBoundary, TimeRange, Word } from "@/lib/types";
+import { clipShortcutGlyphs } from "../menuShortcuts";
 import type { TimelineTarget } from "./targets";
 import { playheadCommand, soundTarget, soundToggle, type SoundTarget, type TimelineCommand } from "./timelineCommands";
 
@@ -49,6 +51,8 @@ export type MenuItemId =
   | "delete-clip"
   | "restore"
   | "join"
+  | "join-copies"
+  | "join-pauses"
   | "delete-word"
   | "restore-word"
   | "play-range"
@@ -66,7 +70,9 @@ export type MenuPreview =
   | { kind: "cut"; ranges: TimeRange[] }
   | { kind: "restore"; ranges: TimeRange[] }
   | { kind: "remove-pause"; id: number }
-  | { kind: "join"; id: number };
+  | { kind: "join"; id: number }
+  /** A split pause's or copy's halves, about to be one again. */
+  | { kind: "join-insertions"; first: number; second: number };
 
 export type MenuEntry =
   | {
@@ -112,6 +118,8 @@ export interface MenuState {
   clips: readonly ClipSegment[];
   /** Cut ranges (`getCutRanges`), as `TimelineTarget` indexes them. */
   cuts: readonly TimeRange[];
+  /** The manual cuts: with the words, what Restore can bring back (`restoreRangesResult`). */
+  manualCuts: readonly ManualCut[];
   sceneBoundaries: readonly SceneBoundary[];
   /** Every pause and copy, as placed (lib/insertions.ts). */
   pauses: readonly PlacedInsertion[];
@@ -119,6 +127,8 @@ export interface MenuState {
   duration: number;
   /** The playhead's media time; null while it's inside a pause or copy. */
   playhead: number | null;
+  /** The pause or copy the playhead is in, and how far in; null on the recording. */
+  insertPlayhead: { id: number; offset: number } | null;
   /** The selected range: what a `range` target is. */
   range: TrackRange | null;
   markers: readonly Marker[];
@@ -127,23 +137,39 @@ export interface MenuState {
   edit: EditClock;
   /** Seconds the edit plays. */
   editedLength: number;
+  /** The retake review is open: D and P are its keys (components/editorKeys.ts), so no entry shows them. Absent: closed. */
+  review?: boolean;
 }
 
-/** Shortcut glyphs, as the menu shows them. */
-export const SHORTCUTS = {
-  split: "S",
-  pause: "P",
-  trimStart: "Q",
-  trimEnd: "W",
-  delete: "⌫",
-  duplicate: "D",
-  marker: "M",
-  playRange: "/",
-  playAround: "⇧/",
-  rename: "↵",
-  mute: "⇧M",
-  bleep: "⇧B",
-} as const;
+/**
+ * Shortcut glyphs, as the menu shows them: the key that does each in the
+ * editor (components/menuShortcuts.ts reads them off its key table, so the
+ * two can't disagree), none for the retake review's D and P while it's open
+ * (Duplicate is ⇧D then), and Return, which names a marker.
+ */
+function menuKeys(review: boolean) {
+  const keys = clipShortcutGlyphs(review);
+  return {
+    split: keys.split,
+    pause: keys["add-pause"],
+    trimStart: keys["trim-start"],
+    trimEnd: keys["trim-end"],
+    delete: keys.delete,
+    duplicate: keys.duplicate,
+    marker: keys["add-marker"],
+    playRange: keys["play-range"],
+    playAround: keys["play-around"],
+    rename: "↵",
+    mute: keys.mute,
+    bleep: keys.bleep,
+  };
+}
+type MenuKeys = ReturnType<typeof menuKeys>;
+const KEYS = { closed: menuKeys(false), review: menuKeys(true) };
+/** The glyphs with the retake review closed. */
+export const SHORTCUTS: MenuKeys = KEYS.closed;
+/** The glyphs for `state`, the review open or not. */
+const keysOf = (state: Pick<MenuState, "review">): MenuKeys => (state.review ? KEYS.review : KEYS.closed);
 
 /** A volume stepper's step, dB (as on a change's own popover). */
 const VOLUME_STEP_DB = 1;
@@ -169,7 +195,7 @@ function lengths(make: (seconds: number) => TimelineCommand, shortcut?: string):
  * change too, and toggle the same way: `soundToggle`), at its level in
  * `regions`.
  */
-function soundEntries(regions: readonly VolumeRegion[], sound: SoundTarget): MenuEntry[] {
+function soundEntries(regions: readonly VolumeRegion[], sound: SoundTarget, keys: MenuKeys): MenuEntry[] {
   const level = volumeOfSpans(regions, sound.spans);
   const db = level.muted || level.mixed ? 0 : level.gainDb;
   const step = (dir: -1 | 1) => {
@@ -185,8 +211,8 @@ function soundEntries(regions: readonly VolumeRegion[], sound: SoundTarget): Men
       down: db <= VOLUME_MIN_DB && !level.muted ? null : step(-1),
       up: db >= VOLUME_MAX_DB && !level.muted ? null : step(1),
     },
-    { kind: "item", id: "mute", shortcut: SHORTCUTS.mute, checked: mute.on, command: sound.set(mute.change) },
-    { kind: "item", id: "bleep", shortcut: SHORTCUTS.bleep, checked: bleep.on, command: sound.set(bleep.change) },
+    { kind: "item", id: "mute", ...keyIf(true, keys.mute), checked: mute.on, command: sound.set(mute.change) },
+    { kind: "item", id: "bleep", ...keyIf(true, keys.bleep), checked: bleep.on, command: sound.set(bleep.change) },
   ];
 }
 
@@ -201,8 +227,8 @@ function tidy(entries: MenuEntry[]): MenuEntry[] {
   return out;
 }
 
-/** `key` when pressing it does what the entry does, else nothing to show. */
-const keyIf = (same: boolean, key: string): { shortcut?: string } => (same ? { shortcut: key } : {});
+/** `key` when pressing it does what the entry does, else nothing to show (nor with no key for it). */
+const keyIf = (same: boolean, key: string | undefined): { shortcut?: string } => (same && key ? { shortcut: key } : {});
 
 /** Whether original time `t` is where the playhead is (on the recording's track; never while it's in a pause or copy). */
 function atPlayhead(state: MenuState, t: number): boolean {
@@ -216,6 +242,29 @@ function pausePointOfP(state: MenuState): number | null {
   return p?.type === "add-pause" ? p.at : null;
 }
 
+/** Whether the playhead is `offset` seconds into pause or copy `id`. */
+function playheadIn(state: MenuState, id: number, offset: number): boolean {
+  const head = state.insertPlayhead;
+  return head !== null && head.id === id && Math.abs(head.offset - offset) < PLAYHEAD_EPS;
+}
+
+/**
+ * Split Here in a pause or a copy pressed `offset` seconds in. At the
+ * playhead when that's where (a menu opened from the keyboard): S, which
+ * splits there, shows. Else, as on the recording, out of a word to its
+ * nearer edge for a copy, and on the pause grid for a pause (where either
+ * still leaves both halves long enough). None where it can't be split.
+ */
+function splitInsertionEntry(state: MenuState, i: PlacedInsertion, offset: number): MenuEntry[] {
+  const keyed = playheadIn(state, i.id, offset);
+  const snap = isCopy(i)
+    ? (pausePointNear(i.fill.start + offset * i.fill.rate, state.words) - i.fill.start) / i.fill.rate
+    : Number((Math.round(offset / PAUSE_STEP_S) * PAUSE_STEP_S).toFixed(3));
+  const at = keyed ? state.insertPlayhead!.offset : canSplitInsertion(i, snap) ? snap : offset;
+  if (!canSplitInsertion(i, at)) return [];
+  return [{ kind: "item", id: "split", ...keyIf(keyed, keysOf(state).split), command: { type: "split-insertion", id: i.id, offset: at } }];
+}
+
 /**
  * Play Around `start`–`end` (or around `start`). ⇧/ plays around what's
  * selected, which the menu's target is, else the playhead: `atPlayhead`
@@ -224,7 +273,7 @@ function pausePointOfP(state: MenuState): number | null {
 const playAround = (state: MenuState, start: number, end = start, keyed = true): MenuEntry => ({
   kind: "item",
   id: "play-around",
-  ...keyIf(keyed, SHORTCUTS.playAround),
+  ...keyIf(keyed, keysOf(state).playAround),
   command: {
     type: "play",
     window: end > start ? aroundSpanWindow(start, end, state.editedLength) : aroundWindow(start, state.editedLength),
@@ -237,7 +286,7 @@ const addMarker = (state: MenuState, u: number): MenuEntry => {
   return {
     kind: "item",
     id: "add-marker",
-    ...keyIf(anchor.insertion === undefined && atPlayhead(state, anchor.at), SHORTCUTS.marker),
+    ...keyIf(anchor.insertion === undefined && atPlayhead(state, anchor.at), keysOf(state).marker),
     command: { type: "add-marker", anchor },
   };
 };
@@ -263,9 +312,10 @@ function speedEntry(range: TrackRange, current: number | null): MenuEntry {
   };
 }
 
-/** The entries for a range of the track: the selection, or a copy. */
-function rangeEntries(state: MenuState, range: TrackRange): MenuEntry[] {
+/** The entries for a range of the track: the selection, or a copy (with `split`: Split Here in it). */
+function rangeEntries(state: MenuState, range: TrackRange, split: MenuEntry[] = []): MenuEntry[] {
   const { clock, edit, cuts } = state;
+  const keys = keysOf(state);
   const span = rangeTrack(clock, range);
   const e0 = anchorEdited({ edit }, range.from);
   const e1 = anchorEdited({ edit }, range.to);
@@ -273,31 +323,37 @@ function rangeEntries(state: MenuState, range: TrackRange): MenuEntry[] {
   const [start, end] = e0 <= e1 ? [e0, e1] : [e1, e0];
   const parts = rangeParts(clock, span.start, span.end);
   const base = parts.base;
-  const anyCut = !!base && cuts.some((c) => c.end > base.start + EPS && c.start < base.end - EPS);
+  // Restore where it brings something back, as the store's restoreRange does: words come back whole, so
+  // part of a deleted word in a cut is nothing to restore.
+  const anyCut =
+    !!base &&
+    cuts.some((c) => c.end > base.start + EPS && c.start < base.end - EPS) &&
+    restoreRangesResult(state.words as Word[], state.manualCuts as ManualCut[], [base], 0) !== null;
   const plays = end - start > 1e-3;
   const media = rangeSoundSpans(parts).length > 0;
   const sound = plays && media ? soundTarget(state, range) : null;
   return tidy([
     ...(plays
       ? [
-          { kind: "item" as const, id: "play-range" as const, shortcut: SHORTCUTS.playRange, command: { type: "play" as const, window: rangeWindow(start, end) } },
+          { kind: "item" as const, id: "play-range" as const, ...keyIf(true, keys.playRange), command: { type: "play" as const, window: rangeWindow(start, end) } },
           playAround(state, start, end),
         ]
       : []),
     SEP,
+    ...split,
     lengths((seconds) => ({ type: "range-pause", range, seconds })),
     addMarker(state, span.start),
     SEP,
     ...(plays && media
       ? [
-          { kind: "item" as const, id: "duplicate" as const, shortcut: SHORTCUTS.duplicate, command: { type: "duplicate" as const, range } },
+          { kind: "item" as const, id: "duplicate" as const, ...keyIf(true, keys.duplicate), command: { type: "duplicate" as const, range } },
           ...(span.start > EPS ? [{ kind: "item" as const, id: "move-to-start" as const, command: { type: "move-to-start" as const, range } }] : []),
           { kind: "item" as const, id: "copy-to-start" as const, command: { type: "copy-to-start" as const, range } },
         ]
       : []),
     SEP,
     ...(plays && media ? [speedEntry(range, rangeRate(clock, parts))] : []),
-    ...(sound ? soundEntries(state.regions, sound) : []),
+    ...(sound ? soundEntries(state.regions, sound, keys) : []),
     SEP,
     ...(anyCut
       ? [{ kind: "item" as const, id: "restore" as const, command: { type: "range-restore" as const, range }, preview: { kind: "restore" as const, ranges: [base!] } }]
@@ -307,7 +363,7 @@ function rangeEntries(state: MenuState, range: TrackRange): MenuEntry[] {
           {
             kind: "item" as const,
             id: "delete-range" as const,
-            shortcut: SHORTCUTS.delete,
+            ...keyIf(true, keys.delete),
             destructive: true,
             command: { type: "range-delete" as const, range },
             ...(base ? { preview: { kind: "cut" as const, ranges: [base] } } : {}),
@@ -320,30 +376,52 @@ function rangeEntries(state: MenuState, range: TrackRange): MenuEntry[] {
 /** The entries for `state.target`, in order; empty when nothing applies. */
 export function timelineMenu(state: MenuState): MenuEntry[] {
   const { target, words, clips, cuts, sceneBoundaries, pauses, regions, duration, playhead, edit } = state;
+  const keys = keysOf(state);
   // S splits at the playhead, P adds a pause between words there.
   const splitAt = (t: number): MenuEntry[] =>
     canSplitAt(t, duration, cuts as TimeRange[], sceneBoundaries as SceneBoundary[])
-      ? [{ kind: "item", id: "split", ...keyIf(atPlayhead(state, t), SHORTCUTS.split), command: { type: "split", at: t } }]
+      ? [{ kind: "item", id: "split", ...keyIf(atPlayhead(state, t), keys.split), command: { type: "split", at: t } }]
       : [];
   const pAt = pausePointOfP(state);
   const pauseAt = (at: number): MenuEntry =>
-    lengths((seconds) => ({ type: "add-pause", at, seconds }), pAt !== null && Math.abs(pAt - at) < PLAYHEAD_EPS ? SHORTCUTS.pause : undefined);
+    lengths((seconds) => ({ type: "add-pause", at, seconds }), pAt !== null && Math.abs(pAt - at) < PLAYHEAD_EPS ? keys.pause : undefined);
 
   switch (target.kind) {
     case "range":
       return state.range ? rangeEntries(state, state.range) : [];
     case "copy": {
       const copy = pauses.find((p) => p.id === target.id);
-      return copy ? rangeEntries(state, insertionRange(copy)) : [];
+      return copy ? rangeEntries(state, insertionRange(copy), splitInsertionEntry(state, copy, target.offset)) : [];
+    }
+    case "insertion-split": {
+      const first = pauses.find((p) => p.id === target.first);
+      const second = pauses.find((p) => p.id === target.second);
+      if (!first || !second) return [];
+      const copies = isCopy(first);
+      const at = edit.atInsertion(second.id, 0);
+      return tidy([
+        // A pause between a copy's halves: what dragging a split's grip open does on the recording.
+        ...(copies ? [lengths((seconds) => ({ type: "range-pause", range: insertionRange(first), seconds }))] : []),
+        SEP,
+        {
+          kind: "item",
+          id: copies ? "join-copies" : "join-pauses",
+          command: { type: "join-insertions", first: first.id, second: second.id },
+          preview: { kind: "join-insertions", first: first.id, second: second.id },
+        },
+        SEP,
+        // ⇧/ plays around the pause or copy the playhead is in, not this point: no key.
+        ...(at !== null ? [playAround(state, at, undefined, false)] : []),
+      ]);
     }
     case "marker": {
       const marker = state.markers.find((m) => m.id === target.id);
       if (!marker) return [];
       return [
-        { kind: "item", id: "rename-marker", shortcut: SHORTCUTS.rename, command: { type: "rename-marker", id: marker.id } },
+        { kind: "item", id: "rename-marker", shortcut: keys.rename, command: { type: "rename-marker", id: marker.id } },
         playAround(state, markerEdited(marker, pauses, edit)),
         SEP,
-        { kind: "item", id: "delete-marker", shortcut: SHORTCUTS.delete, destructive: true, command: { type: "delete-marker", id: marker.id } },
+        { kind: "item", id: "delete-marker", ...keyIf(true, keys.delete), destructive: true, command: { type: "delete-marker", id: marker.id } },
       ];
     }
     case "pause": {
@@ -362,8 +440,10 @@ export function timelineMenu(state: MenuState): MenuEntry[] {
             command: { type: "pause-length", id: pause.id, seconds },
           })),
         },
+        SEP,
+        ...splitInsertionEntry(state, pause, target.offset),
         ...(split
-          ? [SEP, { kind: "item" as const, id: "join" as const, command: { type: "join" as const, id: split.id }, preview: { kind: "join" as const, id: split.id } }]
+          ? [{ kind: "item" as const, id: "join" as const, command: { type: "join" as const, id: split.id }, preview: { kind: "join" as const, id: split.id } }]
           : []),
         SEP,
         ...(from !== null && to !== null ? [playAround(state, from, to)] : []),
@@ -371,7 +451,7 @@ export function timelineMenu(state: MenuState): MenuEntry[] {
         {
           kind: "item",
           id: "delete-pause",
-          shortcut: SHORTCUTS.delete,
+          ...keyIf(true, keys.delete),
           destructive: true,
           command: { type: "delete-pause", id: pause.id },
           preview: { kind: "remove-pause", id: pause.id },
@@ -393,7 +473,7 @@ export function timelineMenu(state: MenuState): MenuEntry[] {
         {
           kind: "item",
           id: "restore",
-          shortcut: SHORTCUTS.delete,
+          ...keyIf(true, keys.delete),
           command: { type: "restore-cut", index: target.index },
           preview: { kind: "restore", ranges: [{ start: cut.start, end: cut.end }] },
         },
@@ -410,7 +490,7 @@ export function timelineMenu(state: MenuState): MenuEntry[] {
           {
             kind: "item",
             id: "restore-word",
-            shortcut: SHORTCUTS.delete,
+            ...keyIf(true, keys.delete),
             command: { type: "restore-word", id: word.id },
             preview: { kind: "restore", ranges: [{ start: word.start, end: word.end }] },
           },
@@ -424,12 +504,12 @@ export function timelineMenu(state: MenuState): MenuEntry[] {
         ...splitAt(edge),
         pauseAt(edge),
         SEP,
-        ...(sound ? soundEntries(regions, sound) : []),
+        ...(sound ? soundEntries(regions, sound, keys) : []),
         SEP,
         {
           kind: "item",
           id: "delete-word",
-          shortcut: SHORTCUTS.delete,
+          ...keyIf(true, keys.delete),
           destructive: true,
           command: { type: "delete-word", id: word.id },
           preview: { kind: "cut", ranges: [{ start: word.start, end: word.end }] },
@@ -448,7 +528,7 @@ export function timelineMenu(state: MenuState): MenuEntry[] {
             {
               kind: "item",
               id: "trim-start",
-              shortcut: SHORTCUTS.trimStart,
+              ...keyIf(true, keys.trimStart),
               destructive: true,
               command: { type: "trim", edge: "in", from: clip.start, to: playhead },
               preview: { kind: "cut", ranges: [{ start: clip.start, end: playhead }] },
@@ -456,7 +536,7 @@ export function timelineMenu(state: MenuState): MenuEntry[] {
             {
               kind: "item",
               id: "trim-end",
-              shortcut: SHORTCUTS.trimEnd,
+              ...keyIf(true, keys.trimEnd),
               destructive: true,
               command: { type: "trim", edge: "out", from: clip.end, to: playhead },
               preview: { kind: "cut", ranges: [{ start: playhead, end: clip.end }] },
@@ -477,17 +557,17 @@ export function timelineMenu(state: MenuState): MenuEntry[] {
         SEP,
         ...trims,
         SEP,
-        { kind: "item", id: "duplicate", shortcut: SHORTCUTS.duplicate, command: { type: "duplicate", range: asRange } },
+        { kind: "item", id: "duplicate", ...keyIf(true, keys.duplicate), command: { type: "duplicate", range: asRange } },
         ...(clip.start > EPS ? [{ kind: "item" as const, id: "move-to-start" as const, command: { type: "move-to-start" as const, range: asRange } }] : []),
         { kind: "item", id: "copy-to-start", command: { type: "copy-to-start", range: asRange } },
         SEP,
         speedEntry(asRange, rangeRate(state.clock, parts)),
-        ...(sound ? soundEntries(regions, sound) : []),
+        ...(sound ? soundEntries(regions, sound, keys) : []),
         SEP,
         {
           kind: "item",
           id: "delete-clip",
-          shortcut: SHORTCUTS.delete,
+          ...keyIf(true, keys.delete),
           destructive: true,
           command: { type: "delete-clip", index: clip.index },
           preview: { kind: "cut", ranges: [range] },

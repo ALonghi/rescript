@@ -188,6 +188,8 @@ async function main() {
   h = store.getState();
   assert(h.insertPlayhead?.id === gone && Math.abs(h.insertPlayhead.offset - 0.3) < 1e-9, "shortened: still inside it, at its end");
   store.getState().undo();
+  h = store.getState();
+  assert(h.insertPlayhead?.id === gone && Math.abs(h.insertPlayhead.offset - 0.6) < 1e-9, "the shortening undone: back where it was in it, as the edit had moved it");
   store.getState().undo();
   h = store.getState();
   assert(h.insertions.length === 0 && h.insertPlayhead === null && h.currentTime === 4, "undone: out of it, on its frame");

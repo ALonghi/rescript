@@ -40,6 +40,7 @@ export function selectTarget(target: TimelineTarget): void {
       return;
     case "clip":
     case "split":
+    case "insertion-split":
     case "empty":
       store.setTimeRange(null);
       store.setSelectedClipIndex(target.kind === "clip" ? target.index : null);
@@ -57,10 +58,16 @@ export function selectTarget(target: TimelineTarget): void {
 export function keyboardTarget(s: EditorState, scene: TargetScene): TimelineTarget {
   if (s.selectedMarkerId !== null) return { kind: "marker", id: s.selectedMarkerId };
   if (s.timeRange) return { kind: "range" };
-  if (s.selectedInsertionId !== null) return { kind: "pause", id: s.selectedInsertionId };
-  if (s.insertPlayhead) {
-    const copy = s.insertions.find((i) => i.id === s.insertPlayhead!.id && i.fill.kind === "range");
-    return copy ? { kind: "copy", id: copy.id, offset: s.insertPlayhead.offset } : { kind: "pause", id: s.insertPlayhead.id };
+  const head = s.insertPlayhead;
+  if (s.selectedInsertionId !== null) {
+    // At the playhead when it's in it (as the selected clip's is), else its middle.
+    const pause = s.insertions.find((i) => i.id === s.selectedInsertionId);
+    const offset = head?.id === s.selectedInsertionId ? head.offset : (pause?.duration ?? 0) / 2;
+    return { kind: "pause", id: s.selectedInsertionId, offset };
+  }
+  if (head) {
+    const copy = s.insertions.find((i) => i.id === head.id && i.fill.kind === "range");
+    return copy ? { kind: "copy", id: copy.id, offset: head.offset } : { kind: "pause", id: head.id, offset: head.offset };
   }
   if (s.selectedCutIndex !== null) return { kind: "cut", index: s.selectedCutIndex, time: s.currentTime };
   const clip = scene.clips.find((c) => c.index === s.selectedClipIndex);

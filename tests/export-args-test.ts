@@ -344,7 +344,7 @@ function main() {
     eq(said(0), ["copy26@50", "copy25@60", "copy1@300"], "the copies' layer: their own captions, on the source's clock");
     eq(said(1), ["recording@0"], "the recording's: its own alone");
     const paths = layers.map((_, k) => `/cap${k}.ass`);
-    const captions = { assPath: paths[0], readerAssPaths: paths.slice(1), fontsDir: "/fonts", displaySize: { width: 1920, height: 1080 } };
+    const captions = { assPath: paths[0], layerAssPaths: paths.slice(1), fontsDir: "/fonts", displaySize: { width: 1920, height: 1080 } };
     const filter = buildVideoExport(played, { withAudio: false }, {}, captions, undefined, { sourcePath: "/src" }).filter;
     assert(filter.includes("[0:v]ass=filename=/cap0.ass:fontsdir=/fonts:original_size=1920x1080,split=3[cap0][cap24][cap25]"), `the copies' layer:\n${filter}`);
     assert(filter.includes("[0:v]ass=filename=/cap1.ass:fontsdir=/fonts:original_size=1920x1080[cap26]") && filter.includes("[cap26]trim=start=0.000:end=400.000"), "the recording through its own");

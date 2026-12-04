@@ -8,9 +8,10 @@
  * inside a pause or copy an edit changes — the markers and the playhead
  * together, where the edit's carry takes them (lib/insertionCarry.ts): out of
  * one that's gone, within one that got shorter, on the second a copy plays
- * (every edit and every undo goes through here) — and each step's name
- * ("Split Clip", "Add Pause"), which the undo and redo buttons and the
- * desktop Edit menu show.
+ * (every edit and every undo goes through here); in a drag, from where the
+ * playhead was when it began — where the playhead goes back to on undo and
+ * redo (each step remembers it) — and each step's name ("Split Clip", "Add
+ * Pause"), which the undo and redo buttons and the desktop Edit menu show.
  *
  * Names: an edit names itself (`commitEdit`'s label), unless it runs inside
  * {@link labelled}, whose name wins — "Remove Silences" is many cuts, but one
@@ -18,6 +19,7 @@
  */
 import type { MessageKey } from "../i18n/messages/en";
 import { editCarry, type Carry } from "../insertionCarry";
+import { joinInsertions } from "../insertionSplit";
 import { anchoredMarkers, carryMarkers } from "../markers";
 import { playheadAfterEdit, type Playhead } from "../sequencePlayback";
 import type { EditSnapshot, Insertion } from "../types";
@@ -33,6 +35,18 @@ export interface HistoryEntry extends EditSnapshot {
    * steps, back should the drag end where it began.
    */
   heldRedo?: HistoryEntry[];
+  /**
+   * Where the playhead was when the edit state left this one (the edit was
+   * made, or undone or redone away from it): where undo or redo puts it back,
+   * and, for a drag's entry, where the drag carries it from.
+   */
+  playhead?: Playhead;
+  /**
+   * Where the step away from this state left the playhead. Undo and redo put
+   * it back to `playhead` only while it's still there: once it's been moved,
+   * they leave it where it is.
+   */
+  after?: Playhead;
 }
 
 /**
@@ -106,8 +120,37 @@ export function snapshotOf(s: EditSnapshot): EditSnapshot {
   };
 }
 
-function entryOf(s: EditSnapshot, label: EditLabel): HistoryEntry {
-  return { ...snapshotOf(s), label };
+function entryOf(s: HistoryState, label: EditLabel): HistoryEntry {
+  const playhead = playheadOf(s);
+  return { ...snapshotOf(s), label, ...(playhead ? { playhead } : {}) };
+}
+
+/** `entry` with where `update` leaves the playhead of `s`. */
+function withAfter(entry: HistoryEntry, s: Partial<Playhead>, update: Partial<Playhead>): HistoryEntry {
+  const after = playheadOf({ ...pickPlayhead(s), ...pickPlayhead(update) });
+  return after ? { ...entry, after } : entry;
+}
+
+function pickPlayhead(s: Partial<Playhead>): Partial<Playhead> {
+  const out: Partial<Playhead> = {};
+  if (s.currentTime !== undefined) out.currentTime = s.currentTime;
+  if (s.insertPlayhead !== undefined) out.insertPlayhead = s.insertPlayhead;
+  return out;
+}
+
+/** The state's playhead, if it has one (the store's always does). */
+function playheadOf(s: Partial<Playhead>): Playhead | undefined {
+  if (s.currentTime === undefined && s.insertPlayhead === undefined) return undefined;
+  return { currentTime: s.currentTime ?? 0, insertPlayhead: s.insertPlayhead ?? null };
+}
+
+function samePlayhead(a: Playhead, b: Playhead): boolean {
+  const ia = a.insertPlayhead;
+  const ib = b.insertPlayhead;
+  return (
+    Math.abs(a.currentTime - b.currentTime) < 1e-9 &&
+    (ia === ib || (!!ia && !!ib && ia.id === ib.id && Math.abs(ia.offset - ib.offset) < 1e-9))
+  );
 }
 
 /** The fields an undo step takes back: every one of `EditSnapshot`'s (a new one not listed here doesn't compile). */
@@ -201,10 +244,85 @@ function keepMarkers<T extends object>(s: HistoryState, next: T, moves: Carry): 
 }
 
 /** The playhead update for insertions changing to `next`: where `moves` takes it, as it takes the markers (none when it stands). */
-function keepPlayhead(s: HistoryState, next: readonly Insertion[] | undefined, moves: Carry | null): Partial<Playhead> {
+function carriedPlayhead(s: HistoryState, next: readonly Insertion[] | undefined, moves: Carry | null): Partial<Playhead> {
   if (!next || !moves || !s.insertPlayhead) return {};
   const head = { currentTime: s.currentTime ?? 0, insertPlayhead: s.insertPlayhead };
   return playheadAfterEdit(head, s.insertions, next, moves) ?? {};
+}
+
+/** The playhead `from`, inside the pauses and copies of `origin`, once they're `insertions`: carried the way every edit carries it. */
+function carriedFrom(origin: readonly Insertion[], from: Playhead, insertions: readonly Insertion[]): Playhead {
+  return playheadAfterEdit(from, origin, insertions, editCarry(origin, insertions)) ?? from;
+}
+
+/**
+ * The playhead update for an edit that changes the insertions to `next`.
+ * In a drag, it's carried from where it was when the drag began through all
+ * the drag has done since, so an edge dragged past it and back leaves it
+ * where it was (on the second of the recording it showed, while the copy
+ * still plays that). Unless something else moved it meanwhile (playback
+ * playing on), or the step says where its own points go (`carry`): then, as
+ * any edit, from where it is ({@link carriedPlayhead}).
+ */
+function keepPlayhead(s: HistoryState, next: readonly Insertion[] | undefined, moves: Carry | null, carry?: Carry): Partial<Playhead> {
+  if (!next || !moves) return {};
+  const origin = carry ? null : gestureEntry(s);
+  const from = origin?.playhead;
+  const head = playheadOf(s);
+  if (origin && from && head && samePlayhead(head, carriedFrom(origin.insertions, from, s.insertions))) {
+    const to = carriedFrom(origin.insertions, from, next);
+    return samePlayhead(to, head) ? {} : to;
+  }
+  return carriedPlayhead(s, next, moves);
+}
+
+/** The drag under way's undo entry (with the playhead it began with), or null. */
+function gestureEntry(s: Pick<HistoryState, "gestureActive" | "past">): HistoryEntry | null {
+  return s.gestureActive ? (s.past[s.past.length - 1] ?? null) : null;
+}
+
+/**
+ * The playhead once undo or redo takes the edit back to `entry`'s state.
+ * Still where the step left it: back where it was before the step (`entry`'s
+ * `playhead`), so undo takes back what the edit did to it too. Moved since:
+ * undo doesn't move it (as in Final Cut and Premiere), it stays on the same
+ * moment, carried as an edit carries it — inside the second half of a split
+ * the step joins back, as far into the whole one; inside a pause or copy
+ * that's otherwise gone, on its frame; at the very end of what it's in,
+ * where it was before the step, as that end may now be another's start.
+ */
+function restoredPlayhead(s: HistoryState, entry: HistoryEntry): Partial<Playhead> {
+  const head = playheadOf(s);
+  const untouched = !!head && !!entry.after && samePlayhead(head, entry.after);
+  const now = s.insertPlayhead;
+  const still = now ? entry.insertions.find((i) => i.id === now.id) : undefined;
+  if (!untouched) {
+    if (!now || !still) return carriedPlayhead(s, entry.insertions, movesOf(s, entry.insertions, now ? joinedBack(s.insertions, entry.insertions, now.id) : undefined));
+    if (now.offset < still.duration - 1e-9) return carriedPlayhead(s, entry.insertions, movesOf(s, entry.insertions));
+  }
+  const p = entry.playhead;
+  const inside = p?.insertPlayhead;
+  const into = inside ? entry.insertions.find((i) => i.id === inside.id) : undefined;
+  if (!p || (inside && !into)) return carriedPlayhead(s, entry.insertions, movesOf(s, entry.insertions));
+  const back: Playhead = inside && into ? { ...p, insertPlayhead: { id: inside.id, offset: Math.min(Math.max(0, inside.offset), into.duration) } } : p;
+  return head && samePlayhead(head, back) ? {} : back;
+}
+
+/**
+ * When insertion `id` of `now` is the second half of a split that `then`
+ * has joined back (the first half there, as long as both): the join's carry,
+ * which takes points in it on into the whole one. Undefined otherwise.
+ */
+function joinedBack(now: readonly Insertion[], then: readonly Insertion[], id: number): Carry | undefined {
+  const k = now.findIndex((i) => i.id === id);
+  if (k < 0) return undefined;
+  for (let j = k - 1; j >= 0; j--) {
+    if (now[j].at !== now[k].at) continue;
+    const join = joinInsertions(now, now[j].id, id);
+    const whole = then.find((i) => i.id === now[j].id);
+    return join && whole && Math.abs(whole.duration - join.joined.duration) < 1e-6 ? join.carry : undefined;
+  }
+  return undefined;
 }
 
 /** What an edit sets: what it changes, the stacks, and the markers and playhead it keeps valid. */
@@ -233,15 +351,15 @@ export function commitEdit<T extends object>(
   const name = outerLabel ?? label;
   const moves = movesOf(s, (next as Partial<EditSnapshot>).insertions, carry);
   const { edit, changed } = settle(s, moves ? keepMarkers(s, next, moves) : next);
-  const update = { ...edit, ...keepPlayhead(s, (edit as Partial<EditSnapshot>).insertions, moves) };
+  const update = { ...edit, ...keepPlayhead(s, (edit as Partial<EditSnapshot>).insertions, moves, carry) };
   if (!changed) return update;
-  if (!s.gestureActive) return { past: pushHistory(s.past, entryOf(s, name)), future: [], ...update };
+  if (!s.gestureActive) return { past: pushHistory(s.past, withAfter(entryOf(s, name), s, update)), future: [], ...update };
   const top = s.past[s.past.length - 1];
   if (!top) return { future: [], ...update };
   const named = top.label === UNNAMED ? name : top.label;
-  if (named === top.label && s.future.length === 0) return update;
   const held = s.future.length > 0 ? { heldRedo: s.future } : {};
-  return { past: [...s.past.slice(0, -1), { ...top, label: named, ...held }], future: [], ...update };
+  const entry = withAfter({ ...top, label: named, ...held }, s, update);
+  return { past: [...s.past.slice(0, -1), entry], ...(s.future.length > 0 ? { future: [] } : {}), ...update };
 }
 
 /** Back to the state before the last step. A drag under way is over first, as its end would close it. */
@@ -250,12 +368,13 @@ export function undoEdit(s: HistoryState) {
   const entry = past[past.length - 1];
   if (!entry) return null;
   const snapshot = snapshotOf(entry);
+  const playhead = restoredPlayhead(s, entry);
   return {
     ...snapshot,
     past: past.slice(0, -1),
-    future: [entryOf(s, entry.label), ...future],
+    future: [withAfter(entryOf(s, entry.label), s, playhead), ...future],
     ...CLEARED_SELECTION,
-    ...keepPlayhead(s, snapshot.insertions, movesOf(s, snapshot.insertions)),
+    ...playhead,
     gestureActive: false,
   };
 }
@@ -266,12 +385,13 @@ export function redoEdit(s: HistoryState) {
   const entry = future[0];
   if (!entry) return null;
   const snapshot = snapshotOf(entry);
+  const playhead = restoredPlayhead(s, entry);
   return {
     ...snapshot,
     future: future.slice(1),
-    past: pushHistory(past, entryOf(s, entry.label)),
+    past: pushHistory(past, withAfter(entryOf(s, entry.label), s, playhead)),
     ...CLEARED_SELECTION,
-    ...keepPlayhead(s, snapshot.insertions, movesOf(s, snapshot.insertions)),
+    ...playhead,
     gestureActive: false,
   };
 }

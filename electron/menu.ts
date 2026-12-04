@@ -1,12 +1,10 @@
 /**
- * The application menu. No runtime import of "electron" here (main.ts hands
- * in how to install it), so tests/electron-menu-test.ts can build it under
- * plain Bun.
+ * The application menu. No runtime import of "electron" here (./appMenu.ts
+ * hands in how to install it), so tests/electron-menu-test.ts can build it
+ * under plain Bun, for any platform.
  */
 import type { MenuItemConstructorOptions } from "electron";
 import { desktopText as t } from "./locale";
-
-const isMac = process.platform === "darwin";
 
 /** Mirror of the renderer's ProjectMeta, trimmed to what the menu draws. */
 export interface RecentProject {
@@ -30,52 +28,171 @@ export type MenuCommand =
   | { type: "export-project" }
   /** Clip › …: an edit at the playhead or on the selection, as its shortcut makes it. */
   | { type: "clip"; action: ClipMenuAction }
-  /** Edit › Undo / Redo: the editor's history, or the text field that has focus. */
+  /** Edit › Undo / Redo: the editor's history. */
   | { type: "edit"; action: "undo" | "redo" };
 
 /** The Clip menu's items, by what they do. Mirrored in types/rescript-desktop.d.ts. */
-export type ClipMenuAction =
-  | "split"
-  | "add-pause"
-  | "add-marker"
-  | "trim-start"
-  | "trim-end"
-  | "mark-in"
-  | "mark-out"
-  | "select-clip"
-  | "duplicate"
-  | "move-to-start"
-  | "copy-to-start"
-  | "play-range"
-  | "play-around"
-  | "speed-0.5"
-  | "speed-0.75"
-  | "speed-1"
-  | "speed-1.25"
-  | "speed-1.5"
-  | "speed-2"
-  | "delete";
+export const CLIP_MENU_ACTIONS = [
+  "split",
+  "add-pause",
+  "add-marker",
+  "trim-start",
+  "trim-end",
+  "mark-in",
+  "mark-out",
+  "select-clip",
+  "duplicate",
+  "move-to-start",
+  "copy-to-start",
+  "play-range",
+  "play-around",
+  "speed-0.5",
+  "speed-0.75",
+  "speed-1",
+  "speed-1.25",
+  "speed-1.5",
+  "speed-2",
+  "delete",
+] as const;
+export type ClipMenuAction = (typeof CLIP_MENU_ACTIONS)[number];
 
-/** What the menu needs from main.ts. */
+/** Clip › Speed's rates, as its items' actions name them. */
+const SPEEDS = ["0.5", "0.75", "1", "1.25", "1.5", "2"] as const;
+
+/**
+ * The key each Clip item's action is on in a window's editor, as an Electron
+ * accelerator (components/menuShortcuts.ts works them out from the editor's
+ * key table). Mirrored in types/rescript-desktop.d.ts.
+ */
+export type ClipShortcuts = Partial<Record<ClipMenuAction, string>>;
+
+/** A key a Clip item may name: a letter, with Shift or not, a digit, / or ⇧/, ⌫ or Delete. */
+const CLIP_SHORTCUT = /^(?:(?:Shift\+)?[A-Z/]|[0-9]|Backspace|Delete)$/;
+
+/**
+ * Validate the keys a renderer sent: Clip's actions only, each with a key it
+ * may name (anything else is dropped); null when it isn't a map at all.
+ */
+export function parseClipShortcuts(value: unknown): ClipShortcuts | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const out: ClipShortcuts = {};
+  for (const action of CLIP_MENU_ACTIONS) {
+    const key = (value as Record<string, unknown>)[action];
+    if (typeof key === "string" && CLIP_SHORTCUT.test(key)) out[action] = key;
+  }
+  return out;
+}
+
+/**
+ * Where a window's page has its keys: in a text field ("typing"); in the
+ * editor's body, where its bare-key shortcuts act ("editor"); anywhere else
+ * ("other": a popup, a menu, a modal dialog, no project ready). Mirrored in
+ * types/rescript-desktop.d.ts.
+ */
+export type MenuFocus = "typing" | "editor" | "other";
+
+/**
+ * What a window's page tells its menus (menu:state;
+ * components/desktopMenuState.ts decides it). Mirrored in
+ * types/rescript-desktop.d.ts.
+ */
+export interface PageMenuState {
+  focus: MenuFocus;
+  /** The step Edit › Undo would take back, named; null when it would do nothing (nothing to undo, a modal dialog has the editor). */
+  undo: string | null;
+  /** The step Edit › Redo would take again, named; null when it would do nothing. */
+  redo: string | null;
+  /** The Clip items that would act now: each one's click would do something. */
+  clip: ClipMenuAction[];
+  /** The speed what Clip's items act on plays at, for Speed's tick; null when mixed, or when no speed would change. */
+  speed: number | null;
+  /** The key each Clip item is on in the editor. */
+  keys: ClipShortcuts;
+}
+
+/** An undo step's name as a renderer sent it: short single-line text; null for none; undefined when it isn't either. */
+function stepName(raw: unknown): string | null | undefined {
+  if (raw === null) return null;
+  if (typeof raw !== "string") return undefined;
+  const clean = raw.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 80);
+  return clean || null;
+}
+
+/**
+ * Validate what a renderer says about its menus: null for "nothing" (it
+ * asks to be forgotten), undefined when it isn't a menu state at all. Names
+ * are cleaned to one short line, Clip's actions and keys to the ones the
+ * menu has, the speed to a rate one can play at.
+ */
+export function parsePageMenuState(value: unknown): PageMenuState | null | undefined {
+  if (value === null) return null;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const v = value as Record<string, unknown>;
+  const focus = v.focus;
+  if (focus !== "typing" && focus !== "editor" && focus !== "other") return undefined;
+  const undo = stepName(v.undo);
+  const redo = stepName(v.redo);
+  const keys = parseClipShortcuts(v.keys);
+  const clip = v.clip;
+  const speed = v.speed;
+  if (undo === undefined || redo === undefined || !keys || !Array.isArray(clip)) return undefined;
+  if (speed !== null && !(typeof speed === "number" && speed > 0 && speed <= 16)) return undefined;
+  return { focus, undo, redo, clip: CLIP_MENU_ACTIONS.filter((a) => clip.includes(a)), speed, keys };
+}
+
+/**
+ * How a Clip item shows the key that does it in the editor (`key`).
+ * - Linux and Windows draw the menus, and an item whose
+ *   `registerAccelerator` is false shows its accelerator but is left out of
+ *   the window's shortcuts (shell/browser/ui/accelerator_util.cc,
+ *   GenerateAcceleratorTable): the key reaches the page alone, so a letter
+ *   typed into a text field stays a letter. Always shown there.
+ * - On macOS the flag does nothing: the accelerator becomes the item's key
+ *   equivalent (shell/browser/ui/cocoa/electron_menu_controller.mm), and a
+ *   key the page leaves unhandled goes on to the menu bar
+ *   (shell/browser/api/electron_api_web_contents_mac.mm,
+ *   PlatformHandleKeyboardEvent): a letter typed into a field included. So
+ *   it's there only while `live`: the focused window's editor body has the
+ *   keys (`MenuFocus` "editor"). The page takes every such key it acts on
+ *   (hooks/useEditorShortcuts.ts prevents its default), so the menu never
+ *   sees it, and one it doesn't act on reaches an item that's off, as the
+ *   item's own click wouldn't act either: a key equivalent on a disabled
+ *   item takes the key and does nothing. Anywhere else (a field, a popup,
+ *   a modal dialog, no window focused) the key isn't there, and Final Cut
+ *   style bare-key shortcuts never capture typing.
+ */
+export function shownShortcut(
+  key: string | undefined,
+  platform: NodeJS.Platform,
+  live: boolean
+): Pick<MenuItemConstructorOptions, "accelerator" | "registerAccelerator"> {
+  if (!key) return {};
+  if (platform !== "darwin") return { accelerator: key, registerAccelerator: false };
+  return live ? { accelerator: key } : {};
+}
+
+/** What the menu needs from the main process. */
 export interface MenuHandlers {
   /** Make `template` the application menu (Electron's `Menu`). */
   install: (template: MenuItemConstructorOptions[]) => void;
   /** The app's name, for the macOS app menu. */
   appName: string;
+  /** The platform it's drawn for: `process.platform` (tests draw others'). */
+  platform: NodeJS.Platform;
   /** Route a command to a window, opening one for a command that
    *  {@link opensWindow} if none is left (the menu stays alive on macOS after
    *  the last window closes). */
   dispatch: (command: MenuCommand) => void;
   /** File › New Window. */
   newWindow: () => void;
-  /** Whether a window is open for Edit › Undo and Redo to act on. */
-  hasWindow: () => boolean;
   /** Whether the focused window has a project saved and open (File › Export Project… needs one). */
   canExportProject: () => boolean;
-  /** Whether the focused window's editor has a project ready to edit, saved or not (Clip's items act on it). */
-  canEditClips: () => boolean;
-  /** What the focused window's undo and redo would do, named in its UI language (null: nothing to name). */
-  editLabels: () => EditLabels;
+  /**
+   * What the page in the window the menu acts on last said (./appMenu.ts
+   * picks the window): null when there's none (macOS keeps the menu bar with
+   * no window, a sheet or another app's panel focused), or it hasn't said.
+   */
+  page: () => PageMenuState | null;
 }
 
 /**
@@ -100,27 +217,6 @@ export function opensWindow(command: MenuCommand): boolean {
   }
 }
 
-/** The names of the steps Edit › Undo and Redo would take. Mirrored in types/rescript-desktop.d.ts. */
-export interface EditLabels {
-  undo: string | null;
-  redo: string | null;
-}
-
-/** Validate step names a renderer sent: short single-line text, or null. */
-export function parseEditLabels(value: unknown): EditLabels | null {
-  if (!value || typeof value !== "object") return null;
-  const name = (raw: unknown): string | null | undefined => {
-    if (raw === null) return null;
-    if (typeof raw !== "string") return undefined;
-    const clean = raw.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 80);
-    return clean || null;
-  };
-  const { undo, redo } = value as { undo?: unknown; redo?: unknown };
-  const u = name(undo);
-  const r = name(redo);
-  return u === undefined || r === undefined ? null : { undo: u, redo: r };
-}
-
 /** The renderer owns the project list (it lives in IndexedDB); this is the last
  *  snapshot it pushed, kept so the menu can be rebuilt without asking again. */
 let recents: RecentProject[] = [];
@@ -129,16 +225,15 @@ let recents: RecentProject[] = [];
  *  away under Show All Projects. */
 const MAX_RECENT_ITEMS = 20;
 
-/** Set by main.ts on the first buildAppMenu call. */
+/** Set by ./appMenu.ts on the first buildAppMenu call. */
 let handlers: MenuHandlers = {
   install: () => {},
   appName: "",
+  platform: process.platform,
   dispatch: () => {},
   newWindow: () => {},
-  hasWindow: () => false,
   canExportProject: () => false,
-  canEditClips: () => false,
-  editLabels: () => ({ undo: null, redo: null }),
+  page: () => null,
 };
 
 function send(command: MenuCommand): void {
@@ -156,23 +251,39 @@ function showAllProjectsItem(withAccelerator: boolean): MenuItemConstructorOptio
 
 /**
  * Clip: the timeline's edits at the playhead and on the selection, for
- * finding them and for the mouse. The renderer owns their keys (S, P, M, I,
- * O, X, Q, W, D, /, ⇧/, ⌫), so the items don't register accelerators: as
- * menu shortcuts, bare letters would be taken from every text field. On
- * while the editor has a project ready, saved or not: one whose first save
- * failed (a full disk) is still edited.
+ * finding them and for the mouse. Each item is on exactly when its click
+ * would do something in the page the menu acts on (`page.clip`): Delete
+ * Selection with something selected, Trim with a clip under the playhead,
+ * none with no project ready or behind a modal dialog. Speed ticks the
+ * speed of what it would change (none when that's mixed). An item shows
+ * the key that does the same in that window's editor (`page.keys`), as
+ * `shownShortcut` can.
  */
-function clipMenu(): MenuItemConstructorOptions {
-  const enabled = handlers.canEditClips();
+function clipMenu(page: PageMenuState | null, platform: NodeJS.Platform): MenuItemConstructorOptions {
+  const on = new Set(page?.clip ?? []);
+  const keys = page?.keys ?? {};
+  const live = page?.focus === "editor";
   const item = (label: Parameters<typeof t>[0], action: ClipMenuAction): MenuItemConstructorOptions => ({
     label: t(label),
-    enabled,
+    enabled: on.has(action),
+    ...shownShortcut(keys[action], platform, live),
     click: () => send({ type: "clip", action }),
   });
-  const speed = (rate: string): MenuItemConstructorOptions => ({
-    label: `${rate}×`,
-    enabled,
-    click: () => send({ type: "clip", action: `speed-${rate}` as ClipMenuAction }),
+  const speeds = SPEEDS.map((rate): MenuItemConstructorOptions => {
+    const action: ClipMenuAction = `speed-${rate}`;
+    return {
+      label: `${rate}×`,
+      type: "radio",
+      checked: page?.speed != null && Math.abs(page.speed - Number(rate)) < 1e-3,
+      enabled: on.has(action),
+      ...shownShortcut(keys[action], platform, live),
+      click: () => {
+        send({ type: "clip", action });
+        // Clicking a radio item ticks it in place; the tick stays the page's
+        // until the page says the speed changed (it might not have).
+        buildAppMenu();
+      },
+    };
   });
   return {
     label: t("clip"),
@@ -191,7 +302,7 @@ function clipMenu(): MenuItemConstructorOptions {
       item("duplicate", "duplicate"),
       item("moveToStart", "move-to-start"),
       item("copyToStart", "copy-to-start"),
-      { label: t("speed"), enabled, submenu: ["0.5", "0.75", "1", "1.25", "1.5", "2"].map(speed) },
+      { label: t("speed"), enabled: speeds.some((s) => s.enabled), submenu: speeds },
       { type: "separator" },
       item("playRange", "play-range"),
       item("playAround", "play-around"),
@@ -202,33 +313,40 @@ function clipMenu(): MenuItemConstructorOptions {
 }
 
 /**
- * Undo and Redo, named after the step they'd take ("Undo Add Pause"). Not
- * the built-in roles: those undo text fields only, so the editor's own
- * history did nothing from the menu. The renderer decides — a focused text
- * field's own undo, else the editor's — and makes sure a key press that
- * reaches both it and the menu is still one step (lib/editMenu.ts). Off with
- * no window open (macOS keeps the menu), as the roles were.
+ * Undo and Redo. In the editor's body they're the editor's history, named
+ * after the step they'd take ("Undo Add Pause") and off when there's none
+ * (or a modal dialog has the editor): the built-in roles only reach text
+ * fields, so they did nothing for the editor. Wherever else the keys go
+ * they're the built-in roles, which act on what has focus: a text field in
+ * the page (typing), a native panel's field, and with no window of the app
+ * focused macOS turns them off itself (its menu bar outlives the last
+ * window). A ⌘Z that reaches both the page and the menu is one step
+ * (lib/editMenu.ts).
  */
-function historyItems(): MenuItemConstructorOptions[] {
-  const labels = handlers.editLabels();
-  const enabled = handlers.hasWindow();
+function historyItems(page: PageMenuState | null): MenuItemConstructorOptions[] {
+  if (!page || page.focus === "typing") {
+    return [
+      { role: "undo", label: t("undo") },
+      { role: "redo", label: t("redo") },
+    ];
+  }
   return [
     {
-      label: labels.undo ? t("undoAction", { action: labels.undo }) : t("undo"),
+      label: page.undo ? t("undoAction", { action: page.undo }) : t("undo"),
       accelerator: "CmdOrCtrl+Z",
-      enabled,
+      enabled: page.undo !== null,
       click: () => send({ type: "edit", action: "undo" }),
     },
     {
-      label: labels.redo ? t("redoAction", { action: labels.redo }) : t("redo"),
+      label: page.redo ? t("redoAction", { action: page.redo }) : t("redo"),
       accelerator: "Shift+CmdOrCtrl+Z",
-      enabled,
+      enabled: page.redo !== null,
       click: () => send({ type: "edit", action: "redo" }),
     },
   ];
 }
 
-function fileMenu(): MenuItemConstructorOptions {
+function fileMenu(isMac: boolean): MenuItemConstructorOptions {
   const [last] = recents;
   return {
     label: t("file"),
@@ -297,9 +415,12 @@ function fileMenu(): MenuItemConstructorOptions {
   };
 }
 
-/** Full application menu. Everything outside File is the Electron default —
+/** Full application menu. Everything outside File, Edit's history and Clip is the Electron default —
  *  replacing the menu drops the built-in one wholesale, so it has to be restated. */
 function template(): MenuItemConstructorOptions[] {
+  const { platform } = handlers;
+  const isMac = platform === "darwin";
+  const page = handlers.page();
   return [
     ...(isMac
       ? ([
@@ -319,11 +440,11 @@ function template(): MenuItemConstructorOptions[] {
           },
         ] satisfies MenuItemConstructorOptions[])
       : []),
-    fileMenu(),
+    fileMenu(isMac),
     {
       label: t("edit"),
       submenu: [
-        ...historyItems(),
+        ...historyItems(page),
         { type: "separator" },
         { role: "cut", label: t("cut") },
         { role: "copy", label: t("copy") },
@@ -341,7 +462,7 @@ function template(): MenuItemConstructorOptions[] {
             ] satisfies MenuItemConstructorOptions[])),
       ],
     },
-    clipMenu(),
+    clipMenu(page, platform),
     {
       label: t("view"),
       submenu: [

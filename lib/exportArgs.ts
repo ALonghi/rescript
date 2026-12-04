@@ -338,15 +338,16 @@ export function frameRateArgs(rate: FrameRate | null | undefined): string[] {
 
 /** Where an engine put the caption files, as paths its ffmpeg can open. */
 export interface CaptionFiles {
-  /** The ASS script (`buildCaptionAss`), on the first reader's clock (source time). */
+  /** The first caption layer's ASS script (`buildCaptionAss`), on the first reader's clock (source time). */
   assPath: string;
   /**
-   * The other scripts, in order (`captionScripts`, lib/captionReaders.ts),
-   * each on its reader's clock: an edit that plays the source out of order
-   * reads it more than once (lib/exportReaders.ts), and a reader given ranges
-   * that overlap in the source burns a script for each layer of them.
+   * The other layers' scripts, in order (`captionLayers` and
+   * `captionScripts`, lib/captionReaders.ts), each on its reader's clock: an
+   * edit that plays the source out of order reads it more than once
+   * (lib/exportReaders.ts), and a reader given ranges that overlap in the
+   * source burns a script for each layer of them.
    */
-  readerAssPaths?: readonly string[];
+  layerAssPaths?: readonly string[];
   /** Directory holding the caption font files. */
   fontsDir: string;
   /**
@@ -462,7 +463,7 @@ function videoInputs(
   const raw = (i: number) => `[${layout.readers[plan.of[i]].source}:v]`;
   if (!captions) return raw;
   const labels: string[] = ranges.map((_, i) => raw(i));
-  const scripts = [captions.assPath, ...(captions.readerAssPaths ?? [])];
+  const scripts = [captions.assPath, ...(captions.layerAssPaths ?? [])];
   const layers = captionLayers(ranges, plan);
   layers.forEach(({ reader, ranges: mine }, k) => {
     const assPath = scripts[k];

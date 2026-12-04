@@ -4,7 +4,6 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
-  Menu,
   protocol,
   screen,
   shell,
@@ -16,15 +15,8 @@ import { initAutoUpdater } from "./updater";
 import { registerMediaIpc } from "./media";
 import { registerBundleIpc } from "./bundle";
 import { clearCachesIfUpdated, registerAppProtocol } from "./appProtocol";
-import {
-  buildAppMenu,
-  opensWindow,
-  parseEditLabels,
-  setRecentProjects,
-  type EditLabels,
-  type MenuCommand,
-  type RecentProject,
-} from "./menu";
+import { opensWindow, type MenuCommand } from "./menu";
+import { forgetPage, installAppMenu, refreshAppMenu, registerAppMenuIpc } from "./appMenu";
 import {
   desktopText,
   isDesktopLocale,
@@ -164,23 +156,6 @@ function liveWindows(): BrowserWindow[] {
   return BrowserWindow.getAllWindows().filter((win) => !win.isDestroyed());
 }
 
-/** Each window's undo / redo step names (menu:edit-labels); Edit shows the focused one's. */
-const editLabels = new WeakMap<WebContents, EditLabels>();
-
-function focusedEditLabels(): EditLabels {
-  const win = preferredWindow();
-  return (win && editLabels.get(win.webContents)) ?? { undo: null, redo: null };
-}
-
-/** Windows whose editor has a project ready to edit, saved or not (menu:editor-ready). */
-const editorReady = new WeakSet<WebContents>();
-
-/** Whether the focused window's editor has a project ready, for the Clip menu. */
-function focusedEditorReady(): boolean {
-  const win = preferredWindow();
-  return win !== undefined && editorReady.has(win.webContents);
-}
-
 function preferredWindow(): BrowserWindow | undefined {
   const focused = BrowserWindow.getFocusedWindow();
   if (focused && !focused.isDestroyed()) return focused;
@@ -238,23 +213,13 @@ function setActiveProject(win: BrowserWindow, project: ActiveProject | null): vo
   }
   win.setTitle(windowTitle(project ?? undefined));
   // File › Export Project… follows whether the focused window has a project.
-  refreshProjectMenu();
+  refreshAppMenu();
 }
 
 /** Whether the focused window has a project open, for File › Export Project…. */
 function focusedWindowHasProject(): boolean {
   const win = preferredWindow();
   return win !== undefined && activeProjects.has(win.webContents);
-}
-
-/**
- * Redraw the menu for the focused window's project. Always rebuilt rather than
- * diffed against a cache: other rebuilds (recent projects, locale) also read
- * the current state, so a cache could disagree with what's on screen. Cheap,
- * and only runs on focus and project changes.
- */
-function refreshProjectMenu(): void {
-  buildAppMenu();
 }
 
 /** Validate an `{ id, name }` the renderer sent. Names become window titles,
@@ -465,12 +430,15 @@ function createWindow(cascadeFrom?: BrowserWindow): BrowserWindow {
   });
   win.on("closed", () => {
     if (lastFocusedWindow === win) lastFocusedWindow = null;
+    // Only now is it out of the window list: the menu has no page left to
+    // act on if it was the last (macOS keeps the menu bar).
+    refreshAppMenu();
   });
   contents.once("destroyed", () => {
     activeProjects.delete(contents);
-    refreshProjectMenu();
     pendingProjects.delete(contents);
     flushReadyRenderers.delete(contents);
+    forgetPage(contents);
   });
 
   // The shell owns the title (the open project's name, which macOS lists in the
@@ -478,17 +446,16 @@ function createWindow(cascadeFrom?: BrowserWindow): BrowserWindow {
   win.on("page-title-updated", (event) => event.preventDefault());
 
   // A reload tears down the listener the renderer registered; make it re-announce,
-  // and forget the project (with the undo history Edit › Undo / Redo name, and
-  // the editor the Clip menu acts on) until the new page reports them. Commands
-  // still queued for a page that never got to run them are kept for the next one.
+  // and forget the project and what the page told the menus (its undo steps,
+  // its Clip items, where its keys go) until the new page reports them.
+  // Commands still queued for a page that never got to run them are kept for
+  // the next one.
   contents.on("did-start-navigation", (event) => {
     if (event.isSameDocument || !event.isMainFrame) return;
     readyRenderers.delete(contents);
     flushReadyRenderers.delete(contents);
     activeProjects.delete(contents);
-    editLabels.delete(contents);
-    editorReady.delete(contents);
-    refreshProjectMenu();
+    forgetPage(contents);
     if (!win.isDestroyed()) win.setTitle(APP_TITLE);
   });
 
@@ -562,36 +529,10 @@ if (!gotLock) {
   ipcMain.on("ui:set-locale", (_event, value: unknown) => {
     if (!isDesktopLocale(value)) return;
     setDesktopLocale(value);
-    buildAppMenu();
+    refreshAppMenu();
   });
-  // What undo and redo would do in a window, for Edit › Undo / Redo's names.
-  ipcMain.on("menu:edit-labels", (event, value: unknown) => {
-    const labels = parseEditLabels(value);
-    if (!labels) return;
-    editLabels.set(event.sender, labels);
-    if (preferredWindow()?.webContents === event.sender) buildAppMenu();
-  });
-  // Whether a window's editor has a project ready to edit (saved or not: a
-  // first save can fail), for the Clip menu.
-  ipcMain.on("menu:editor-ready", (event, value: unknown) => {
-    if (typeof value !== "boolean") return;
-    if (value) editorReady.add(event.sender);
-    else editorReady.delete(event.sender);
-    if (preferredWindow()?.webContents === event.sender) buildAppMenu();
-  });
-  // The saved projects live in the renderer's IndexedDB; it pushes a snapshot
-  // whenever the list changes so the File menu can list them.
-  ipcMain.on("menu:set-recents", (_event, value: unknown) => {
-    if (!Array.isArray(value)) return;
-    const recents: RecentProject[] = [];
-    for (const entry of value) {
-      if (!entry || typeof entry !== "object") continue;
-      const { id, name } = entry as { id?: unknown; name?: unknown };
-      if (typeof id !== "string" || typeof name !== "string") continue;
-      recents.push({ id, name });
-    }
-    setRecentProjects(recents);
-  });
+  // What each page tells the menus, and the recent projects (see ./appMenu.ts).
+  registerAppMenuIpc();
   // Which project a window is editing (null on the home screen): titles the
   // window and routes "open project X" to the window that already has X.
   ipcMain.on("window:set-project", (event, value: unknown) => {
@@ -672,17 +613,12 @@ if (!gotLock) {
       await clearCachesIfUpdated();
       registerAppProtocol();
     }
-    buildAppMenu({
-      install: (template) => Menu.setApplicationMenu(Menu.buildFromTemplate(template)),
-      appName: app.name,
+    installAppMenu({
       dispatch: dispatchMenuCommand,
       newWindow: () => openWindow(null),
-      hasWindow: () => preferredWindow() !== undefined,
       canExportProject: focusedWindowHasProject,
-      canEditClips: focusedEditorReady,
-      editLabels: focusedEditLabels,
+      preferredWindow,
     });
-    app.on("browser-window-focus", refreshProjectMenu);
     createWindow();
     // Installing quits the app itself (and on macOS closes the windows before
     // before-quit can hold anything), so the windows save first.

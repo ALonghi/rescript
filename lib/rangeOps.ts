@@ -388,7 +388,8 @@ export function rangeSpeed(s: RangeEditState, range: TrackRange, rate: number): 
     }
     changed = true;
     const { start, rate: was } = i.fill;
-    const src = (offset: number) => start + offset * was;
+    // Its own ends where the range reaches them, as they are: not an offset times a speed, a bit off.
+    const src = (offset: number) => (offset <= EPS ? start : offset >= i.duration - EPS ? i.fill.end : start + offset * was);
     const pieces: Array<[number, number, number]> = [];
     if (c.from > EPS && src(c.from) - start >= MIN_COPY_S) pieces.push([start, src(c.from), was]);
     pieces.push([src(c.from), src(c.to), target]);

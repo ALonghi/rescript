@@ -1,15 +1,16 @@
 /**
  * The insertions slice of the editor store: pauses and copies added to the
  * edit (lib/insertions.ts), the one selected, and the actions that add,
- * resize, re-trim and remove them. They're edits: undoable (part of every snapshot), saved, and a
- * drag that resizes one is one undo step. The history carries the markers
- * and the playhead inside one that changes (lib/store/history.ts): out of one
- * that's gone, within one that's shorter, and in a copy re-trimmed on the
- * second of the recording they mark.
+ * resize, re-trim, split, join and remove them. They're edits: undoable
+ * (part of every snapshot), saved, and a drag that resizes one is one undo
+ * step. The history carries the markers and the playhead inside one that
+ * changes (lib/store/history.ts): out of one that's gone, within one that's
+ * shorter, in a copy re-trimmed on the second of the recording they mark,
+ * and into the half of a split (lib/insertionSplit.ts) that plays it.
  */
 import type { StateCreator } from "zustand";
 import type { EditorState } from "@/lib/store";
-import { intoPieces } from "../insertionCarry";
+import { carryRange, intoPieces, type Carry } from "../insertionCarry";
 import {
   clampPauseDuration,
   DEFAULT_PAUSE_S,
@@ -19,7 +20,9 @@ import {
   normalizeInsertions,
   withRange,
 } from "../insertions";
+import { joinInsertions, splitInsertion } from "../insertionSplit";
 import { carryMarkers } from "../markers";
+import { coversInsertion, insertionRange, type TrackAnchor } from "../trackRange";
 import type { Insertion, Marker } from "../types";
 import { commitEdit, gestureOrigin, type EditLabel } from "./history";
 import type { PlaybackSlice } from "./playbackSlice";
@@ -34,10 +37,11 @@ export interface InsertionsSlice {
   selectedInsertionId: number | null;
   /**
    * Add a pause of `duration` seconds at `at` (original time), or lengthen the
-   * one already there, and select it. Returns its id (null when `at` isn't a
+   * one already there (pause `into`, when given: the half of a split one the
+   * playhead is in), and select it. Returns its id (null when `at` isn't a
    * usable time). One undo step, or part of the open gesture's.
    */
-  addPause: (at: number, duration?: number) => number | null;
+  addPause: (at: number, duration?: number, into?: number) => number | null;
   /** Set a pause's length, snapped and clamped to the limits. */
   setPauseDuration: (id: number, duration: number) => void;
   /**
@@ -46,6 +50,17 @@ export interface InsertionsSlice {
    * `MIN_COPY_S` long.
    */
   setCopySource: (id: number, start: number, end: number) => void;
+  /**
+   * Split pause or copy `id` `offset` seconds into it, as S splits a clip:
+   * two halves that play what it did (lib/insertionSplit.ts). One undo step;
+   * the playhead and markers stay where they were. A copy selected whole is
+   * its first half after, as a split clip's first part stays selected.
+   * Returns whether it split (not within the shortest a half can be of its
+   * ends).
+   */
+  splitInsertion: (id: number, offset: number) => boolean;
+  /** Join a split's halves back into one: `secondId` into `firstId`, the one it plays right after. One undo step. */
+  joinInsertions: (firstId: number, secondId: number) => boolean;
   removeInsertion: (id: number) => void;
   /** Select a pause (null clears it); selecting one clears every other selection. */
   selectInsertion: (id: number | null) => void;
@@ -88,19 +103,22 @@ export function createInsertionsSlice(
     set: (partial: Partial<EditorState>) => void,
     insertions: Insertion[],
     label: EditLabel,
-    extra: Partial<EditorState> = {}
+    extra: Partial<EditorState> = {},
+    carry?: Carry
   ) => {
-    set(commitEdit(get(), { insertions, ...extra }, label));
+    set(commitEdit(get(), { insertions, ...extra }, label, carry));
     onChange();
   };
 
   return (set, get) => ({
     ...INSERTIONS_INITIAL,
-    addPause: (at, duration = DEFAULT_PAUSE_S) => {
+    addPause: (at, duration = DEFAULT_PAUSE_S, into) => {
       const s = get();
       if (!Number.isFinite(at) || at < 0 || (s.duration > 0 && at > s.duration)) return null;
       // A pause already there grows (a copy there is left as it is: the pause goes after it).
-      const there = s.insertions.find((i) => i.fill.kind === "pause" && Math.abs(i.at - at) < SAME_POINT_S);
+      const there = s.insertions.find(
+        (i) => i.fill.kind === "pause" && (into !== undefined ? i.id === into : Math.abs(i.at - at) < SAME_POINT_S)
+      );
       if (there) {
         const grown = clampPauseDuration(there.duration + duration);
         // Already as long as a pause gets: selected, and nothing to undo.
@@ -132,7 +150,47 @@ export function createInsertionsSlice(
       const now = withRange(target, { start: lo, end: hi });
       const insertions = s.insertions.map((i) => (i.id === id ? now : i));
       const markers = draggedMarkers(s, now, insertions);
-      commit(get, set, insertions, "history.trimClip", markers ? { markers } : {});
+      // Selected whole (a drag on its edge selects it), it stays selected whole as it grows.
+      const whole = s.timeRange && coversInsertion(s.timeRange, target) ? { timeRange: insertionRange(now) } : {};
+      commit(get, set, insertions, "history.trimClip", { ...(markers ? { markers } : {}), ...whole });
+    },
+    splitInsertion: (id, offset) => {
+      const s = get();
+      const was = s.insertions.find((i) => i.id === id);
+      const split = was ? splitInsertion(s.insertions, id, offset, s.nextInsertionId) : null;
+      if (!was || !split) return false;
+      // A copy selected whole: its first half, as a split clip's first part stays selected; any other range, the same stretch.
+      const range = s.timeRange;
+      const timeRange = range && coversInsertion(range, was) ? insertionRange(split.halves[0]) : range && carryRange(range, split.carry);
+      commit(
+        get,
+        set,
+        split.insertions,
+        isCopy(was) ? "history.splitCopy" : "history.splitPause",
+        { nextInsertionId: s.nextInsertionId + 1, ...(timeRange !== range ? { timeRange } : {}) },
+        split.carry
+      );
+      return true;
+    },
+    joinInsertions: (firstId, secondId) => {
+      const s = get();
+      const join = joinInsertions(s.insertions, firstId, secondId);
+      if (!join) return false;
+      // As joining clips lets go of the clip selected: a selection in either half goes.
+      const inHalves = (a: TrackAnchor) => a.kind === "insert" && (a.id === firstId || a.id === secondId);
+      const range = s.timeRange;
+      commit(
+        get,
+        set,
+        join.insertions,
+        isCopy(join.joined) ? "history.joinCopies" : "history.joinPauses",
+        {
+          ...(range && (inHalves(range.from) || inHalves(range.to)) ? { timeRange: null, selectedWordIds: [] } : {}),
+          ...(s.selectedInsertionId === firstId || s.selectedInsertionId === secondId ? { selectedInsertionId: null } : {}),
+        },
+        join.carry
+      );
+      return true;
     },
     removeInsertion: (id) => {
       const s = get();

@@ -46,6 +46,30 @@ export type ClipMenuAction =
   | "speed-2"
   | "delete";
 
+/** The key each Clip item's action is on in the editor, as an Electron accelerator. Mirrors electron/menu.ts. */
+export type ClipShortcuts = Partial<Record<ClipMenuAction, string>>;
+
+/**
+ * Where a page's keys go: into a text field; into the editor's body, where
+ * its bare-key shortcuts act; anywhere else. Mirrors electron/menu.ts.
+ */
+export type MenuFocus = "typing" | "editor" | "other";
+
+/** What a window's page tells its menus (components/desktopMenuState.ts). Mirrors electron/menu.ts. */
+export interface PageMenuState {
+  focus: MenuFocus;
+  /** The step Edit › Undo would take back, named; null when it would do nothing. */
+  undo: string | null;
+  /** The step Edit › Redo would take again, named; null when it would do nothing. */
+  redo: string | null;
+  /** The Clip items that would act now. */
+  clip: ClipMenuAction[];
+  /** The speed what the Clip items act on plays at, for Speed's tick; null when mixed or nothing would change. */
+  speed: number | null;
+  /** The key each Clip item is on in the editor. */
+  keys: ClipShortcuts;
+}
+
 /** Why a native media call didn't succeed (mirrors `MediaFailure` in electron/media.ts). */
 export type NativeMediaFailure =
   | "unavailable"
@@ -180,10 +204,8 @@ export interface RescriptDesktop {
   setUiLocale: (locale: UiLocale) => void;
   /** Publish the saved-project list (newest first) for File › Recent Projects. */
   setRecentProjects: (projects: Array<{ id: string; name: string }>) => void;
-  /** Name Edit › Undo and Redo after the steps they'd take (null: nothing to name). Older shells lack it. */
-  setEditLabels?: (labels: { undo: string | null; redo: string | null }) => void;
-  /** Whether the editor has a project ready to edit, saved or not, for the Clip menu. Older shells lack it. */
-  setEditorReady?: (ready: boolean) => void;
+  /** Tell the menus what this page shows them (null: nothing; the shell forgets it). Older shells lack it. */
+  setMenuState?: (state: PageMenuState | null) => void;
   /**
    * Tell the main process which project this window is editing (null on the
    * home screen). Used to title the window, list it in the Window menu, and

@@ -141,7 +141,7 @@ function xmlEscape(text: string): string {
 
 /**
  * Lay out a caption export of `ranges` in `dir` (created; `dispose()` removes
- * it): an ASS script per reader of the source (lib/captionReaders.ts), the
+ * it): an ASS script per caption layer (lib/captionReaders.ts), the
  * fonts they use, and a fontconfig file that knows only those.
  * ffmpeg then runs with `dir` as its working directory, so the
  * filtergraph names the files by plain relative names whatever the temp path
@@ -194,10 +194,10 @@ async function layOutCaptionJob(
     await copyFile(join(fontsDir, file), join(fonts, file));
   }
   const scripts = captionScripts(burnIn, ranges, { unavailable });
-  const names = scripts.map((_, r) => (r === 0 ? "captions.ass" : `captions-${r}.ass`));
-  for (let r = 0; r < scripts.length; r++) {
+  const names = scripts.map((_, k) => (k === 0 ? "captions.ass" : `captions-${k}.ass`));
+  for (let k = 0; k < scripts.length; k++) {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- inside the job dir the main process just made (tempPath), never a renderer path
-    await writeFile(join(dir, names[r]), scripts[r], "utf8");
+    await writeFile(join(dir, names[k]), scripts[k], "utf8");
   }
   const config = join(dir, "fonts.conf");
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- inside the job dir the main process just made (tempPath), never a renderer path
@@ -215,7 +215,7 @@ async function layOutCaptionJob(
     "utf8"
   );
   return {
-    files: { assPath: names[0], readerAssPaths: names.slice(1), fontsDir: "fonts", displaySize: burnIn.track.frame },
+    files: { assPath: names[0], layerAssPaths: names.slice(1), fontsDir: "fonts", displaySize: burnIn.track.frame },
     cwd: dir,
     env: { FONTCONFIG_FILE: config },
     dispose,

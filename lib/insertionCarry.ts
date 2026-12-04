@@ -16,7 +16,7 @@
  */
 import { isCopy } from "./insertions";
 import type { EditSequence } from "./sequence";
-import type { PlayedPart } from "./trackRange";
+import type { PlayedPart, TrackAnchor, TrackRange } from "./trackRange";
 import type { Insertion } from "./types";
 
 const EPS = 1e-6;
@@ -41,6 +41,23 @@ export function carryEither(first: Carry, then: Carry): Carry {
     const to = first(id, offset);
     return to !== undefined ? to : then(id, offset);
   };
+}
+
+/**
+ * `range` with its ends inside pauses and copies where `carry` takes them,
+ * so a selection is the same stretch after the edit (the same range when it
+ * moves neither). An end `carry` puts back on the recording stays as it is:
+ * it reads as gone then, as one whose insertion is.
+ */
+export function carryRange(range: TrackRange, carry: Carry): TrackRange {
+  const move = (a: TrackAnchor): TrackAnchor => {
+    if (a.kind !== "insert") return a;
+    const to = carry(a.id, a.offset);
+    return to && (to.id !== a.id || to.offset !== a.offset) ? { kind: "insert", id: to.id, offset: to.offset } : a;
+  };
+  const from = move(range.from);
+  const to = move(range.to);
+  return from === range.from && to === range.to ? range : { ...range, from, to };
 }
 
 /** Points inside an insertion that isn't among `insertions` (any more): back on the recording. */

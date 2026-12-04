@@ -1,7 +1,8 @@
 /**
  * The edits the keyboard and the desktop's Clip menu make without a pointer:
  * - at the playhead: Split, Add Pause, Trim Start / End to Playhead, Add
- *   Marker (inside a pause or a copy, P and M only: there's no clip there);
+ *   Marker (inside a pause or a copy, S splits that one; there's no clip
+ *   there to trim);
  * - the selection itself: I and O set a range's ends at the playhead, X
  *   takes the clip under it, Esc lets go of whatever's selected;
  * - on the selection, or what's under the playhead when nothing is: Delete,
@@ -122,7 +123,9 @@ export function playAroundWindow(s: EditorState): PlayWindow | null {
  * Delete what's selected: a marker; a pause or copy; a cut (restore it —
  * also how cut words clicked on the timeline come back); a range (cut it,
  * or restore it when all of it is cut already); words (likewise); or a clip
- * clicked with no words. Returns whether there was a selection to act on.
+ * clicked with no words. Returns whether it did something: nothing
+ * selected, or a delete or restore that would change nothing (part of a
+ * deleted word), isn't, and leaves the key to whatever else wants it.
  */
 export function deleteSelection(s: EditorState): boolean {
   if (s.selectedMarkerId != null) {
@@ -133,10 +136,7 @@ export function deleteSelection(s: EditorState): boolean {
     s.removeInsertion(s.selectedInsertionId);
     return true;
   }
-  if (s.selectedCutIndex != null) {
-    s.restoreSelectedCut();
-    return true;
-  }
+  if (s.selectedCutIndex != null) return s.restoreSelectedCut();
   if (s.timeRange && !s.timeRange.words) {
     const clock = selectTrackClock(s);
     const span = rangeTrack(clock, s.timeRange);
@@ -144,9 +144,7 @@ export function deleteSelection(s: EditorState): boolean {
     const base = parts?.base;
     const allCut =
       !!base && parts.inserts.length === 0 && selectCuts(s).some((c) => c.start <= base.start + 1e-4 && c.end >= base.end - 1e-4);
-    if (allCut) s.restoreTimeRange();
-    else s.deleteTimeRange();
-    return true;
+    return allCut ? s.restoreTimeRange() : s.deleteTimeRange();
   }
   if (s.selectedWordIds.length > 0) {
     const cuts = getCutRanges(s.words, s.duration, s.manualCuts);
@@ -157,10 +155,7 @@ export function deleteSelection(s: EditorState): boolean {
     s.setSelectedWords([]);
     return true;
   }
-  if (s.selectedClipIndex != null) {
-    s.deleteSelectedClip();
-    return true;
-  }
+  if (s.selectedClipIndex != null) return s.deleteSelectedClip();
   return false;
 }
 

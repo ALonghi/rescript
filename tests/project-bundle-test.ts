@@ -6,6 +6,7 @@
  */
 
 import { DEFAULT_CLEANUP_SETTINGS } from "../lib/audio/cleanupSettings";
+import { MAX_VOLUME_REGIONS } from "../lib/audio/regions";
 import type { Word } from "../lib/types";
 import { CAPTION_PRESETS } from "../lib/captionStyle";
 import { createFakeIndexedDb } from "./fakeIndexedDb";
@@ -550,6 +551,23 @@ async function roundTripTests() {
   assert(relinkedRecord.mediaKind === "video", "relinked video stays video");
   assert(relinkedRecord.media.size === mediaBytes.length, "relinked media stored");
   assert(JSON.stringify(relinkedRecord.words) === JSON.stringify(record.words), "relinked words");
+
+  // A hand-made bundle with 100,000 volume regions (uncapped, the import
+  // froze the tab for 93 s) opens at once and imports the first ones.
+  {
+    const m = JSON.parse(JSON.stringify(leanOpened.manifest)) as LooseJson;
+    m.project.volumeRegions = Array.from({ length: 100_000 }, (_, i) => ({ id: i + 1, start: i / 10, end: i / 10 + 0.05, gainDb: -6, muted: false }));
+    const sink = new BlobZipSink();
+    const w = new ZipWriter(sink);
+    await w.addBytes("manifest.json", JSON.stringify(m));
+    await w.finish();
+    const t0 = performance.now();
+    const heavy = await openProjectBundle(sink.toBlob());
+    const ms = performance.now() - t0;
+    assert(heavy.manifest.project.volumeRegions?.length === MAX_VOLUME_REGIONS && ms < 2000, `opened capped, in ${ms.toFixed(0)} ms`);
+    const saved = (await getProject((await importProjectBundle(heavy, { media: renamed })).projectId))!;
+    assert(saved.volumeRegions?.length === MAX_VOLUME_REGIONS, "and imported capped");
+  }
 
   // --- Storage full ---
   {

@@ -162,11 +162,13 @@ const base: Omit<MenuState, "target"> = {
   words,
   clips,
   cuts,
+  manualCuts: [],
   sceneBoundaries: [],
   pauses: placed,
   regions: [],
   duration: DURATION,
   playhead: 1.5,
+  insertPlayhead: null,
   range: null,
   markers: [{ id: 7, name: "Intro", at: 1 }],
   clock,
@@ -190,8 +192,10 @@ const ids = (entries: MenuEntry[]) => entries.map((e) => (e.kind === "separator"
   eq(speed.options.map((o) => o.rate), [0.5, 0.75, 1, 1.25, 1.5, 2], "the presets, normal among them");
   const del = menu[menu.length - 1];
   eq(del.kind === "item" ? [del.command.type, del.shortcut, del.destructive] : null, ["range-delete", "⌫", true], "delete: ⌫");
-  // Only cut: restore only.
-  eq(ids(timelineMenu({ ...base, range: rangeBetweenTrack(5.1, 5.9), target: { kind: "range" } })), ["lengths", "add-marker", "|", "restore"], "all cut: restore");
+  // Only cut: restore only, where it brings something back. Words come back whole, so part of
+  // the deleted word (4.1–4.9 of 4–5) is nothing to restore; all of it is.
+  eq(ids(timelineMenu({ ...base, range: rangeBetweenTrack(5.1, 5.9), target: { kind: "range" } })), ["lengths", "add-marker"], "part of a deleted word: no restore");
+  eq(ids(timelineMenu({ ...base, range: rangeBetweenTrack(5, 6), target: { kind: "range" } })), ["lengths", "add-marker", "|", "restore"], "all cut: restore");
   // A copy: the range over it.
   const copyMenu = timelineMenu({ ...base, target: { kind: "copy", id: 2, offset: 0.5 } });
   eq(ids(copyMenu).slice(0, 2), ["play-range", "play-around"], "a copy plays as a range");
@@ -368,46 +372,33 @@ async function keysAsShown() {
   const { runTimelineCommand } = await import("../components/timeline/timelineCommands");
   const { contextClick } = await import("../components/timeline/useTimelinePointer");
   const { trackScale } = await import("../components/timeline/geometry");
-  const { selectCuts, selectEditClock, selectPlacedInsertions, selectPlayheadEdited, selectSequence, selectTrackClock } =
-    await import("../lib/editPlan");
+  const { selectCuts, selectPlayheadEdited, selectTrackClock } = await import("../lib/editPlan");
+  const { contextMenuState } = await import("../components/contextMenuState");
   type Target = Parameters<typeof selectTarget>[0];
   const s = () => useEditorStore.getState();
   const clipsNow = () => getClipSegments(getKeepRanges(selectCuts(s()), s().duration), s().sceneBoundaries);
-  /** The context menu for `target`, as the timeline decides it from the store (Timeline's menuEntries). */
-  const menuFor = (target: Target) => {
-    const st = s();
-    return timelineMenu({
-      target,
-      words: st.words,
-      clips: clipsNow(),
-      cuts: selectCuts(st),
-      sceneBoundaries: st.sceneBoundaries,
-      pauses: selectPlacedInsertions(st),
-      regions: st.volumeRegions,
-      duration: st.duration,
-      playhead: st.insertPlayhead ? null : st.currentTime,
-      range: st.timeRange,
-      markers: st.markers,
-      clock: selectTrackClock(st),
-      edit: selectEditClock(st),
-      editedLength: selectSequence(st).length,
-    });
-  };
+  /** The context menu for `target`, as the timeline decides it from the store (components/contextMenuState.ts). */
+  const menuFor = (target: Target) => timelineMenu(contextMenuState(s(), target));
   const item = (entries: MenuEntry[], id: string) => entries.find((e) => e.kind === "item" && e.id === id) as Extract<MenuEntry, { kind: "item" }> | undefined;
   const regions = () => s().volumeRegions.map((r) => [r.start, r.end, r.muted, !!r.bleep]);
   s().setWords(words.map((w) => ({ ...w, deleted: false })));
   useEditorStore.setState({ volumeRegions: [] });
 
-  // S inside a copy (the media's time is the source second it shows) or a pause (its point): no split elsewhere.
+  // S inside a copy (the media's time is the source second it shows) or a pause (its point): that one split there,
+  // never the recording at its source second or point.
   s().setTimeRange(baseRange({ start: 2.6, end: 3.4 }));
   assert(runClipAction("duplicate", s()), "a copy of word 3, played after it");
   const copy = s().insertions.find((i) => i.fill.kind === "range")!;
   s().seekToInsertion(copy.id, 0.4);
   near(s().currentTime, 3, "inside the copy: its source second");
-  assert(!runClipAction("split", s()) && s().sceneBoundaries.length === 0, "S in a copy: nothing split at its source");
+  assert(runClipAction("split", s()) && s().sceneBoundaries.length === 0, "S in a copy: the copy split, nothing at its source");
+  const halves = s().insertions.flatMap((i) => (i.fill.kind === "range" ? [i.fill] : []));
+  assert(halves.length === 2 && Math.abs(halves[0].end - 3) < 1e-9 && Math.abs(halves[1].start - 3) < 1e-9, "into halves either side of second 3");
+  s().undo();
   const pauseId = s().addPause(5.1, 1)!;
   s().seekToInsertion(pauseId, 0.5);
-  assert(!runClipAction("split", s()) && s().sceneBoundaries.length === 0, "S in a pause: nothing split at its point");
+  assert(runClipAction("split", s()) && s().sceneBoundaries.length === 0 && s().insertions.length === 3, "S in a pause: the pause split, nothing at its point");
+  s().undo();
   s().seekTo(1.5);
   assert(runClipAction("split", s()) && s().sceneBoundaries.some((b) => Math.abs(b.time - 1.5) < 1e-9), "S on the recording: there");
 
@@ -428,7 +419,7 @@ async function keysAsShown() {
   const scene = () => ({ scale: trackScale(selectTrackClock(s()), 100), words: s().words, clips: clipsNow(), cuts: selectCuts(s()), splits: [] });
   s().seekToInsertion(pauseId, 0.5);
   const onPause = keyboardTarget(s(), scene());
-  eq(onPause, { kind: "pause", id: pauseId }, "the pause the playhead is in");
+  eq(onPause, { kind: "pause", id: pauseId, offset: 0.5 }, "the pause the playhead is in, where it is in it");
   eq(item(menuFor(onPause), "delete-pause")?.shortcut, "⌫", "its menu shows ⌫ on Delete Pause");
   selectTarget(onPause);
   assert(deleteSelection(s()) && !s().insertions.some((i) => i.id === pauseId), "⌫: the pause goes");

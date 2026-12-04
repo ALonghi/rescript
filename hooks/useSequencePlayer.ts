@@ -5,6 +5,7 @@ import { cutRangeAt, PLAYHEAD_EPSILON_S } from "@/lib/edits";
 import { selectCuts, selectEditClock, selectSequence } from "@/lib/editPlan";
 import type { EditSequence, HoldPiece, MediaPiece } from "@/lib/sequence";
 import {
+  hiddenWake,
   holdAtRate,
   holdFrame,
   holdOffset,
@@ -12,7 +13,6 @@ import {
   nextJump,
   playheadAt,
   stepAfter,
-  wakeIn,
   windowEnd,
   type HoldClock,
   type Playhead,
@@ -126,6 +126,19 @@ function prefetch(p: PlayerState, seq: EditSequence, spot: SequenceSpot | null):
   p.parked = { slot, start: jump.start };
 }
 
+/** Edited seconds into the piece `mode` plays, at `now`: the element's time into it, or the pause's clock. */
+function offsetIn(mode: Exclude<Mode, { kind: "idle" }>, el: HTMLMediaElement, now: number): number {
+  if (mode.kind === "hold") return Math.min(holdOffset(mode.clock, now), mode.piece.length);
+  return Math.max(0, (el.currentTime - mode.piece.start) / mode.piece.rate);
+}
+
+/** Where playback has got to at `now`, in the sequence it plays (`p.seq`); null when it isn't playing one. */
+function playingSpot(p: PlayerState, now: number): SequenceSpot | null {
+  const el = shown(p);
+  const mode = p.mode;
+  return mode.kind === "idle" || !el ? null : { index: mode.index, offset: offsetIn(mode, el, now) };
+}
+
 /** Start playing (or holding) from `spot`. */
 function enter(p: PlayerState, c: Tick, spot: SequenceSpot): void {
   const el = shown(p);
@@ -156,8 +169,13 @@ function stop(p: PlayerState): void {
   useEditorStore.setState({ playing: false, playWindow: null });
 }
 
-/** The piece at `index` is over: on to what follows it. */
-function advance(p: PlayerState, c: Tick, index: number): void {
+/**
+ * The piece at `index` is over: on to what follows it. `spill` is how far
+ * (edited seconds) a pause had already held past its end; a pause that
+ * follows starts that far in, so pauses back to back (a split pause) hold
+ * exactly as long as one would, not a frame longer each.
+ */
+function advance(p: PlayerState, c: Tick, index: number, spill = 0): void {
   const { seq, rate } = c;
   const step = stepAfter(seq, index);
   if (step.kind === "end") {
@@ -167,7 +185,8 @@ function advance(p: PlayerState, c: Tick, index: number): void {
   const next = seq.pieces[step.index];
   const el = shown(p);
   if (!el || step.kind === "hold" || next.kind !== "media") {
-    enter(p, c, { index: step.index, offset: 0 });
+    const into = next.kind === "hold" ? Math.min(Math.max(0, spill), next.length) : 0;
+    enter(p, c, { index: step.index, offset: into });
     return;
   }
   if (step.kind === "continue") {
@@ -304,23 +323,30 @@ function tick(p: PlayerState, now: number): void {
     const piece = mode.piece;
     const want = c.rate * piece.rate;
     if (Math.abs(playing.playbackRate - want) > 1e-3) playing.playbackRate = want;
-    const t = playing.currentTime;
-    over = t >= piece.end - END_EPS || playing.ended;
-    offset = over ? piece.length : Math.max(0, (t - piece.start) / piece.rate);
+    over = playing.currentTime >= piece.end - END_EPS || playing.ended;
+    offset = over ? piece.length : offsetIn(mode, playing, now);
   } else {
     // The speed may have changed: the time held so far keeps the speed it ran at.
     mode.clock = holdAtRate(mode.clock, now, c.rate);
-    offset = Math.min(holdOffset(mode.clock, now), mode.piece.length);
+    offset = offsetIn(mode, playing, now);
     over = offset >= mode.piece.length;
   }
 
   // A played stretch ends here: round again, or stop (and go back), before
   // playback moves on past it, so nothing is handed over only to be undone.
-  const end = windowEnd(seq, useEditorStore.getState().playWindow, mode.piece.at + offset);
+  const win = useEditorStore.getState().playWindow;
+  const end = windowEnd(seq, win, mode.piece.at + offset);
+  // Hidden, with an end due before the next readout tick: the readout waits for it.
+  const readoutWaits =
+    document.visibilityState !== "visible" && hiddenWake(seq, { index: mode.index, offset }, c.rate, win, HIDDEN_TICK_MS).quiet;
   if (end) endWindow(p, c, end);
-  else if (over) advance(p, c, mode.index);
-  else if (mode.kind === "media") write(p, playheadAt(seq, { index: mode.index, offset }));
-  else write(p, { currentTime: holdFrame(seq, mode.index), insertPlayhead: { id: mode.piece.insertion.id, offset } });
+  // Only a pause's clock runs on past its end; media that overran showed
+  // those frames already, and the pause after it still holds its full length.
+  else if (over) advance(p, c, mode.index, mode.kind === "hold" ? holdOffset(mode.clock, now) - mode.piece.length : 0);
+  else if (!readoutWaits) {
+    if (mode.kind === "media") write(p, playheadAt(seq, { index: mode.index, offset }));
+    else write(p, { currentTime: holdFrame(seq, mode.index), insertPlayhead: { id: mode.piece.insertion.id, offset } });
+  }
 
   const after = useEditorStore.getState();
   if (after.playing) prefetch(p, seq, locate(seq, after, edit));
@@ -345,8 +371,10 @@ export type TickFollower = (now: number) => void;
  * - Play Around and Play Range (the store's `playWindow`): stopping, or
  *   going round again, at its end — the edit's end included;
  * - a hidden tab: no animation frames there, so a worker's timer wakes it at
- *   the next thing to do (lib/wakeTimer.ts), and holds run on the clock, not
- *   on frames;
+ *   the next thing to do (lib/wakeTimer.ts) — a piece's end, a played
+ *   stretch's end, else a readout tick — and holds run on the clock, not on
+ *   frames. Just before an end it leaves the readout alone, so no render is
+ *   running when the end is due (lib/sequencePlayback.ts `hiddenWake`);
  * - a retake audition, which plays the recording as it is and is left to its
  *   own skips.
  * `attach(slot)` gives each element's ref; `events` its play / pause
@@ -379,10 +407,13 @@ export function useSequencePlayer() {
         raf = requestAnimationFrame(loop);
         return;
       }
+      // From where playback is, not the readout: that waits before an end.
       const s = useEditorStore.getState();
-      const seq = selectSequence(s);
-      const spot = s.playing ? locate(seq, s, selectEditClock(s)) : null;
-      const ms = spot ? Math.min(HIDDEN_TICK_MS, wakeIn(seq, spot, s.playbackRate || 1) * 1000) : HIDDEN_TICK_MS;
+      const playingSeq = s.playing ? p.seq : null;
+      const at = playingSeq ? playingSpot(p, performance.now()) : null;
+      const seq = at && playingSeq ? playingSeq : selectSequence(s);
+      const spot = at ?? (s.playing ? locate(seq, s, selectEditClock(s)) : null);
+      const ms = spot ? hiddenWake(seq, spot, s.playbackRate || 1, s.playWindow, HIDDEN_TICK_MS).ms : HIDDEN_TICK_MS;
       cancelWake = wakeAfter(ms, () => loop(performance.now()));
     };
     const loop = (now: number) => {

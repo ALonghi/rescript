@@ -59,11 +59,13 @@ const base: Omit<MenuState, "target"> = {
   words,
   clips,
   cuts,
+  manualCuts: [],
   sceneBoundaries,
   pauses,
   regions: [],
   duration: DURATION,
   playhead: 1.5,
+  insertPlayhead: null,
   range: null,
   markers: [],
   clock: trackClock(pauses, DURATION),
@@ -80,7 +82,8 @@ const shortcuts = (entries: MenuEntry[]): Record<string, string> =>
 // --- hit-testing over a track with a pause on it ---------------------------------
 {
   eq(cuts, [{ start: 4, end: 5 }], "the cut");
-  eq(timelineTargetAt(260, "track", scene), { kind: "pause", id: 1 }, "the pause's block, in any lane");
+  const inPause = timelineTargetAt(260, "track", scene);
+  assert(inPause.kind === "pause" && inPause.id === 1 && Math.abs(inPause.offset - 0.1) < 1e-9, "the pause's block, in any lane, and how far in");
   eq(timelineTargetAt(300, "words", scene).kind, "pause", "its block in the word lane too");
   const clip = timelineTargetAt(150, "track", scene);
   assert(clip.kind === "clip" && clip.index === 0 && Math.abs(clip.time - 1.5) < 1e-9, "a clip before the pause");
@@ -95,7 +98,7 @@ const shortcuts = (entries: MenuEntry[]): Record<string, string> =>
   eq(wordChipAt(370, scene)?.id, 3, "a chip past the pause");
   const empty = timelineTargetAt(1200, "track", scene);
   assert(empty.kind === "empty", "past the end");
-  eq(targetSpanX({ kind: "pause", id: 1 }, scene), { left: 250, width: 100 }, "a pause's span");
+  eq(targetSpanX({ kind: "pause", id: 1, offset: 0 }, scene), { left: 250, width: 100 }, "a pause's span");
   eq(targetSpanX({ kind: "clip", index: 0, time: 1 }, scene), { left: 0, width: 500 }, "a clip's span (through its pause)");
 }
 
@@ -155,7 +158,12 @@ const shortcuts = (entries: MenuEntry[]): Record<string, string> =>
   const splitElsewhere = shortcuts(timelineMenu({ ...base, target: { kind: "split", id: 1, time: 7 } }));
   eq([splitAtHead.lengths, splitAtHead["play-around"], splitElsewhere.lengths, splitElsewhere["play-around"]], ["P", "⇧/", "", ""], "a split");
   eq(shortcuts(timelineMenu({ ...base, playhead: null, target: { kind: "clip", index: 0, time: 2.2 } })).lengths, "", "the playhead in a pause: P lengthens that");
-  eq(shortcuts(timelineMenu({ ...base, target: { kind: "pause", id: 1 } }))["play-around"], "⇧/", "the selected pause: ⇧/ plays around it");
+  eq(shortcuts(timelineMenu({ ...base, target: { kind: "pause", id: 1, offset: 0.5 } }))["play-around"], "⇧/", "the selected pause: ⇧/ plays around it");
+  // The retake review open: P and D are its keys (components/editorKeys.ts). P's lengths show none,
+  // Duplicate ⇧D, which still duplicates; the rest as ever.
+  const inReview = shortcuts(timelineMenu({ ...base, review: true, playhead: 2.2, target: { kind: "clip", index: 0, time: 2.2 } }));
+  eq([inReview.lengths, inReview.duplicate, inReview.split, inReview["add-marker"], inReview["delete-clip"]], ["", "⇧D", "S", "M", "⌫"], "the review's keys left out");
+  eq(shortcuts(atHead).duplicate, "D", "closed again: D");
 
   // Lengths add a pause between words, at the nearer edge.
   const lengths = clipMenu[3];
@@ -166,10 +174,18 @@ const shortcuts = (entries: MenuEntry[]): Record<string, string> =>
     { type: "add-pause", at: 0.2, seconds: 2 },
   ], "add-pause commands");
 
-  eq(ids(timelineMenu({ ...base, target: { kind: "pause", id: 1 } })), ["lengths", "|", "play-around", "|", "delete-pause"], "a pause");
-  const aroundPause = timelineMenu({ ...base, target: { kind: "pause", id: 1 } })[2];
+  const pauseMenu = timelineMenu({ ...base, target: { kind: "pause", id: 1, offset: 0.43 } });
+  eq(ids(pauseMenu), ["lengths", "|", "split", "|", "play-around", "|", "delete-pause"], "a pause");
+  const splitPause = pauseMenu[2];
+  eq(splitPause.kind === "item" ? splitPause.command : null, { type: "split-insertion", id: 1, offset: 0.45 }, "split where pressed, on the pause grid");
+  eq(shortcuts(pauseMenu).split, "", "the playhead elsewhere: no S");
+  const atPauseHead = timelineMenu({ ...base, playhead: null, insertPlayhead: { id: 1, offset: 0.43 }, target: { kind: "pause", id: 1, offset: 0.43 } });
+  const splitAtPauseHead = atPauseHead.find((e) => e.kind === "item" && e.id === "split");
+  eq(splitAtPauseHead?.kind === "item" ? [splitAtPauseHead.command, splitAtPauseHead.shortcut] : null, [{ type: "split-insertion", id: 1, offset: 0.43 }, "S"], "opened at the playhead: split there, as S does");
+  eq(ids(timelineMenu({ ...base, target: { kind: "pause", id: 1, offset: 0.05 } })).includes("split"), false, "too near its start for a half: no split");
+  const aroundPause = pauseMenu[4];
   eq(aroundPause.kind === "item" ? aroundPause.command : null, { type: "play", window: { from: 0.5, to: 5.5, loop: false, back: 2.5 } }, "around the pause: 2 s either side of it");
-  const lengthsOfPause = timelineMenu({ ...base, target: { kind: "pause", id: 1 } })[0];
+  const lengthsOfPause = pauseMenu[0];
   eq(
     lengthsOfPause.kind === "lengths" ? lengthsOfPause.options.map((o) => [o.seconds, o.current]) : [],
     [[0.5, false], [1, true], [2, false]],
@@ -187,14 +203,14 @@ const shortcuts = (entries: MenuEntry[]): Record<string, string> =>
   );
   eq(ids(timelineMenu({ ...base, target: { kind: "word", wordId: 5, time: 4.5 } })), ["restore-word"], "a cut word");
   eq(timelineMenu({ ...base, target: { kind: "empty", time: 11 } }), [], "nothing past the end");
-  eq(timelineMenu({ ...base, target: { kind: "pause", id: 99 } }), [], "a pause that's gone");
+  eq(timelineMenu({ ...base, target: { kind: "pause", id: 99, offset: 0 } }), [], "a pause that's gone");
 
   // A pause sitting on a split offers the join too.
   const onSplit = placeInsertions([pause(2, 7, 1)], cuts, DURATION);
   const splitClock = { clock: trackClock(onSplit, DURATION), edit: editClock(cuts, onSplit, NORMAL_SPEED) };
   eq(
-    ids(timelineMenu({ ...base, ...splitClock, pauses: onSplit, target: { kind: "pause", id: 2 } })),
-    ["lengths", "|", "join", "|", "play-around", "|", "delete-pause"],
+    ids(timelineMenu({ ...base, ...splitClock, pauses: onSplit, target: { kind: "pause", id: 2, offset: 0.5 } })),
+    ["lengths", "|", "split", "join", "|", "play-around", "|", "delete-pause"],
     "pause on a split"
   );
 }
@@ -273,16 +289,17 @@ const shortcuts = (entries: MenuEntry[]): Record<string, string> =>
   const s = { words, clips, pauses, cuts, sceneBoundaries, duration: DURATION, currentTime: 1.5, insertPlayhead: null };
   eq(playheadCommand("s", s), { type: "split", at: 1.5 }, "S at the playhead");
   // Inside a pause, the media's time is its point; inside a copy, the source second it shows: elsewhere in the edit.
-  eq(playheadCommand("s", { ...s, currentTime: 2.5, insertPlayhead: { id: 1 } }), null, "S in a pause or copy: nothing");
+  eq(playheadCommand("s", { ...s, currentTime: 2.5, insertPlayhead: { id: 1, offset: 0.3 } }), { type: "split-insertion", id: 1, offset: 0.3 }, "S in a pause: splits it there");
+  eq(playheadCommand("s", { ...s, currentTime: 2.5, insertPlayhead: { id: 1, offset: 0.95 } }), null, "too near its end for a half: nothing");
   eq(playheadCommand("s", { ...s, currentTime: 4 }), null, "S on a cut's edge: nothing");
   eq(playheadCommand("s", { ...s, currentTime: 7 }), null, "S on a split: nothing");
   eq(playheadCommand("p", { ...s, currentTime: 2.2 }), { type: "add-pause", at: 2.2, seconds: 1 }, "P between words");
   eq(playheadCommand("p", { ...s, currentTime: 1.2 }), { type: "add-pause", at: 1.1, seconds: 1 }, "P inside a word: its edge");
-  eq(playheadCommand("p", { ...s, insertPlayhead: { id: 1 } }), { type: "add-pause", at: 2.5, seconds: 1 }, "P in a pause lengthens it");
+  eq(playheadCommand("p", { ...s, insertPlayhead: { id: 1, offset: 0.3 } }), { type: "add-pause", at: 2.5, seconds: 1, into: 1 }, "P in a pause lengthens that one");
   eq(playheadCommand("q", s), { type: "trim", edge: "in", from: 0, to: 1.5 }, "Q");
   eq(playheadCommand("w", s), { type: "trim", edge: "out", from: 4, to: 1.5 }, "W");
   eq(playheadCommand("q", { ...s, currentTime: 4.5 }), null, "Q in a cut: nothing");
-  eq(playheadCommand("w", { ...s, insertPlayhead: { id: 1 } }), null, "W in a pause: nothing");
+  eq(playheadCommand("w", { ...s, insertPlayhead: { id: 1, offset: 0.3 } }), null, "W in a pause: nothing");
 }
 
 // --- carrying a choice out ----------------------------------------------------------------------
@@ -291,26 +308,48 @@ const shortcuts = (entries: MenuEntry[]): Record<string, string> =>
   const log =
     (name: string) =>
     (...args: unknown[]) => {
+      // A trailing argument left out and one passed as undefined are the same call.
+      while (args.length > 0 && args[args.length - 1] === undefined) args.pop();
       calls.push(`${name}(${args.map((a) => JSON.stringify(a)).join(",")})`);
       return true as never;
     };
   const actions = new Proxy({} as TimelineActions, { get: (_, key) => log(String(key)) });
   runTimelineCommand({ type: "delete-clip", index: 2 }, actions);
   runTimelineCommand({ type: "add-pause", at: 3, seconds: 2 }, actions);
+  runTimelineCommand({ type: "add-pause", at: 3, seconds: 1, into: 5 }, actions);
   runTimelineCommand({ type: "words-volume", ids: [4], change: { gainDb: 0, muted: true, bleep: true } }, actions);
   runTimelineCommand({ type: "restore-cut", index: 0 }, actions);
+  runTimelineCommand({ type: "split-insertion", id: 3, offset: 0.5 }, actions);
+  runTimelineCommand({ type: "join-insertions", first: 3, second: 9 }, actions);
   eq(
     calls,
     [
       "setSelectedClipIndex(2)",
       "deleteSelectedClip()",
       "addPause(3,2)",
+      "addPause(3,1,5)",
       'setWordsVolume([4],{"gainDb":0,"muted":true,"bleep":true})',
       "setSelectedCutIndex(0)",
       "restoreSelectedCut()",
+      "splitInsertion(3,0.5)",
+      "joinInsertions(3,9)",
     ],
     "through the store's actions"
   );
+}
+
+// --- Restore on a range: only where it brings something back ---------------------------------
+{
+  // Word 5 (4–5) is deleted. Words come back whole: part of it is nothing to restore (the store's
+  // restoreRange is null there), all of it is.
+  const part = ids(timelineMenu({ ...base, range: baseRange({ start: 4.2, end: 4.8 }), target: { kind: "range" } }));
+  assert(!part.includes("restore"), `part of a deleted word: no Restore (${part.join(" ")})`);
+  const whole = ids(timelineMenu({ ...base, range: baseRange({ start: 3.95, end: 5.05 }), target: { kind: "range" } }));
+  assert(whole.includes("restore"), `the whole word: Restore (${whole.join(" ")})`);
+  // A manual cut there comes back in part.
+  const manual = ids(timelineMenu({ ...base, manualCuts: [{ id: 1, start: 4, end: 5 }], range: baseRange({ start: 4.2, end: 4.8 }), target: { kind: "range" } }));
+  assert(manual.includes("restore"), `part of a manual cut: Restore (${manual.join(" ")})`);
+  console.log("restore on a range: ok");
 }
 
 console.log("ALL TIMELINE MENU TESTS PASSED");

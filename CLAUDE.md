@@ -181,9 +181,9 @@ composes the stages and exports only the public interface.
 These sit just under the limit. The next feature that touches one should
 extract something first instead of nudging it over:
 
-- `electron/main.ts` (743): move `app://` static serving into
-  `electron/appProtocol.ts` (`t3/project-file-export-import` is doing this),
-  or move the IPC handlers into their own module.
+- `electron/main.ts` (635): `app://` static serving went to
+  `electron/appProtocol.ts` and the application menu's window bookkeeping
+  to `electron/appMenu.ts`. The remaining IPC handlers are the next move.
 - `lib/serializeTranscript.ts` (743): `t3/captions-burn-in` moves cue building
   into `lib/captionCues.ts`, taking it to about 620. The binary document
   writers (DOCX, PDF) are the next natural move.
