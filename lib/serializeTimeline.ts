@@ -12,9 +12,13 @@
  * `.edl` are written as plain text.
  *
  * What each format carries:
- * - FCPXML: speed as a `timeMap`, pauses as gaps, markers as chapter markers.
+ * - FCPXML: speed as a `timeMap` over the media, pauses as gaps, markers as
+ *   chapter markers.
  * - Premiere / Resolve XML: speed as the Time Remap effect, pauses as gaps,
  *   markers on the sequence.
+ * - In both, a clip's frames that would show one past the picture's last
+ *   (lib/pictureEnd.ts) are one-frame clips holding its last frame, as the
+ *   render does, the clip's sound playing on under them.
  * - Reaper: speed as the item's play rate (pitch kept), pauses as gaps,
  *   markers as project markers.
  * - Blender: speed as retiming keys (sound time-stretched, its pitch kept),
@@ -49,6 +53,7 @@ import {
   spineOf,
   type FrameItem,
   type NleMarker,
+  type NleSampling,
 } from "@/lib/interchange/nleExtras";
 import { gridLengths } from "@/lib/interchange/recordGrid";
 import { isNormalRate } from "@/lib/speed";
@@ -133,9 +138,12 @@ function frameRateRational(frameRate: TimelineFrameRate) {
   return FRAME_RATES[frameRate] ?? FRAME_RATES["30"];
 }
 
-/** The edit's clips and gaps on the frame grid of `options.frameRate` (lib/interchange/nleExtras.ts). */
-function spineFor(options: TimelineExportOptions): FrameItem[] {
-  return frameSpine(options.keepRanges, frameRateRational(options.frameRate), options);
+/**
+ * The edit's clips, holds and gaps on the frame grid of `options.frameRate`, as an editor sampling the way
+ * `sampling` says shows them (lib/interchange/nleExtras.ts).
+ */
+function spineFor(options: TimelineExportOptions, sampling: NleSampling = "exact"): FrameItem[] {
+  return frameSpine(options.keepRanges, frameRateRational(options.frameRate), options, sampling);
 }
 
 /** file:// URL that NLEs can attempt to resolve; users usually relink by name. */
@@ -182,18 +190,19 @@ function timelineOf(options: TimelineExportOptions, spine: readonly FrameItem[])
   const onFrames = (frames: number) => rational(frames * fr.den, fr.num);
   const available = { startTime: ZERO, duration: onFrames(mediaFrames(duration, fr)) };
 
-  const makeClip = (clip: Extract<FrameItem, { kind: "clip" }>, index: number, kind: "video" | "audio") => ({
+  /** A clip of the media, `frames` of its source from `sourceIn`; a hold has its picture alone. */
+  const makeClip = (name: string, sourceIn: number, frames: number, kind: "video" | "audio" | "hold") => ({
     kind: "clip" as const,
-    name: `${mediaFileName} ${index + 1}`,
+    name,
     mediaReference: {
       type: "external" as const,
       name: mediaFileName,
       targetUrl: mediaFileUrl(mediaFileName, false),
-      mediaKind: kind === "video" ? ("video" as const) : ("audio" as const),
+      mediaKind: kind === "audio" ? ("audio" as const) : ("video" as const),
       availableRange: available,
       streamInfo: {
         hasVideo: withVideo,
-        hasAudio: withAudio,
+        hasAudio: withAudio && kind !== "hold",
         width,
         height,
         frameRate: fr,
@@ -201,16 +210,18 @@ function timelineOf(options: TimelineExportOptions, spine: readonly FrameItem[])
         audioChannels: withAudio ? 2 : 0,
       },
     },
-    sourceRange: { startTime: onFrames(clip.sourceIn), duration: onFrames(clip.sourceFrames) },
+    sourceRange: { startTime: onFrames(sourceIn), duration: onFrames(frames) },
   });
 
+  // The picture's clips and the holds after them; the sound's clips, each its whole place.
   const items = (kind: "video" | "audio") => {
     let clip = 0;
-    return spine.map((item) =>
-      item.kind === "clip"
-        ? makeClip(item, clip++, kind)
-        : { kind: "gap" as const, sourceRange: { startTime: ZERO, duration: onFrames(item.frames) } }
-    );
+    return spine.flatMap((item): Timeline["tracks"][number]["items"] => {
+      if (item.kind === "gap") return [{ kind: "gap" as const, sourceRange: { startTime: ZERO, duration: onFrames(item.frames) } }];
+      if (item.kind === "hold") return kind === "video" ? [makeClip(`${mediaFileName} ${clip} (held)`, item.source, 1, "hold")] : [];
+      const name = `${mediaFileName} ${++clip}`;
+      return [kind === "video" ? makeClip(name, item.sourceIn, item.sourceFrames, kind) : makeClip(name, item.sourceIn, item.soundSourceFrames, kind)];
+    });
   };
   const tracks: Timeline["tracks"] = [];
   if (withVideo) tracks.push({ kind: "video", name: "V1", items: items("video") });
@@ -266,7 +277,8 @@ export function serializeTimelineXml(
   options: TimelineExportOptions,
   format: TimelineXmlFormat
 ): string {
-  const spine = spineFor(options);
+  // FCPXML retimes through the render's own positions; FCP7 XML steps whole source frames (lib/interchange/nleExtras.ts).
+  const spine = spineFor(options, format === "fcpx" ? "exact" : "stepped");
   const timeline = timelineOf(options, spine);
   const fps = frameRateRational(options.frameRate);
   const markers = options.markers ?? [];
@@ -291,7 +303,8 @@ export function serializeTimelineXml(
   if (timeline.tracks.length > 1) {
     timeline.tracks = timeline.tracks.filter((t) => t.kind === "video");
   }
-  return addFcpxmlExtras(stripFcpxmlModDate(writeFCPXML(timeline)), spine, markers, fps, { frames: mediaFrames(options.duration, fps) });
+  const asset = { frames: mediaFrames(options.duration, fps), withAudio: options.withAudio };
+  return addFcpxmlExtras(stripFcpxmlModDate(writeFCPXML(timeline)), spine, markers, fps, asset);
 }
 
 /**

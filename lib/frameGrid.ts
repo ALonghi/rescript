@@ -34,8 +34,10 @@
  *   (lib/pictureEnd.ts), which can be before the sound does: where rounding
  *   would reach one (a frame, at most), it starts a frame earlier. No
  *   interchange file points past the picture, and no deleted frame flashes
- *   at a cut. A range that runs on past the picture's end holds its last
- *   frame. Sound alone has no picture: its grid counts every frame of the
+ *   at a cut. A clip that can't start a frame earlier (it starts in the
+ *   source's first frame) holds the picture's last frame where it would show
+ *   the one after it, and so does a range that runs on past the picture's
+ *   end. Sound alone has no picture: its grid counts every frame of the
  *   sound ({@link sourceLength}).
  *
  * Dependency-free (compiled into the Electron main process).
@@ -214,6 +216,17 @@ export function rawSourceFrame(s: Pick<GridSegment, "phase" | "speed">, j: numbe
 /** The source frame segment `s` shows at its own frame `j` (0 ≤ j < frames), the picture's last held past its end. */
 export function sourceFrameAt(grid: Pick<FrameGrid, "pictureFrames">, s: GridSegment, j: number): number {
   return Math.min(grid.pictureFrames - 1, Math.max(0, rawSourceFrame(s, j)));
+}
+
+/**
+ * Frames of segment `s` whose source frame ({@link rawSourceFrame}) is before
+ * `end`: its first ones, as its source frames never go back. With `end` the
+ * picture's frames, those that show the picture; the rest hold its last.
+ */
+export function framesBefore(s: Pick<GridSegment, "phase" | "speed" | "frames">, end: number): number {
+  const { p, q } = s.speed;
+  // ⌊(2·phase + 1 + 2jp) / 2q⌋ < end ⟺ j < (2q·end − 2·phase − 1) / 2p.
+  return Math.max(0, Math.min(s.frames, -floorDiv(-(2 * q * end - 2 * s.phase - 1), 2 * p)));
 }
 
 /** The frame a segment's pause before it holds: its first. */

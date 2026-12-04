@@ -260,6 +260,13 @@ async function main() {
     const slowedNtsc = checkPlan("NTSC: 0.5× to the end, a pause", [{ start: 0, end: 3 }, { start: 6, end: 8, rate: 0.5, holdAfter: { seconds: 0.3 } }], ntsc, 8, BOTH, ntscEnd);
     eq(slowedNtsc.strips.filter((s) => s.role === "hold").map((s) => [s.left, s.right, s.startofs]), [[211, 220, 238]], "the pause holds frame 238");
     checkPlan("240 frames under 8.01 s, 0.5× to the end", [{ start: 0, end: 3 }, { start: 7, end: 8.01, rate: 0.5 }], at30, 8.01, BOTH, 8);
+    // Nothing cut: a range from the source's first frame, which can't start a frame earlier, holds the picture's last.
+    const whole = checkPlan("NTSC: nothing cut", [{ start: 0, end: 8 }], ntsc, 8, BOTH, ntscEnd);
+    eq(whole.strips.filter((s) => s.role !== "audio").map((s) => [s.role, s.left, s.right, s.startofs]), [["video", 1, 240, 0], ["hold", 240, 241, 238]], "frames 0–238, then 238 held");
+    const wholeSlow = checkPlan("NTSC: nothing cut, at 0.5×", [{ start: 0, end: 8, rate: 0.5 }], ntsc, 8, BOTH, ntscEnd);
+    eq(wholeSlow.strips.filter((s) => s.role === "hold").map((s) => [s.left, s.right, s.startofs]), [[479, 481, 238]], "at 0.5×: 238 held twice");
+    checkPlan("240 frames under 8.02 s: nothing cut", [{ start: 0, end: 8.02 }], at30, 8.02, BOTH, 8);
+    checkPlan("240 frames under 8.02 s: nothing cut, at 0.5×", [{ start: 0, end: 8.02, rate: 0.5 }], at30, 8.02, BOTH, 8);
     const stops = checkPlan("a picture stopping 22 s before its sound", [{ start: 6, end: 10, rate: 1.5 }, { start: 12, end: 14 }, { start: 20, end: 21, rate: 0.5 }], { num: 25, den: 1 }, 30, BOTH, 8);
     // Its sped clip to the picture's end (frame 199), then that frame held: the rest of it, and the clips past the end
     // (still strips of their own: nothing of theirs moves).

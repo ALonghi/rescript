@@ -39,7 +39,7 @@
  * to, as every timeline format puts them.
  */
 import type { FrameRate, HeldRange } from "../exportArgs";
-import { floorDiv, frameGrid, lastSourceFrame, mediaFrames, sourceFrameAt, TICKS_PER_SECOND, type FrameGrid, type GridSegment } from "../frameGrid";
+import { floorDiv, frameGrid, framesBefore, lastSourceFrame, mediaFrames, sourceFrameAt, TICKS_PER_SECOND, type FrameGrid, type GridSegment } from "../frameGrid";
 import type { NleMarker } from "../interchange/nleExtras";
 import type { MediaExtent } from "../pictureEnd";
 
@@ -147,7 +147,7 @@ function videoPieces(grid: FrameGrid, s: GridSegment): Piece[] {
   const num = (j: number) => 2 * s.phase + 1 + 2 * j * p;
   const raw = (j: number) => floorDiv(num(j), 2 * q);
   // Frames showing a frame of the media (num(j) < 2q·media); the rest hold its last.
-  const shown = Math.max(0, Math.min(s.frames, ceilDiv(2 * q * media - 2 * s.phase - 1, 2 * p)));
+  const shown = framesBefore(s, media);
   if (p === q) {
     if (shown > 0) pieces.push({ kind: "play", at: clipAt, frames: shown, source: raw(0) });
   } else {

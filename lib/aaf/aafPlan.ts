@@ -25,7 +25,7 @@
  *   puts them, never past the composition's last.
  */
 import type { FrameRate, HeldRange } from "../exportArgs";
-import { floorDiv, frameGrid, mediaFrames, sourceFrameAt, type GridSegment } from "../frameGrid";
+import { floorDiv, frameGrid, framesBefore, mediaFrames, sourceFrameAt, type GridSegment } from "../frameGrid";
 import type { NleMarker } from "../interchange/nleExtras";
 import type { MediaExtent } from "../pictureEnd";
 import { aafRational, type Rational } from "./aafProperties";
@@ -116,17 +116,16 @@ export function aafPlan(ranges: readonly HeldRange[], rate: FrameRate, media: Me
     pushItem(plan.sound, { kind: "filler", length: s.lead });
     if (s.frames > 0) {
       const { p, q } = s.speed;
-      // The render's source at its frame j is ⌊(2·phase + 1 + 2jp) / 2q⌋: the frames of it before source frame `end`.
-      const before = (end: number) => Math.max(0, Math.min(s.frames, -floorDiv(-(2 * q * end - 2 * s.phase - 1), 2 * p)));
+      // The render's source at its frame j is ⌊(2·phase + 1 + 2jp) / 2q⌋.
       const at = (j: number) => floorDiv(2 * s.phase + 1 + 2 * j * p, 2 * q);
       const first = sourceFrameAt(grid, s, 0);
       // Its frames showing a frame of the picture; the rest are past its end.
-      const shown = before(pictureLength);
+      const shown = framesBefore(s, pictureLength);
       for (const item of picture(s, pictureLength, first, shown)) pushItem(plan.picture, item);
       // Its own audio at 1×, from its first frame's source (the picture's, where there's a picture): the
       // source frames its frames span (at 1×, one each), as many as its place holds and the sound has.
       const start = Math.min(soundLength - 1, at(0));
-      const audible = before(soundLength);
+      const audible = framesBefore(s, soundLength);
       const span = audible === 0 ? 0 : p === q ? audible : Math.min(soundLength - 1, at(audible - 1)) - start + 1;
       const heard = Math.min(s.frames, span);
       pushItem(plan.sound, { kind: "clip", start, length: heard });

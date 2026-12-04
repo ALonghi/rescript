@@ -7,9 +7,9 @@
  * (lib/blend/blendPlan.ts), renders the export's frames, frame for frame,
  * and mixes down the export's sound, its source within a few milliseconds.
  * Sources whose picture ends before their sound too — 239 NTSC frames under
- * 8 s, 240 frames under 8.01 s — their picture's end read as the desktop
- * reads it (lib/pictureEnd.ts): edits running to it, no frame of Blender's
- * its magenta missing-media frame.
+ * 8 s, 240 frames under 8.01 s and 8.02 s — their picture's end read as the
+ * desktop reads it (lib/pictureEnd.ts): edits running to it, nothing cut from
+ * them, no frame of Blender's its magenta missing-media frame.
  *
  * Needs `blender` (5.2+) on PATH and the native ffmpeg
  * (`bun run fetch:ffmpeg --host`); skipped without either.
@@ -39,6 +39,7 @@ interface Source {
 const AT_30: Source = { rate: { num: 30, den: 1 }, text: "30", seconds: 8 };
 const NTSC_UNDER_8: Source = { rate: { num: 30000, den: 1001 }, text: "30000/1001", seconds: 8, frames: 239 };
 const SOUND_PAST_240: Source = { rate: { num: 30, den: 1 }, text: "30", seconds: 8.01, frames: 240 };
+const SOUND_PAST_240_BY_8_02: Source = { rate: { num: 30, den: 1 }, text: "30", seconds: 8.02, frames: 240 };
 
 const scaffold = readFileSync(resolve("assets/blend/scaffold.blend"));
 globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -82,6 +83,11 @@ const EDITS: Array<{ name: string; ranges: HeldRange[]; markers: NleMarker[]; so
   { name: "NTSC, 239 frames under 8 s: to the end at 1×", ranges: [{ start: 0, end: 3 }, { start: 5, end: 8 }], markers: [{ start: 7.99, name: "End" }], source: NTSC_UNDER_8 },
   { name: "NTSC, 239 frames under 8 s: 0.5× to the end, a pause", ranges: [{ start: 0, end: 3 }, { start: 6, end: 8, rate: 0.5, holdAfter: { seconds: 0.3 } }], markers: [], source: NTSC_UNDER_8 },
   { name: "240 frames under 8.01 s: 0.5× to the end", ranges: [{ start: 0, end: 3 }, { start: 7, end: 8.01, rate: 0.5 }], markers: [], source: SOUND_PAST_240 },
+  // Nothing cut: a range from the source's first frame, which can't start a frame earlier, holds the picture's last.
+  { name: "NTSC, 239 frames under 8 s: nothing cut", ranges: [{ start: 0, end: 8 }], markers: [{ start: 7.99, name: "Held" }], source: NTSC_UNDER_8 },
+  { name: "NTSC, 239 frames under 8 s: nothing cut, at 0.5×", ranges: [{ start: 0, end: 8, rate: 0.5 }], markers: [], source: NTSC_UNDER_8 },
+  { name: "240 frames under 8.02 s: nothing cut", ranges: [{ start: 0, end: 8.02 }], markers: [], source: SOUND_PAST_240_BY_8_02 },
+  { name: "240 frames under 8.02 s: nothing cut, at 0.5×", ranges: [{ start: 0, end: 8.02, rate: 0.5 }], markers: [], source: SOUND_PAST_240_BY_8_02 },
 ];
 
 /** What Blender has loaded: its strips (with their keys' timeline frames), markers and cache. */
@@ -169,8 +175,8 @@ function keyFrames(s: BlendStripPlan, fps: number): number[] {
   return s.keys.map((k) => s.start + offset + k.frame);
 }
 
-/** Seconds as milliseconds, for the log. */
-const ms = (seconds: number) => `${(Math.abs(seconds) * 1000).toFixed(1)} ms`;
+/** Seconds as milliseconds, for the log ("–" for none read). */
+const ms = (seconds: number) => (Number.isNaN(seconds) ? "– ms" : `${(Math.abs(seconds) * 1000).toFixed(1)} ms`);
 
 /**
  * How far the sound in `file` (a mixdown of `plan`) plays from the source the
@@ -191,11 +197,12 @@ function soundOff(
   planFps: number,
   what: (s: string) => string,
   limit = 0.005,
-  probed: (g: GridSegment) => boolean = () => true
+  probed: (g: GridSegment, source: number) => boolean = () => true
 ): number {
   const ideal = (t: number): number | null => {
     const g = grid.segments.find((g) => t * TICKS_PER_SECOND >= g.at && t * TICKS_PER_SECOND < g.at + g.timing.ticks);
-    return g && probed(g) ? g.timing.startMs / 1000 + (g.speed.p / g.speed.q) * (t - g.at / TICKS_PER_SECOND) : null;
+    const source = g ? g.timing.startMs / 1000 + (g.speed.p / g.speed.q) * (t - g.at / TICKS_PER_SECOND) : 0;
+    return g && probed(g, source) ? source : null;
   };
   const ends = plan.strips.filter((s) => s.role === "audio").flatMap((s) => [(s.left - 1) / planFps, (s.right - 1) / planFps]);
   const seconds = (grid.frames * grid.rate.den) / grid.rate.num;
@@ -338,10 +345,15 @@ async function main() {
 
       blender(blend, MIXDOWN, join(work, "mix.wav"));
       // In an NTSC scene Blender's time stretch bends the code's levels after a whole second's jump (by about a third
-      // of a step, measured; at 30 fps not at all), which the level reading can't read through: a stretched clip's
-      // sound is timed by its jumps there (jumpsOff), as in an audio-only project.
+      // of a step, measured), which the level reading can't read through: a stretched clip's sound is timed by its
+      // jumps there (jumpsOff), as in an audio-only project. At 30 fps it bends them too, further into a long strip
+      // (16 s at 0.5×: 13 ms off from 6.1 s of source on, a few unreadable, its jumps within 6.7 ms throughout), so a
+      // stretched clip's levels are read over its first 4 s of source, its jumps over all of it. An edit with no
+      // clip read by its levels is timed by its jumps alone.
       const atOne = (g: GridSegment) => g.speed.p === g.speed.q;
-      const worst = soundOff(bin, join(work, "mix.wav"), grid, plan, FPS, what, 0.005, rate.den === 1 ? () => true : atOne);
+      const probedHere = (g: GridSegment, source: number) => atOne(g) || (rate.den === 1 && source - g.timing.startMs / 1000 < 4);
+      const levels = (probed: (g: GridSegment, source: number) => boolean) => grid.segments.some((g) => probed(g, g.timing.startMs / 1000));
+      const worst = levels(probedHere) ? soundOff(bin, join(work, "mix.wav"), grid, plan, FPS, what, 0.005, probedHere) : Number.NaN;
       // The same sound in an audio-only project, its strips on its own frames (100 fps).
       const audioRate = audioOnlyRate(ranges, seconds);
       const audioOnly = join(work, "audio.blend");
@@ -350,7 +362,7 @@ async function main() {
       blender(audioOnly, MIXDOWN, join(work, "audio.wav"));
       const audioPlan = planBlend(ranges, audioRate, { duration: seconds }, { video: false, audio: true });
       const audioGrid = frameGrid(ranges, audioRate, { duration: seconds, withVideo: false });
-      const worstAudio = soundOff(bin, join(work, "audio.wav"), audioGrid, audioPlan, audioRate.num, (s) => what(`audio only: ${s}`), 0.005, atOne);
+      const worstAudio = levels(atOne) ? soundOff(bin, join(work, "audio.wav"), audioGrid, audioPlan, audioRate.num, (s) => what(`audio only: ${s}`), 0.005, atOne) : Number.NaN;
       const jumps = jumpsOff(bin, join(work, "mix.wav"), grid, what);
       const audioJumps = jumpsOff(bin, join(work, "audio.wav"), audioGrid, (s) => what(`audio only: ${s}`));
       const wander = soundOff(bin, out.file, grid, plan, FPS, (s) => s, Infinity);

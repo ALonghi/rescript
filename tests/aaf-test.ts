@@ -71,6 +71,11 @@ const EDITS: Record<string, { ranges: HeldRange[]; media: number; pictureEnd?: n
   soundLonger: { ranges: [{ start: 0, end: 3 }, { start: 7, end: 8.01, rate: 0.5 }], media: 8.01, pictureEnd: 8, markers: [] },
   // A picture stopping at 8 s under 30 s of sound: clips past its end, one across it at 1.5×.
   pictureStops: { ranges: [{ start: 6, end: 10, rate: 1.5 }, { start: 12, end: 14 }, { start: 20, end: 21, rate: 0.5 }], media: 30, pictureEnd: 8, markers: [] },
+  // Nothing cut from them: a range from the source's first frame, which can't start a frame earlier.
+  wholeNtsc: { ranges: [{ start: 0, end: 8 }], media: 8, pictureEnd: (239 * 1001) / 30000, markers: [] },
+  wholeNtscSlow: { ranges: [{ start: 0, end: 8, rate: 0.5 }], media: 8, pictureEnd: (239 * 1001) / 30000, markers: [] },
+  whole802: { ranges: [{ start: 0, end: 8.02 }], media: 8.02, pictureEnd: 8, markers: [] },
+  whole802Slow: { ranges: [{ start: 0, end: 8.02, rate: 0.5 }], media: 8.02, pictureEnd: 8, markers: [] },
   // The review's audio project: 125.003 s, a last range running to its end (written as sound alone).
   podcast: { ranges: [{ start: 10, end: 50 }, { start: 60.0852, end: 125.003 }], media: 125.003, markers: [{ start: 41, name: "Part 2" }] },
 };
@@ -292,6 +297,13 @@ async function main() {
     // [6, 10] at 1.5×: 67 frames, the first 33 showing frames 150–199 (to 8 s), the rest and the next two clips Filler.
     eq(stops.picture.map((i) => [i.kind, i.length]), [["speed", 33], ["filler", 34 + 50 + 50]], "picture: the sped clip to the picture's end, then Filler");
     eq(stops.sound.map((i) => (i.kind === "clip" ? [i.start, i.length] : ["filler", i.length])), [[150, 67], [300, 50], [500, 25], ["filler", 25]], "sound: every clip its own, past the picture's end too");
+    // Nothing cut from the NTSC clip: 240 frames, its picture 239 of them — 0–238 then Filler, as at the picture's end
+    // anywhere; its sound all of it. At 0.5×, frames 0, 0, 1, 1, … 238, 238 over Motion Control, then two of Filler.
+    const whole = aafPlan(EDITS.wholeNtsc.ranges, RATES["29.97"], { duration: 8, pictureEnd: EDITS.wholeNtsc.pictureEnd });
+    eq([whole.picture, whole.sound], [[{ kind: "clip", start: 0, length: 239 }, { kind: "filler", length: 1 }], [{ kind: "clip", start: 0, length: 240 }]], "NTSC, nothing cut");
+    const wholeSlow = aafPlan(EDITS.wholeNtscSlow.ranges, RATES["29.97"], { duration: 8, pictureEnd: EDITS.wholeNtscSlow.pictureEnd });
+    eq(wholeSlow.picture.map((i) => [i.kind, i.length]), [["speed", 478], ["filler", 2]], "NTSC, nothing cut, at 0.5×: the picture");
+    eq(wholeSlow.sound, [{ kind: "clip", start: 0, length: 240 }, { kind: "filler", length: 240 }], "NTSC, nothing cut, at 0.5×: its sound at 1×, all of it");
     const slowedEnd = aafPlan(EDITS.slowedEnd.ranges, RATES["30"], { duration: 10 });
     eq(slowedEnd.picture.map((i) => [i.kind, i.length]), [["clip", 240], ["speed", 120]], "slowed to the media's end: retimed, all of it inside the media");
     eq(slowedEnd.sound, [{ kind: "clip", start: 0, length: 240 }, { kind: "clip", start: 240, length: 60 }, { kind: "filler", length: 60 }], "its sound at 1× to the media's end, then Filler");
@@ -402,6 +414,8 @@ async function main() {
         ["odd", "23.976", true, true],
         ["ntsc", "29.97", true, true],
         ["soundLonger", "30", true, true],
+        ["wholeNtsc", "29.97", true, true],
+        ["wholeNtscSlow", "29.97", true, true],
         ["podcast", "30", false, true],
       ];
       const files: string[] = [];
@@ -419,13 +433,13 @@ async function main() {
       eq(got.log, "", "pyaaf2 reads every file without a warning");
       for (const file of files) eq(got.files[file], want[file], `pyaaf2 reads ${file} as planned`);
       // The source's picture as long as its frames, its sound as the media; the master mob's clips of them the same.
-      const lengths = spawnSync(python, ["-c", MOB_LENGTHS, files[6], files[7], files[8]], { encoding: "utf8" });
+      const lengths = spawnSync(python, ["-c", MOB_LENGTHS, files[6], files[7], files[10]], { encoding: "utf8" });
       assert(lengths.status === 0, `pyaaf2 failed:\n${lengths.stderr.slice(-3000)}`);
       const mobs = JSON.parse(lengths.stdout);
       const both = (picture: number, sound: number) => ({ SourceMob: [["Picture", picture], ["Sound", sound]], MasterMob: [["Picture", picture], ["Sound", sound]] });
       eq(mobs[files[6]], both(239, 240), "NTSC: 239 frames of picture under 240 of sound");
       eq(mobs[files[7]], both(240, 241), "240 frames of picture under 8.01 s of sound");
-      eq(mobs[files[8]], both(3751, 3751), "sound alone: its frames, every one");
+      eq(mobs[files[10]], both(3751, 3751), "sound alone: its frames, every one");
       console.log("pyaaf2: ok");
       if (spawnSync(python, ["-c", "import opentimelineio"], { encoding: "utf8" }).status !== 0) {
         console.warn("SKIP: OpenTimelineIO not installed; its AAF read-back skipped");
@@ -436,9 +450,11 @@ async function main() {
         eq(video.items.map((i: [string, number[]]) => i[1]), [[1.5], [0.5], [], [], [0.75], [2]], "OpenTimelineIO: each clip's speed, from the offset map");
         eq(audio.items.map((i: [string, number[]]) => i[1]).flat(), [], "OpenTimelineIO: no speed on the sound");
         eq(video.markers, EDITS.speeds.markers.map((m) => m.name).sort(), "OpenTimelineIO: every marker, on the picture");
-        const read = spawnSync(python, ["-c", OTIO_RANGES, files[8]], { encoding: "utf8", maxBuffer: 1 << 26 });
-        assert(read.status === 0, `OpenTimelineIO failed:\n${read.stderr.slice(-3000)}`);
-        const [podcast] = JSON.parse(read.stdout);
+        // The held frame at the picture's end: Filler; the sound under it, all of it.
+        const held = spawnSync(python, ["-c", OTIO_RANGES, files[8], files[10]], { encoding: "utf8", maxBuffer: 1 << 26 });
+        assert(held.status === 0, `OpenTimelineIO failed:\n${held.stderr.slice(-3000)}`);
+        const [whole, podcast] = JSON.parse(held.stdout);
+        eq(whole, [["Video", [["Clip", 0, 239], ["Gap", 0, 1]]], ["Audio", [["Clip", 0, 240]]]], "OpenTimelineIO: nothing cut from the NTSC clip, its last frame Filler");
         eq(podcast, [["Audio", [["Clip", 300, 1200], ["Clip", 1803, 1948]]]], "OpenTimelineIO: sound alone, its last range from frame 1803");
         console.log("OpenTimelineIO: ok");
       }

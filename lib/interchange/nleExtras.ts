@@ -33,6 +33,11 @@
  *   the frame next to the render's on some frames, whichever way it samples
  *   (tests/nleSampling.ts models Premiere's and Resolve's): its first frame,
  *   and every one at 1× or a whole speed, the render's.
+ * - Neither points past the picture (lib/pictureEnd.ts): a clip's picture
+ *   stops where the render's frames, or an editor's sampling of whole frames,
+ *   would reach the frame after the picture's last, and one-frame clips hold
+ *   the picture's last frame for the rest of its place, as the render does,
+ *   while its sound plays on under them ({@link frameSpine}).
  *
  * A marker is on the frame its time rounds to, never past the edit's last.
  *
@@ -41,7 +46,7 @@
  * plain matching (and the tests pin the shapes this relies on).
  */
 import type { HeldRange } from "../exportArgs";
-import { floorDiv, frameGrid, mediaFrames, rawSourceFrame, TICKS_PER_SECOND, type Speed } from "../frameGrid";
+import { floorDiv, frameGrid, framesBefore, mediaFrames, rawSourceFrame, TICKS_PER_SECOND, type GridSegment, type Speed } from "../frameGrid";
 import type { MediaExtent } from "../pictureEnd";
 
 export { mediaFrames } from "../frameGrid";
@@ -77,36 +82,88 @@ export function spineOf(ranges: readonly HeldRange[]): SpineItem[] {
 /** A clip on the frame grid (see {@link FrameItem}). */
 export type FrameClip = Extract<SpineItem, { kind: "clip" }> & {
   at: number;
+  /** Frames its picture plays; "hold"s show the picture's last frame for the rest of its place. */
   frames: number;
+  /** Frames its sound plays: its whole place. */
+  soundFrames: number;
   /** First source frame it plays: the render's (lib/frameGrid.ts). */
   sourceIn: number;
-  /** Source frames it plays: as many as it takes on the timeline at 1×, that many times its speed at another. */
+  /**
+   * Source frames its picture plays from there (as many as it takes on the timeline at 1×, that many times its
+   * speed at another): never past the picture's last, but where its range runs on past it; and its sound plays,
+   * never past the media's end.
+   */
   sourceFrames: number;
+  soundSourceFrames: number;
   /** The render's source position on its first frame, (2·phase + 1) / 2q frames, and its speed p/q (lib/frameGrid.ts). */
   phase: number;
   speed: Speed;
 };
 
 /** A spine element on the frame grid: the frame it starts on and how many it plays. */
-export type FrameItem = (Extract<SpineItem, { kind: "gap" }> & { at: number; frames: number }) | FrameClip;
+export type FrameItem =
+  | (Extract<SpineItem, { kind: "gap" }> & { at: number; frames: number })
+  | FrameClip
+  /** One frame of a clip's place past its picture's end, showing the picture's last (`source`), picture alone. */
+  | { kind: "hold"; at: number; frames: 1; source: number };
+
+/**
+ * How an editor takes a clip's source frames:
+ * - `"exact"`: FCPXML's time map runs through the render's own positions
+ *   ({@link addFcpxmlExtras}), so Final Cut shows the render's frame on every
+ *   frame;
+ * - `"stepped"`: FCP7 XML has whole source frames, stepped at the clip's
+ *   speed from `in` (the render's first): Premiere shows the one at or before
+ *   each step, `in` + ⌊j·s⌋, never past the render's; Resolve the nearest,
+ *   `in` + ⌊j·s + ½⌋, up to one past it (tests/nleSampling.ts).
+ */
+export type NleSampling = "exact" | "stepped";
+
+/**
+ * Frames of segment `s` (from source frame `sourceIn`) an editor shows from
+ * the picture's `picture` frames by `sampling`, the rest of its place held on
+ * the picture's last: all of them, but where its frames run past the picture
+ * by the grid's rounding alone — its last one's source the frame after the
+ * picture's last, as when a range starting in the source's first frame can't
+ * start a frame earlier (lib/frameGrid.ts) — those before that, and with
+ * whole frames stepped from `in` those before Resolve's nearest one gets
+ * there too. A range running on past the picture's end (a video that stops
+ * before its sound) shows them all, its sound's source, as does one with none
+ * inside the picture: it starts past it.
+ */
+function shownFrames(s: GridSegment, picture: number, sourceIn: number, sampling: NleSampling): number {
+  if (rawSourceFrame(s, s.frames - 1) > picture) return s.frames;
+  let shown = framesBefore(s, picture);
+  if (sampling === "stepped") {
+    const { p, q } = s.speed;
+    // in + ⌊j·p/q + ½⌋ < picture ⟺ j < (2q·(picture − in) − q) / 2p.
+    shown = Math.min(shown, Math.max(0, -floorDiv(-(2 * q * (picture - sourceIn) - q), 2 * p)));
+  }
+  return shown > 0 ? shown : s.frames;
+}
 
 /**
  * The spine of `ranges` on the frame grid at `fps` (lib/frameGrid.ts, the
- * render's): every element where the render plays it, each clip from the
- * source frame the render starts it on — so an editor opening the file shows
- * the render's frames there. A clip carries its sound too, so its source is
- * bounded by the media's duration, not its picture's end (lib/pictureEnd.ts):
- * a clip reaching the picture's end starts a frame earlier rather than show
- * one past it, as the render does; one running on past it (a video that
- * stops before its sound) plays its sound there, and the editor shows its
- * own end of the picture where the render holds the last frame. The writers
- * are given these source spans; the extras put each element where
- * `at`/`frames` say. A pause is a gap, as long as the render holds its
- * frame. An element that rounds to no frames (a clip under half a frame
- * long, which the render shows no frame of) is left out.
+ * render's), from `media`: every element where the render plays it, each clip
+ * from the source frame the render starts it on — so an editor opening the
+ * file shows the render's frames there, by its own `sampling`. A clip's sound
+ * is bounded by the media's duration, its picture by the picture's end
+ * (lib/pictureEnd.ts). A clip reaching the picture's end starts a frame
+ * earlier rather than show one past it, as the render does, and where it
+ * can't (it starts in the source's first frame) its picture stops at its last
+ * frame inside the picture, "hold"s show that frame for the rest of its
+ * place, as the render does, and its sound plays on under them. One running
+ * on past the picture's end (a video that stops before its sound) plays its
+ * sound there, and the editor shows its own end of the picture where the
+ * render holds the last frame. Sound alone has no picture to hold. The
+ * writers are given these source spans; the extras put each element where
+ * `at`/`frames` say. A pause is a gap, as long as the render holds its frame.
+ * An element that rounds to no frames (a clip under half a frame long, which
+ * the render shows no frame of) is left out.
  */
-export function frameSpine(ranges: readonly HeldRange[], fps: Fps, media: MediaExtent): FrameItem[] {
+export function frameSpine(ranges: readonly HeldRange[], fps: Fps, media: MediaExtent, sampling: NleSampling = "exact"): FrameItem[] {
   const grid = frameGrid(ranges, fps, media);
+  const picture = grid.pictureFrames;
   const mediaEnd = mediaFrames(media.duration, fps);
   const out: FrameItem[] = [];
   const seconds = (ticks: number) => ticks / TICKS_PER_SECOND;
@@ -119,20 +176,28 @@ export function frameSpine(ranges: readonly HeldRange[], fps: Fps, media: MediaE
     const at = seconds(s.at);
     if (range.holdBefore) gap(at - timing.beforeMs / 1000, timing.beforeMs / 1000, s.frame, s.lead);
     if (s.frames > 0) {
+      const { p, q } = s.speed;
       const sourceIn = Math.min(mediaEnd - 1, Math.max(0, rawSourceFrame(s, 0)));
-      const span = timing.speed.p === timing.speed.q ? s.frames : Math.max(1, Math.round((s.frames * timing.speed.p) / timing.speed.q));
+      const shown = media.withVideo === false ? s.frames : shownFrames(s, picture, sourceIn, sampling);
+      const span = (frames: number) => (p === q ? frames : Math.max(1, Math.round((frames * p) / q)));
+      // Its picture's source ends with the picture, but where it runs on past it with its sound.
+      const pictureEnd = media.withVideo !== false && rawSourceFrame(s, shown - 1) < picture ? picture : mediaEnd;
+      const clipAt = s.frame + s.lead;
       out.push({
         kind: "clip",
         range,
         offset: at,
         length: seconds(timing.ticks),
-        at: s.frame + s.lead,
-        frames: s.frames,
+        at: clipAt,
+        frames: shown,
+        soundFrames: s.frames,
         sourceIn,
-        sourceFrames: Math.max(1, Math.min(span, mediaEnd - sourceIn)),
+        sourceFrames: Math.max(1, Math.min(span(shown), pictureEnd - sourceIn)),
+        soundSourceFrames: Math.max(1, Math.min(span(s.frames), mediaEnd - sourceIn)),
         phase: s.phase,
         speed: s.speed,
       });
+      for (let k = shown; k < s.frames; k++) out.push({ kind: "hold", at: clipAt + k, frames: 1, source: picture - 1 });
     }
     if (range.holdAfter) gap(at + seconds(timing.ticks), timing.afterMs / 1000, s.frame + s.lead + s.frames, s.hold);
   }
@@ -216,7 +281,7 @@ function retimedStart(item: FrameClip): number {
  * editor can extend the clip's in and out points into the media, and every
  * frame between is the render's. Final Cut's own maps end on the asset's end
  * too, at whatever time that falls on. A clip running to the media's end can
- * have its out point up to a frame of its speed later: the map
+ * have its out point (its sound's) up to a frame of its speed later: the map
  * holds the asset's end from there to it, past its last frame's start, so no
  * frame it shows changes, and no value is past the asset's end.
  */
@@ -225,7 +290,7 @@ function fcpTimeMap(item: FrameClip, local: number, assetFrames: number, fps: Fp
   // 2q × the source position at local time 0: never below zero, by `local`.
   const from = 2 * item.phase + 1 - 2 * local * p;
   const point = (time: string, value: string) => `  <timept time="${time}" value="${value}" interp="linear"/>`;
-  const out = local + item.frames;
+  const out = local + item.soundFrames;
   // The line reaches the asset's end at local time (2q·assetFrames − from) / 2p.
   const reach = 2 * q * assetFrames - from;
   const points = [point("0s", fcpSourceTime(from, 2 * q, fps))];
@@ -240,13 +305,14 @@ function fcpTimeMap(item: FrameClip, local: number, assetFrames: number, fps: Fp
 }
 
 /**
- * `tag` (an element's opening tag) with its `name` attribute set to `value`.
- * The writers escape every value, so a `"` only ever closes one.
+ * `tag` (an element's opening tag, without its end) with its `name`
+ * attribute set to `value`, added at its end if it has none. The writers
+ * escape every value, so a `"` only ever closes one.
  */
-function withAttribute(tag: string, name: "offset" | "duration" | "start", value: string): string {
+function withAttribute(tag: string, name: "offset" | "duration" | "start" | "audioStart" | "audioDuration" | "srcEnable", value: string): string {
   const key = ` ${name}="`;
   const at = tag.indexOf(key);
-  if (at < 0) return tag;
+  if (at < 0) return `${tag}${key}${value}"`;
   const from = at + key.length;
   return tag.slice(0, from) + value + tag.slice(tag.indexOf('"', from));
 }
@@ -266,14 +332,18 @@ function markersByItem(spine: readonly FrameItem[], markers: readonly NleMarker[
   return byItem;
 }
 
-/** The asset an FCPXML document's clips play: its frames (as its `duration` says). */
+/** The asset an FCPXML document's clips play: its frames (as its `duration` says), and whether it has sound. */
 export interface FcpAsset {
   frames: number;
+  withAudio: boolean;
 }
 
 /**
  * Place, retime and mark an FCPXML document written from `spine` (one
- * primary spine of asset-clips and gaps, in its order) of `asset`.
+ * primary spine of asset-clips and gaps, in its order: a "hold" an
+ * asset-clip of its own) of `asset`. A clip with holds after it plays its
+ * sound on under them (a split edit: `audioStart`, `audioDuration`); each
+ * hold is its source frame, its picture alone (`srcEnable`).
  */
 export function addFcpxmlExtras(xml: string, spine: readonly FrameItem[], markers: readonly NleMarker[], fps: Fps, asset: FcpAsset): string {
   const tags = [...xml.matchAll(/<(asset-clip|gap)\b[^>]*?\/>/g)];
@@ -290,13 +360,20 @@ export function addFcpxmlExtras(xml: string, spine: readonly FrameItem[], marker
     const indent = /^[ \t]*$/.test(lead) && xml.lastIndexOf("\n", index) >= 0 ? lead : "";
     const children: string[] = [];
     let open = withAttribute(withAttribute(tag.slice(0, -2), "offset", fcpFrames(item.at, fps)), "duration", fcpFrames(item.frames, fps));
-    // Where the element's own clock starts, in frames: a clip's `start` (its first source frame at its speed), a gap's 0.
+    // Where the element's own clock starts, in frames: a clip's `start` (its first source frame at its speed), a hold's
+    // its frame, a gap's 0.
     let local = 0;
     if (item.kind === "clip") {
       const { p, q } = item.speed;
       local = p === q ? item.sourceIn : retimedStart(item);
       open = withAttribute(open, "start", fcpFrames(local, fps));
+      if (asset.withAudio && item.soundFrames > item.frames) {
+        open = withAttribute(withAttribute(open, "audioStart", fcpFrames(local, fps)), "audioDuration", fcpFrames(item.soundFrames, fps));
+      }
       if (p !== q) children.push(...fcpTimeMap(item, local, asset.frames, fps));
+    } else if (item.kind === "hold") {
+      local = item.source;
+      open = withAttribute(withAttribute(open, "start", fcpFrames(local, fps)), "srcEnable", "video");
     }
     // Each marker in the element its frame is in, on that element's own clock.
     for (const marker of marked.get(i) ?? []) {
@@ -314,23 +391,32 @@ export function addFcpxmlExtras(xml: string, spine: readonly FrameItem[], marker
 }
 
 /**
- * Place, retime and mark an FCP7 XML (xmeml) document written from `spine`:
- * each track's clipitems are its clips in order.
+ * Place, retime and mark an FCP7 XML (xmeml) document written from `spine`
+ * (with "stepped" sampling): a video track's clipitems are its clips and
+ * holds in order — a clip's picture, then each hold a frame of its own at
+ * 1× — and an audio track's are its clips, each its sound over its whole
+ * place.
  */
 export function addXmemlExtras(xml: string, spine: readonly FrameItem[], markers: readonly NleMarker[], fps: Fps): string {
-  const clips = spine.filter((item) => item.kind === "clip");
+  const pictures = spine.filter((item) => item.kind !== "gap");
+  const sounds = spine.filter((item) => item.kind === "clip");
   let out = xml.replace(/<track>[\s\S]*?<\/track>/g, (track) => {
+    const video = /<clipitem id="clipitem-video-/.test(track);
+    const items = video ? pictures : sounds;
     let k = 0;
     return track.replace(/<clipitem id="[^"]*">[\s\S]*?<\/clipitem>/g, (whole) => {
-      const clip = clips[k++];
+      const clip = items[k++];
       if (!clip) return whole;
       // Each first one in the clipitem is its own (its <file> follows them).
-      const item = whole
-        .replace(/<duration>\d+<\/duration>/, `<duration>${clip.frames}</duration>`)
-        .replace(/<start>\d+<\/start>/, `<start>${clip.at}</start>`)
-        .replace(/<end>\d+<\/end>/, `<end>${clip.at + clip.frames}</end>`)
-        .replace(/<in>\d+<\/in>/, `<in>${clip.sourceIn}</in>`)
-        .replace(/<out>\d+<\/out>/, `<out>${clip.sourceIn + clip.sourceFrames}</out>`);
+      const place = (frames: number, sourceIn: number, sourceFrames: number) =>
+        whole
+          .replace(/<duration>\d+<\/duration>/, `<duration>${frames}</duration>`)
+          .replace(/<start>\d+<\/start>/, `<start>${clip.at}</start>`)
+          .replace(/<end>\d+<\/end>/, `<end>${clip.at + frames}</end>`)
+          .replace(/<in>\d+<\/in>/, `<in>${sourceIn}</in>`)
+          .replace(/<out>\d+<\/out>/, `<out>${sourceIn + sourceFrames}</out>`);
+      if (clip.kind === "hold") return place(1, clip.source, 1);
+      const item = video ? place(clip.frames, clip.sourceIn, clip.sourceFrames) : place(clip.soundFrames, clip.sourceIn, clip.soundSourceFrames);
       const { p, q } = clip.speed;
       if (p === q) return item;
       const indent = /\n([ \t]*)<\/clipitem>$/.exec(item)?.[1] ?? "";

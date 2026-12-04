@@ -63,7 +63,7 @@ import {
   type Render,
 } from "./renderHarness";
 import { blenderPicture } from "./blenderRetiming";
-import { fcpClipFrames } from "./nleSampling";
+import { fcpClipFrames, xmemlVideoClips } from "./nleSampling";
 import { heardSourceTimes, makeStripeClip, shownFrames } from "./stripeClip";
 import { nativePictureEnd, pictureEndCases, wasmPictureEnd } from "./pictureEndMedia";
 
@@ -309,14 +309,11 @@ async function slowedLate(bin: string, render: Render, src: string, source: stri
       /** Whether the render plays source frame `from` at frame `at`. */
       const plays = (at: number, from: number) => rendered[at] === source[from];
       const options = { keepRanges: keeps, duration: 8, mediaFileName: "talk.mkv", frameRate: "25" as const, withVideo: true, withAudio };
-      const xml = serializeTimelineXml(options, "premiere");
-      const items = [...xml.matchAll(/<clipitem id="clipitem-video-\d+">([\s\S]*?)<\/clipitem>/g)];
-      eq(items.length, keeps.length, what("a clipitem per range"));
-      for (const [, body] of items) {
-        const at = Number(/<start>(\d+)<\/start>/.exec(body)![1]);
-        const from = Number(/<in>(\d+)<\/in>/.exec(body)![1]);
-        assert(plays(at, from), what(`XML: frame ${at} is source frame ${from}`));
-      }
+      // FCP7 XML: each clipitem's first frame, and a clipitem of its own for a frame Resolve's nearest whole frame
+      // would show past the media's last (the slowed copy's last: 199.75, rounded from whole frames to 200).
+      const items = xmemlVideoClips(serializeTimelineXml(options, "premiere"));
+      eq(items.filter((c) => !(c.end - c.start === 1 && c.in === 8 * FPS - 1)).length, keeps.length, what("a clipitem per range, and any held frame's"));
+      for (const c of items) assert(plays(c.start, c.in), what(`XML: frame ${c.start} is source frame ${c.in}`));
       // Final Cut, by its own sampling of each clip's time map (./nleSampling.ts): every frame the render's.
       const clips = fcpClipFrames(serializeTimelineXml(options, "fcpx"), { num: FPS, den: 1 });
       eq(clips.length, keeps.length, what("an asset-clip per range"));
@@ -545,10 +542,15 @@ const GRID_EDITS: Array<[string, HeldRange[]]> = [
   ["a pause opening the edit, and the media's end", [{ start: 3.05, end: 3.6, holdBefore: { seconds: 0.4 } }, { start: 7.25, end: 8, holdAfter: { seconds: 0.3 } }]],
 ];
 
-/** Edits running to the end of a source whose picture ends before its sound: the review's. */
+/**
+ * Edits running to the end of a source whose picture ends before its sound: the review's. Nothing cut, the range
+ * starts in the source's first frame and can't start a frame earlier: its last frames hold the picture's last.
+ */
 const END_EDITS: Array<[string, HeldRange[]]> = [
   ["to the end at 1×", [{ start: 0, end: 3 }, { start: 5, end: 8 }]],
   ["0.5× to the end, a pause after", [{ start: 0, end: 3 }, { start: 6, end: 8, rate: 0.5, holdAfter: { seconds: 0.3 } }]],
+  ["nothing cut", [{ start: 0, end: 8 }]],
+  ["nothing cut, at 0.5×", [{ start: 0, end: 8, rate: 0.5 }]],
 ];
 
 /**
@@ -557,7 +559,8 @@ const END_EDITS: Array<[string, HeldRange[]]> = [
  * source frame, every frame is stored on its own frame (none moved a frame
  * early, none left for the player to hold), both engines alike — and the
  * sound heard in the middle of each frame is from that frame (within half a
- * frame of its middle, and a little for `atempo`'s own timing at a speed).
+ * frame of its middle; at a speed, within the half frame `atempo` keeps its
+ * own time to).
  * And sources whose picture ends before their sound ({@link END_EDITS}), on
  * the grid of the picture each engine reads (lib/pictureEnd.ts): no frame
  * past its last, the last held.
@@ -569,6 +572,7 @@ async function onTheGrid(bin: string, engines: Array<[string, Render]>, dir: str
     { text: "30000/1001", rate: { num: 30000, den: 1001 }, seconds: 8, frames: 239, edits: GRID_EDITS.slice(1, 3) },
     { text: "30000/1001", rate: { num: 30000, den: 1001 }, seconds: 8, frames: 239, sound: true, edits: END_EDITS },
     { text: "30", rate: { num: 30, den: 1 }, seconds: 8.01, frames: 240, sound: true, edits: [["0.5× to the end", [{ start: 0, end: 3 }, { start: 7, end: 8.01, rate: 0.5 }]]] },
+    { text: "30", rate: { num: 30, den: 1 }, seconds: 8.02, frames: 240, sound: true, edits: [["nothing cut", [{ start: 0, end: 8.02 }]]] },
   ];
   for (const { text, rate, seconds, frames, sound, edits } of grids) {
     const fps = rate.num / rate.den;
@@ -601,18 +605,36 @@ async function onTheGrid(bin: string, engines: Array<[string, Render]>, dir: str
         const shown = shownFrames(bin, out.file, fps);
         eq(shown.frames, want, what("the grid's source frame at every frame"));
         assert(shown.stored === want.length && shown.gaps.length === 0 && shown.offGrid === 0, what(`every frame stored on its own (${shown.stored} stored, gaps ${shown.gaps}, ${shown.offGrid} off the grid)`));
-        // The sound in the middle of each frame, against the frame shown there. A clip reaching the picture's last
-        // frame starts a source frame earlier rather than show one past it (lib/frameGrid.ts): a frame further.
-        const end = grid.segments[grid.segments.length - 1];
-        const early = (k: number) => sound === true && k >= end.frame + end.lead && k < end.frame + end.lead + end.frames;
+        // The sound in the middle of each frame: the source its range's sound reaches there (its moment, in source
+        // frames), which the grid shows the frame of (a tie the frame before). A clip reaching the picture's last
+        // frame starts a source frame earlier rather than show one past it, and one that can't (it starts in the
+        // source's first) holds the picture's last frame (lib/frameGrid.ts): a frame further.
+        const momentAt = (k: number) => {
+          const s = grid.segments.find((g) => k >= g.frame + g.lead && k < g.frame + g.lead + g.frames);
+          if (!s) return null;
+          const at = (s.at * fps) / TICKS_PER_SECOND;
+          return { moment: (s.timing.startMs * fps) / 1000 + ((k + 0.5 - at) * s.speed.p) / s.speed.q, retimed: s.speed.p !== s.speed.q };
+        };
         const heard = heardSourceTimes(bin, out.file, want.map((_, k) => (k + 0.5) / fps));
         let checked = 0;
         heard.forEach((t, k) => {
           if (t === null) return;
+          const at = momentAt(k);
+          if (at?.retimed) {
+            // Through `atempo`: its moment, within the half frame its splices wander (as tests/vfr-export-test.ts has
+            // it), the picture being the grid's (above). Not read within 0.1 s of the source's whole seconds, where
+            // the time code jumps and a time stretch's window mixes both sides of it (tests/blend-render-test.ts).
+            const second = at.moment / fps;
+            if (Math.abs(second - Math.round(second)) < 0.1) return;
+            checked++;
+            assert(Math.abs(t * fps - at.moment) <= 0.5, what(`frame ${k}: the sound ${(t * fps - at.moment).toFixed(3)} frames from its moment`));
+            return;
+          }
           checked++;
+          // At 1×, against the frame shown: within half a frame of its middle, a frame further where it's ahead.
+          const ahead = at ? Math.floor(at.moment - 1e-9) - want[k] : 0;
           const off = t * fps - (shown.frames[k] + 0.5);
-          const slack = keeps.some((r) => r.rate) ? 0.1 : 0.02;
-          assert(Math.abs(off - (early(k) ? 1 : 0)) <= 0.5 + slack, what(`frame ${k}: the sound ${off.toFixed(3)} frames from the picture`));
+          assert(Math.abs(off - ahead) <= 0.5 + 0.02, what(`frame ${k}: the sound ${off.toFixed(3)} frames from the picture`));
         });
         assert(checked > want.length / 2, what(`the sound read at ${checked} of ${want.length} frames`));
         seen.push(JSON.stringify(shown.frames));

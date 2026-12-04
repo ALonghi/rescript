@@ -162,7 +162,9 @@ const FPS = { num: 25, den: 1 };
     const xml = serializeTimelineXml(late, format);
     eq(spans(xml), [[0, 1125, 0, 1125], [1125, 1625, 1125, 1375], [1625, 1750, 1375, 1500]], `${format}: the slowed clip 20 s long from 10 s of source, the rest after it`);
     assert(/<duration>1750<\/duration>[\s\S]*?<out>1750<\/out>/.test(xml.slice(0, xml.indexOf("<media>"))), `${format}: the sequence is 70 s`);
-    eq(spans(serializeTimelineXml(copy, format)), [[0, 500, 1250, 1500], [500, 2000, 0, 1500]], `${format}: a slowed copy of the source's end`);
+    // Its last frame shows source frame 1499 (1499.75): from whole frames at 50 %, Resolve takes the nearest, 1250 +
+    // 249.5 rounded, 1500, past the media's last — so that frame is a clipitem of its own, frame 1499 at 1×.
+    eq(spans(serializeTimelineXml(copy, format)), [[0, 499, 1250, 1500], [499, 500, 1499, 1500], [500, 2000, 0, 1500]], `${format}: a slowed copy of the source's end`);
     assert(readXMEML(xml).timeline.tracks.length >= 1, `${format}: reads back`);
   }
   const fcpx = serializeTimelineXml(late, "fcpx");
@@ -283,21 +285,38 @@ function edit(keepRanges: HeldRange[], frameRate: TimelineFrameRate, duration: n
     ["NTSC: 239 frames under 8 s of sound", edit([{ start: 0, end: 3 }, { start: 5, end: 8 }], "29.97", 8, ntsc), 239],
     ["NTSC: 0.5× to the end and a pause", edit([{ start: 0, end: 3 }, { start: 6, end: 8, rate: 0.5, holdAfter: { seconds: 0.3 } }], "29.97", 8, ntsc), 239],
     ["240 frames under 8.01 s, 0.5× to the end", edit([{ start: 0, end: 3 }, { start: 7, end: 8.01, rate: 0.5 }], "30", 8.01, 8), 240],
+    // The review's: nothing cut, a range from the source's first frame, which the grid can't start a frame earlier.
+    ["NTSC: nothing cut", edit([{ start: 0, end: 8 }], "29.97", 8, ntsc), 239],
+    ["NTSC: nothing cut, at 0.5×", edit([{ start: 0, end: 8, rate: 0.5 }], "29.97", 8, ntsc), 239],
+    ["240 frames under 8.02 s: nothing cut", edit([{ start: 0, end: 8.02 }], "30", 8.02, 8), 240],
+    ["240 frames under 8.02 s: nothing cut, at 0.5×", edit([{ start: 0, end: 8.02, rate: 0.5 }], "30", 8.02, 8), 240],
   ];
   for (const [name, options, frames] of ends) {
     const fps = RATES[options.frameRate];
     eq(pictureFrames(options.pictureEnd!, fps), frames, `${name}: the picture's frames`);
-    const want = gridSourceFrames(frameGrid(options.keepRanges, fps, { duration: options.pictureEnd! }));
+    const grid = frameGrid(options.keepRanges, fps, options);
+    const want = gridSourceFrames(grid);
     assert(want.every((f) => f < frames), `${name}: the render shows none past the picture's last`);
     // Before, the grid took the duration's 240 or 241 frames (mediaFrames): a clip reaching the end showed one past the picture.
     const before = (mediaFrames(options.duration, fps) * fps.den) / fps.num;
     assert(gridSourceFrames(frameGrid(options.keepRanges, fps, { duration: before })).some((f) => f >= frames), `${name}: the duration's frames reach past the picture`);
-    for (const clip of fcpClipFrames(serializeTimelineXml(options, "fcpx"), fps)) {
-      eq(clip.shown, want.slice(clip.at, clip.at + clip.frames), `${name}: FCP shows the render's frames, none past the picture's last`);
-    }
+    // FCP: every frame the render's, the held ones too; every frame of the edit on a clip.
+    const fcp = fcpClipFrames(serializeTimelineXml(options, "fcpx"), fps);
+    for (const clip of fcp) eq(clip.shown, want.slice(clip.at, clip.at + clip.frames), `${name}: FCP shows the render's frames, none past the picture's last`);
+    eq(fcp.reduce((n, c) => n + c.frames, 0), grid.frames - grid.segments.reduce((n, s) => n + s.lead + s.hold, 0), `${name}: FCP's clips cover the render's frames`);
+    // FCP7 XML: no clipitem's source past the picture, nor either editor's sampling of it; at 1× the render's frames.
     for (const format of ["premiere", "resolve"] as const) {
       const clips = xmemlVideoClips(serializeTimelineXml(options, format));
       assert(clips.every((c) => c.out <= frames), `${name}, ${format}: no clipitem's source past the picture (${clips.map((c) => c.out)})`);
+      for (const c of clips) {
+        for (let j = 0; j < c.end - c.start; j++) {
+          for (const sampling of ["floor", "nearest"] as const) {
+            const shown = xmemlFrame(c, j, sampling);
+            assert(shown < frames, `${name}, ${format}: ${sampling} sampling shows source frame ${shown} at ${c.start + j}, past the picture`);
+            if (c.speed.n === c.speed.d) eq(shown, want[c.start + j], `${name}, ${format}: at 1× the render's frame at ${c.start + j}`);
+          }
+        }
+      }
     }
     const aaf = aafPlan(options.keepRanges, fps, options, []);
     let source = 0;
@@ -306,6 +325,34 @@ function edit(keepRanges: HeldRange[], frameRate: TimelineFrameRate, duration: n
       if (item.kind === "speed") source = Math.max(source, item.start + item.sourceLength);
     }
     assert(source <= frames, `${name}: AAF: no picture past its last frame (${source})`);
+  }
+  // Nothing cut from the NTSC clip: 240 frames of edit, 239 of picture. The clip's picture runs to frame 238 and a
+  // one-frame clip holds it, its picture alone, while the clip's sound plays on under it to its end: a split edit in
+  // FCPXML, the audio clipitems over the whole place in FCP7 XML. A marker in the held frame goes on the hold.
+  {
+    const fps = RATES["29.97"];
+    const at = (frames: number) => fcpTime((frames * fps.den) / fps.num, fps);
+    const whole = { ...edit([{ start: 0, end: 8 }], "29.97", 8, ntsc), markers: [{ start: 7.99, name: "Last" }] };
+    const fcpx = serializeTimelineXml(whole, "fcpx");
+    const tags = [...fcpx.matchAll(/<asset-clip [^>]*>/g)].map((m) => m[0]);
+    eq(tags.length, 2, "FCPXML: the clip and its hold");
+    assert(tags[0].includes(`offset="0s" duration="${at(239)}" start="0s" audioStart="0s" audioDuration="${at(240)}"`), `FCPXML: the picture to frame 238, the sound to the end:\n${tags[0]}`);
+    assert(tags[1].includes(`offset="${at(239)}" duration="${at(1)}" start="${at(238)}" srcEnable="video"`), `FCPXML: frame 238 held, picture alone:\n${tags[1]}`);
+    eq(/srcEnable="video">\s*<chapter-marker start="([^"]+)"[^>]*value="Last"/.exec(fcpx)?.[1], at(238), "FCPXML: the marker on the hold, at its frame");
+    eq(readFCPXML(fcpx).timeline.tracks[0].items.map((i) => i.kind), ["clip", "clip"], "FCPXML: reads back");
+    for (const format of ["premiere", "resolve"] as const) {
+      const xml = serializeTimelineXml(whole, format);
+      eq(xmemlVideoClips(xml).map((c) => [c.start, c.end, c.in, c.out]), [[0, 239, 0, 239], [239, 240, 238, 239]], `${format}: the picture to frame 238, then frame 238 held`);
+      eq(xmemlSoundClips(xml), [[0, 240, 0, 240], [0, 240, 0, 240]], `${format}: the sound, both channels, over the whole place`);
+      assert(readXMEML(xml).timeline.tracks.length >= 1, `${format}: reads back`);
+    }
+    // At 0.5×: the render shows frames 0, 0, 1, 1, … 238, 238, then holds 238 twice. FCP takes the render's frames; from
+    // whole frames at 50 %, Resolve rounds frame 477's 238.5 up, so FCP7 XML holds from there.
+    const slow = edit([{ start: 0, end: 8, rate: 0.5 }], "29.97", 8, ntsc);
+    eq(fcpClipFrames(serializeTimelineXml(slow, "fcpx"), fps).map((c) => [c.at, c.frames]), [[0, 478], [478, 1], [479, 1]], "FCPXML at 0.5×: two frames held");
+    const slowXml = serializeTimelineXml(slow, "premiere");
+    eq(xmemlVideoClips(slowXml).map((c) => [c.start, c.end, c.in, c.out]), [[0, 477, 0, 239], [477, 478, 238, 239], [478, 479, 238, 239], [479, 480, 238, 239]], "FCP7 XML at 0.5×: three held");
+    eq(xmemlSoundClips(slowXml), [[0, 480, 0, 240], [0, 480, 0, 240]], "FCP7 XML at 0.5×: the sound over the whole place");
   }
   // A video stopping at 8 s under 30 s of sound: a clip past its end plays its own sound (from 10 s), and FCP and the
   // NLEs show their own end of the picture, where the render holds its last frame.
@@ -317,6 +364,42 @@ function edit(keepRanges: HeldRange[], frameRate: TimelineFrameRate, duration: n
   eq(pastAaf.picture, [{ kind: "clip", start: 0, length: 50 }, { kind: "filler", length: 50 }], "AAF: Filler where the picture has ended");
   eq(pastAaf.sound, [{ kind: "clip", start: 0, length: 50 }, { kind: "clip", start: 250, length: 50 }], "AAF: its sound, from 10 s");
   console.log("the picture's end: ok");
+}
+
+// --- FCP7 XML at the picture's end, every speed ---------------------------------------------------------------
+{
+  // The review's sweep: a clip to the end of a picture shorter than its sound, at fractional speeds. A clipitem's `out`
+  // ran past the picture (in 429 of 1260), and Resolve's nearest frame from whole source frames reached the frame
+  // after the picture's last (148): the clipitem now stops before either, and holds the picture's last frame.
+  let cases = 0;
+  let held = 0;
+  for (const fr of ["30", "25", "29.97"] as const) {
+    const fps = RATES[fr];
+    for (const rate of [1.5, 1.25, 1.37, 0.75, 0.63, 2.5, 3.33]) {
+      for (let k = 0; k < 60; k++) {
+        const options = edit([{ start: 0, end: 2 }, { start: 3 + k * 0.0113, end: 8, rate }], fr, 8.01, 8);
+        const frames = pictureFrames(8, fps);
+        const want = gridSourceFrames(frameGrid(options.keepRanges, fps, options));
+        cases++;
+        for (const format of ["premiere", "resolve"] as const) {
+          const clips = xmemlVideoClips(serializeTimelineXml(options, format));
+          if (format === "premiere") held += clips.length - 2;
+          for (const c of clips) {
+            assert(c.out <= frames, `${fr} fps, ${rate}×, cut-in ${k}: ${format}'s clipitem's source to ${c.out}, past the picture's ${frames} frames`);
+            for (let j = 0; j < c.end - c.start; j++) {
+              for (const sampling of ["floor", "nearest"] as const) {
+                const shown = xmemlFrame(c, j, sampling);
+                assert(shown < frames, `${fr} fps, ${rate}×, cut-in ${k}: ${format} by ${sampling} sampling shows source frame ${shown}`);
+                assert(Math.abs(shown - want[c.start + j]) <= 1, `${fr} fps, ${rate}×, cut-in ${k}: ${format} by ${sampling} sampling within one of the render's frame`);
+              }
+            }
+          }
+        }
+        for (const clip of fcpClipFrames(serializeTimelineXml(options, "fcpx"), fps)) eq(clip.shown, want.slice(clip.at, clip.at + clip.frames), `${fr} fps, ${rate}×, cut-in ${k}: FCP shows the render's frames`);
+      }
+    }
+  }
+  console.log(`FCP7 XML at the picture's end: ${cases} edits at every fractional speed, none past the picture (${held} frames held)`);
 }
 
 // --- time maps over the media ---------------------------------------------------------------------------------
