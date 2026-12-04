@@ -24,6 +24,27 @@ function splitKind(s: EditorState): "clip" | "copy" | "pause" | null {
   return s.insertions.find((i) => i.id === command.id)?.fill.kind === "range" ? "copy" : "pause";
 }
 
+/** What deleteAction last answered, and the state it answered for. */
+let lastDelete: { inputs: readonly unknown[]; action: "delete" | "restore" | null } | null = null;
+
+/**
+ * What ⌫ would do to the selection, if anything (`selectionDeleteKind`, and
+ * whether it would act: `clipMenuActs`). Worked out again only when the
+ * selection or the edit changes, not as the playhead moves: this runs on
+ * every store update, every frame while playing.
+ */
+export function deleteAction(s: EditorState): "delete" | "restore" | null {
+  const inputs = [
+    s.status, s.selectedMarkerId, s.selectedInsertionId, s.selectedCutIndex, s.selectedClipIndex, s.selectedWordIds,
+    s.timeRange, s.words, s.manualCuts, s.insertions, s.speedRegions, s.sceneBoundaries, s.duration,
+  ];
+  if (lastDelete && lastDelete.inputs.every((v, i) => v === inputs[i])) return lastDelete.action;
+  const kind = selectionDeleteKind(s);
+  const action = kind && clipMenuActs("delete", s) ? kind : null;
+  lastDelete = { inputs, action };
+  return action;
+}
+
 const SPLIT_TITLES: Record<NonNullable<ReturnType<typeof splitKind>>, MessageKey> = {
   clip: "timeline.splitTitle",
   copy: "timeline.splitCopyTitle",
@@ -43,10 +64,7 @@ export default function TimelineEditButtons({ ready }: { ready: boolean }) {
   const selectedMarker = useEditorStore((s) => s.selectedMarkerId);
   // What ⌫ would do to the selection, if it would do anything: the buttons
   // are on exactly when the key and Clip › Delete Selection act.
-  const action = useEditorStore((s) => {
-    const kind = selectionDeleteKind(s);
-    return kind && clipMenuActs("delete", s) ? kind : null;
-  });
+  const action = useEditorStore(deleteAction);
   const deleteOk = action === "delete";
   const restoreOk = action === "restore";
   const deleteTitle: MessageKey = !deleteOk

@@ -142,18 +142,39 @@ export function parsePageMenuState(value: unknown): PageMenuState | null | undef
 }
 
 /**
- * What the page said, as the keys are now. In its window, but not in the
- * page — its DevTools (their console takes letters), a sheet or native
- * panel's field: typing there, so Edit's history is the built-in roles,
- * which act on that field, and no Clip key is live.
+ * What the page said, as the keys are now. Its DevTools have them (their
+ * console takes letters): typing, so Edit's history is the built-in roles,
+ * which act there, and no Clip key is live. On macOS also anything else in
+ * its window but the page (a sheet's field). Not on Linux and Windows,
+ * where the page loses the keys to its own menu bar (Alt) and the menu's
+ * Undo has to stay the editor's.
  */
-export function withKeysWhere(page: PageMenuState, contents: { isFocused(): boolean; isDevToolsFocused(): boolean }): PageMenuState {
-  if (page.focus === "typing" || (contents.isFocused() && !contents.isDevToolsFocused())) return page;
-  return { ...page, focus: "typing" };
+export function withKeysWhere(
+  page: PageMenuState,
+  contents: { isFocused(): boolean; isDevToolsFocused(): boolean },
+  platform: NodeJS.Platform
+): PageMenuState {
+  if (page.focus === "typing") return page;
+  const elsewhere = contents.isDevToolsFocused() || (platform === "darwin" && !contents.isFocused());
+  return elsewhere ? { ...page, focus: "typing" } : page;
 }
 
-/** The menus' view where only DevTools of the app's (undocked, in their own window) have the keys: typing. */
-export const DEVTOOLS_PAGE: PageMenuState = { focus: "typing", undo: null, redo: null, clip: [], speed: null, keys: {} };
+/**
+ * The menus' view on macOS when none of the app's windows is focused but it
+ * has the keys somewhere: a sheet or panel (a Save panel's field), its
+ * DevTools in their own window. Typing: the built-in roles act there.
+ */
+export const ELSEWHERE_PAGE: PageMenuState = { focus: "typing", undo: null, redo: null, clip: [], speed: null, keys: {} };
+
+/**
+ * The page the menus are drawn for on macOS with no window of the app
+ * focused: {@link ELSEWHERE_PAGE} while it still has a window (a sheet or
+ * panel, or DevTools, has the keys), none once the last has closed (Undo
+ * and Redo off: macOS 27 leaves the built-in roles on there).
+ */
+export function unfocusedPage(windowsLeft: boolean, devToolsFocused: boolean): PageMenuState | null {
+  return windowsLeft || devToolsFocused ? ELSEWHERE_PAGE : null;
+}
 
 /**
  * How a Clip item shows the key that does it in the editor (`key`).

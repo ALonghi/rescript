@@ -21,7 +21,7 @@ import {
   type MenuCommand,
   type PageMenuState,
   type RecentProject,
-  DEVTOOLS_PAGE,
+  unfocusedPage,
   withKeysWhere,
 } from "./menu";
 
@@ -99,20 +99,38 @@ export function installAppMenu(deps: AppMenuDeps): void {
     canExportProject: deps.canExportProject,
     page: () => {
       const win = menuWindow();
-      if (!win) return webContents.getAllWebContents().some((c) => !c.isDestroyed() && c.isDevToolsFocused()) ? DEVTOOLS_PAGE : null;
+      if (!win) {
+        const windowsLeft = BrowserWindow.getAllWindows().some((w) => !w.isDestroyed());
+        const devTools = webContents.getAllWebContents().some((c) => !c.isDestroyed() && c.isDevToolsFocused());
+        return unfocusedPage(windowsLeft, devTools);
+      }
       const page = pages.get(win.webContents) ?? null;
-      return page ? withKeysWhere(page, win.webContents) : null;
+      return page ? withKeysWhere(page, win.webContents, process.platform) : null;
     },
   });
   app.on("browser-window-focus", refreshAppMenu);
   app.on("browser-window-blur", refreshAppMenu);
-  // Docked DevTools take the keys inside the same window, with no window
-  // blur and no change on the page: redraw as focus moves between them.
+  // Docked DevTools take the keys inside the same window, with no window blur
+  // and no change on the page: redraw as focus moves between them, once it
+  // has moved (rebuilding Linux's in-window menu bar inside the change, as
+  // Alt moves focus onto it, crashes Electron). Not as the page loses focus
+  // on Linux and Windows: that's the menu bar taking it, which a redraw would
+  // pull out from under the keyboard (withKeysWhere leaves it alone there).
+  const events = process.platform === "darwin" ? ["focus", "blur", "devtools-focused", "devtools-closed"] : ["focus", "devtools-focused", "devtools-closed"];
   app.on("web-contents-created", (_event, contents) => {
-    contents.on("focus", refreshAppMenu);
-    contents.on("blur", refreshAppMenu);
-    contents.on("devtools-focused", refreshAppMenu);
-    contents.on("devtools-closed", refreshAppMenu);
+    for (const event of events) contents.on(event as "focus", refreshSoon);
+  });
+}
+
+let refreshPending = false;
+
+/** Redraw the menu once focus has settled: after the event that moved it, never inside it. */
+function refreshSoon(): void {
+  if (refreshPending) return;
+  refreshPending = true;
+  setImmediate(() => {
+    refreshPending = false;
+    buildAppMenu();
   });
 }
 

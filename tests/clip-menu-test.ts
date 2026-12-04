@@ -249,6 +249,26 @@ async function main() {
     eq(selectionDeleteKind(s()), "restore", "the same range, all cut now: Restore");
     useEditorStore.setState({ timeRange: null, selectedWordIds: [] });
     eq(selectionDeleteKind(s()), null, "nothing selected: neither");
+    // The toolbar's answer (TimelineEditButtons' deleteAction) follows every selection and edit change, and
+    // costs next to nothing as the playhead moves (every frame while playing).
+    const { deleteAction } = await import("../components/timeline/TimelineEditButtons");
+    eq(deleteAction(s()), null, "toolbar: nothing selected");
+    s().setTimeRange(baseRange({ start: 8, end: 9.5 }));
+    eq(deleteAction(s()), "delete", "toolbar: a range selected");
+    s().deleteTimeRange();
+    s().setTimeRange(baseRange({ start: 8, end: 9.5 }));
+    eq(deleteAction(s()), "restore", "toolbar: the range cut");
+    s().undo();
+    s().setTimeRange(baseRange({ start: 8, end: 9.5 }));
+    eq(deleteAction(s()), "delete", "toolbar: the cut undone");
+    const t0 = performance.now();
+    for (let i = 0; i < 300; i++) {
+      useEditorStore.setState({ currentTime: 8.1 + i * 0.004 });
+      deleteAction(s());
+    }
+    const perFrame = (performance.now() - t0) / 300;
+    assert(perFrame < 0.5, `toolbar: ${perFrame.toFixed(3)} ms per playhead move`);
+    useEditorStore.setState({ timeRange: null });
     console.log("reported cases: ok");
   }
 

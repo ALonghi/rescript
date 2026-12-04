@@ -295,7 +295,10 @@ function restoredPlayhead(s: HistoryState, entry: HistoryEntry): Partial<Playhea
   const head = playheadOf(s);
   const now = s.insertPlayhead;
   if (!head || !entry.after || !samePlayhead(head, entry.after)) {
-    const through = now ? (joinedBack(s.insertions, entry.insertions, now.id) ?? splitBack(s.insertions, entry.insertions, now.id)) : undefined;
+    // Through a split only where the step really joins back or takes apart the one the playhead is in: its
+    // insertion gone (joined into the one before), or a second half the state doesn't have yet.
+    const gone = now && !entry.insertions.some((i) => i.id === now.id);
+    const through = now ? (gone ? joinedBack(s.insertions, entry.insertions, now.id) : splitBack(s.insertions, entry.insertions, now.id)) : undefined;
     return carriedPlayhead(s, entry.insertions, movesOf(s, entry.insertions, through));
   }
   const p = entry.playhead;
@@ -317,6 +320,8 @@ function splitBack(now: readonly Insertion[], then: readonly Insertion[], id: nu
   const k = then.findIndex((i) => i.id === id);
   if (!whole || k < 0) return undefined;
   const second = then.slice(k + 1).find((i) => i.at === then[k].at);
+  // A split takes apart what's whole now: its second half isn't here yet.
+  if (second && now.some((i) => i.id === second.id)) return undefined;
   const join = second ? joinInsertions(then, id, second.id) : null;
   if (!second || !join || !sameInsertion(join.joined, whole)) return undefined;
   return splitInsertion(now, id, then[k].duration, second.id)?.carry;

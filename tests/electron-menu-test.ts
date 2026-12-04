@@ -36,7 +36,8 @@ import {
   type ClipMenuAction,
   type MenuCommand,
   type PageMenuState,
-  DEVTOOLS_PAGE,
+  ELSEWHERE_PAGE,
+  unfocusedPage,
   withKeysWhere,
 } from "../electron/menu";
 
@@ -162,9 +163,9 @@ for (const platform of PLATFORMS) {
     const entry = item("Edit", label);
     assert(entry.role === undefined && entry.enabled === false && entry.accelerator === accelerator, `${platform}, no page: ${label} off`);
   }
-  // Only the app's DevTools (undocked) have the keys: the roles, for their console.
-  rebuild({ platform, page: DEVTOOLS_PAGE });
-  assert(item("Edit", "Undo").role === "undo" && item("Edit", "Redo").role === "redo", `${platform}, DevTools: the roles`);
+  // The app has the keys elsewhere (a Save sheet's field, its DevTools in their own window): the roles act there.
+  rebuild({ platform, page: ELSEWHERE_PAGE });
+  assert(item("Edit", "Undo").role === "undo" && item("Edit", "Redo").role === "redo", `${platform}, a sheet or DevTools: the roles`);
   // A text field has the keys: its own undo, as the roles do it.
   rebuild({ page: { ...PAGE, focus: "typing", undo: "Add Pause", redo: "Split Clip" } });
   assert(item("Edit", "Undo").role === "undo" && item("Edit", "Redo").role === "redo", `${platform}, typing: the roles, plainly named`);
@@ -404,11 +405,21 @@ console.log("clip keys: ok");
   // The keys as they are: docked DevTools have them (typing, its own undo), or the page hasn't.
   const at = (focused: boolean, devtools: boolean) => ({ isFocused: () => focused, isDevToolsFocused: () => devtools });
   const live = good as PageMenuState;
-  eq(withKeysWhere(live, at(true, false)), live, "the page has the keys: as it said");
-  eq(withKeysWhere(live, at(false, true)).focus, "typing", "its DevTools have them: typing, so no Clip key is live and ⌘Z is theirs");
-  eq(withKeysWhere(live, at(false, false)).focus, "typing", "neither (a sheet's field has them): typing, so the roles act on it");
-  eq(withKeysWhere({ ...live, focus: "typing" }, at(false, false)).focus, "typing", "typing stays typing");
-  eq(withKeysWhere(live, at(false, true)).undo, "Add Pause", "the rest as it said");
+  for (const platform of PLATFORMS) {
+    eq(withKeysWhere(live, at(true, false), platform), live, `${platform}: the page has the keys: as it said`);
+    eq(withKeysWhere(live, at(false, true), platform).focus, "typing", `${platform}: its DevTools have them: typing, so no Clip key is live and the undo is theirs`);
+    eq(withKeysWhere({ ...live, focus: "typing" }, at(false, false), platform).focus, "typing", `${platform}: typing stays typing`);
+    eq(withKeysWhere(live, at(false, true), platform).undo, "Add Pause", `${platform}: the rest as it said`);
+  }
+  // Neither has them: on macOS something else in the window (a sheet's field), so the roles act there; on Linux and
+  // Windows the window's own menu bar (Alt), where Edit › Undo has to stay the editor's.
+  eq(withKeysWhere(live, at(false, false), "darwin").focus, "typing", "macOS, neither: typing");
+  eq(withKeysWhere(live, at(false, false), "linux"), live, "Linux, the menu bar has them: as the page said");
+  eq(withKeysWhere(live, at(false, false), "win32"), live, "Windows: the same");
+  // macOS with no window of the app focused: a sheet or panel, or DevTools, has the keys while a window is left; none once the last closed.
+  eq(unfocusedPage(true, false), ELSEWHERE_PAGE, "a window left (a Save sheet has the keys): the roles");
+  eq(unfocusedPage(false, true), ELSEWHERE_PAGE, "only DevTools: the roles");
+  eq(unfocusedPage(false, false), null, "no window left: Undo and Redo off");
   console.log("page states at the IPC boundary: ok");
 }
 

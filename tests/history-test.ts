@@ -298,6 +298,23 @@ const empty: HistoryState = {
   e = { ...e, currentTime: 12, insertPlayhead: { id: 5, offset: 2 } };
   e = { ...e, ...undoEdit(e)! };
   near(e, 12, 5, 2, "undo an unrelated step at a pause's end: left there");
+  // Two pauses (or copies) side by side that aren't a split: a step that changes the first by the second's
+  // length doesn't make them one. The playhead moved into the second stays there.
+  const pp = (d1: number) => [p(1, d1), p(2, 1)];
+  let w: HistoryState = { ...empty, insertions: pp(1), currentTime: 3, insertPlayhead: null };
+  w = { ...w, ...commitEdit(w, { insertions: pp(2) }, "history.pauseLength") };
+  w = { ...w, ...undoEdit(w)! };
+  w = { ...w, currentTime: 3, insertPlayhead: { id: 2, offset: 0.3 } };
+  w = { ...w, ...redoEdit(w)! };
+  near(w, 3, 2, 0.3, "redo of the first's length, moved into the second: still there");
+  w = { ...w, ...undoEdit(w)! };
+  near(w, 3, 2, 0.3, "and undo again: still there");
+  const pair = (aStart: number) => [copyInsertion(1, 8, { start: aStart, end: 6 }), copyInsertion(2, 8, { start: 6, end: 8 })];
+  let c: HistoryState = { ...empty, insertions: pair(2), currentTime: 2, insertPlayhead: { id: 1, offset: 0 } };
+  c = { ...c, ...commitEdit(c, { insertions: pair(4) }, "history.trimClip") };
+  c = { ...c, currentTime: 6.5, insertPlayhead: { id: 2, offset: 0.5 } };
+  c = { ...c, ...undoEdit(c)! };
+  near(c, 6.5, 2, 0.5, "undo a head trim of the first copy, moved into the second: still on second 6.5");
   console.log("history undo after moving the playhead: ok");
 }
 

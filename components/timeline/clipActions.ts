@@ -139,7 +139,8 @@ export function selectionDeleteKind(s: EditorState): "delete" | "restore" | null
   }
   if (s.selectedWordIds.length > 0) {
     const cuts = getCutRanges(s.words, s.duration, s.manualCuts);
-    const selected = s.words.filter((w) => s.selectedWordIds.includes(w.id));
+    const ids = new Set(s.selectedWordIds);
+    const selected = s.words.filter((w) => ids.has(w.id));
     return selected.length > 0 && selected.every((w) => isWordCutOut(w, cuts)) ? "restore" : "delete";
   }
   return s.selectedClipIndex != null ? "delete" : null;
