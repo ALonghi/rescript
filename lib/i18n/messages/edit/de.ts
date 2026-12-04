@@ -82,7 +82,7 @@ export const editDe: Record<EditMessageKey, string> = {
   "export.carriesPremiere": "Geschwindigkeit wird als Zeitverzerrung übertragen, Pausen als Lücken, Marker in der Sequenz.",
   "export.carriesResolve": "Geschwindigkeit wird als Retime übertragen, Pausen als Lücken, Marker in der Timeline.",
   "export.carriesReaper": "Geschwindigkeit wird als Abspielrate jedes Items übertragen (Tonhöhe bleibt), Pausen als Lücken, Marker als Projektmarker.",
-  "export.carriesAaf": "Pausen werden als Füller übertragen. Geschwindigkeit nicht: Ein schnellerer oder langsamerer Clip behält Position und Länge und läuft mit 1×. Keine Marker.",
+  "export.carriesAaf": "Geschwindigkeit wird im Bild als Motion Control übertragen. AAF kennt keine Geschwindigkeit für Ton: Der Ton jedes Clips läuft mit 1× ab seinem Anfang. Pausen als Füller, Marker in der Timeline.",
   "export.carriesSamplitude": "Pausen werden zu Lücken. Geschwindigkeit wird nicht übertragen: Ein schnellerer oder langsamerer Clip behält Position und Länge und läuft mit 1×. Keine Marker.",
   "export.carriesBlender": "Geschwindigkeit wird als Retiming-Keys übertragen (Tonhöhe bleibt), Pausen halten das Bild, Marker als Timeline-Marker.",
 };

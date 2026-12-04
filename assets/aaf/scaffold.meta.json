@@ -1,12 +1,14 @@
 {
-  "maxClips": 64,
-  "maxFillers": 64,
   "editRate": 30,
   "markerUrl": "file:///RESCRIPT_MEDIA_PLACEHOLDER",
   "markerName": "RESCRIPT_MEDIA_PLACEHOLDER",
-  "sourceMobId": "urn:smpte:umid:060a2b34.01010105.01010f20.13000000.5fafe7d9.ba9641ba.a18f9e27.b06ee00a",
-  "masterMobId": "urn:smpte:umid:060a2b34.01010105.01010f20.13000000.b952cca0.7a224a9b.9d17d027.df574e74",
-  "compMobId": "urn:smpte:umid:060a2b34.01010105.01010f20.13000000.3ecdcdf0.391344f2.8307cca5.7164db33",
+  "comment": "RESCRIPT_MARKER",
+  "sourceMobId": "urn:smpte:umid:060a2b34.01010105.01010f20.13000000.d3508467.4dff4d10.8d4a2e68.b6dc8492",
+  "masterMobId": "urn:smpte:umid:060a2b34.01010105.01010f20.13000000.2f5a5d08.78044fee.9746d547.fdb7c7c9",
+  "compMobId": "urn:smpte:umid:060a2b34.01010105.01010f20.13000000.6f36ccf4.18864d3c.a1573a1a.303a9374",
   "masterPictureSlot": 1,
-  "masterSoundSlot": 2
+  "masterSoundSlot": 2,
+  "pictureSlot": 1,
+  "soundSlot": 2,
+  "markerSlot": 1000
 }

@@ -82,7 +82,7 @@ export const editSv: Record<EditMessageKey, string> = {
   "export.carriesPremiere": "Hastighet följer med som Time Remap, pauser som luckor, markörer i sekvensen.",
   "export.carriesResolve": "Hastighet följer med som Retime, pauser som luckor, markörer i tidslinjen.",
   "export.carriesReaper": "Hastighet följer med som varje objekts uppspelningshastighet (tonhöjden behålls), pauser som luckor, markörer som projektmarkörer.",
-  "export.carriesAaf": "Pauser följer med som utfyllnad. Hastighet gör det inte: ett snabbare eller långsammare klipp behåller plats och längd och spelas i 1×. Inga markörer.",
+  "export.carriesAaf": "Hastighet följer med i bilden som Motion Control. AAF har ingen hastighet för ljud: varje klipps eget ljud spelas i 1× från början. Pauser som utfyllnad, markörer i tidslinjen.",
   "export.carriesSamplitude": "Pauser blir luckor. Hastighet följer inte med: ett snabbare eller långsammare klipp behåller plats och längd och spelas i 1×. Inga markörer.",
   "export.carriesBlender": "Hastighet följer med som retiming-nycklar (tonhöjden behålls), pauser fryser bilden, markörer som tidslinjemarkörer.",
 };

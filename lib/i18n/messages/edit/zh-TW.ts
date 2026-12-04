@@ -82,7 +82,7 @@ export const editZhTW: Record<EditMessageKey, string> = {
   "export.carriesPremiere": "速度以「時間重新對應」匯出，停頓為間隙，標記為序列標記。",
   "export.carriesResolve": "速度以「變速」匯出，停頓為間隙，標記為時間軸標記。",
   "export.carriesReaper": "速度以各項目的播放速率匯出（保持音高），停頓為間隙，標記為專案標記。",
-  "export.carriesAaf": "停頓以填充匯出。速度不匯出：變快或變慢的片段保持原位置與長度，以 1× 播放。不含標記。",
+  "export.carriesAaf": "速度以 Motion Control 匯出到畫面。AAF 沒有聲音的速度，每個片段的音訊從開頭以 1× 播放。停頓為填充，標記為時間軸標記。",
   "export.carriesSamplitude": "停頓留為間隙。速度不匯出：變快或變慢的片段保持原位置與長度，以 1× 播放。不含標記。",
   "export.carriesBlender": "速度以重新定時關鍵影格匯出（保持音高），停頓處畫面定格，標記為時間軸標記。",
 };

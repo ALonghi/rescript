@@ -329,10 +329,6 @@ export const pt: Record<MessageKey, string> = {
     "EDL do Samplitude (.edl) — também abre diretamente no Reaper.",
   "export.timelineHelpBlender":
     "Projeto de edição de vídeo do Blender (.blend, Blender 5.2+) — salve-o na mesma pasta que a mídia original.",
-  "export.aafOverCap":
-    "Esta edição tem {count} clipes; AAF admite até {max}. Use Resolve, Premiere, Final Cut, Reaper ou EDL do Samplitude.",
-  "export.aafOverPauses":
-    "Esta edição tem pausas em {count} pontos; AAF admite até {max}. Use Resolve, Premiere, Final Cut, Reaper ou EDL do Samplitude.",
   "export.preparing": "Preparando…",
   "import.reading": "Lendo transcrição…",
   "import.importing": "Importando…",

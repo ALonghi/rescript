@@ -1,37 +1,81 @@
 /**
- * Patch the vendored AAF scaffold into a composition for the current edit.
+ * Write an AAF composition of the edit (./aafPlan.ts) by patching the
+ * vendored scaffold (public/vendor/aaf/scaffold.aaf, made by
+ * scripts/generate-aaf-scaffold.py).
  *
- * The scaffold (public/vendor/aaf/scaffold.aaf) is a TopLevel CompositionMob
- * whose Picture and Sound sequences each hold 64 pre-allocated SourceClips and
- * 64 Fillers. We rewrite the clips' start/length and the fillers' length, list
- * the ones the edit uses in its component index in play order (a pause is a
- * Filler between clips; a section played again or moved is a clip anywhere),
- * swap the media URL/name (fixed-width UTF-16), and optionally retarget the
- * edit rate.
+ * The scaffold is a TopLevel CompositionMob whose tracks hold one template of
+ * each component the export writes: on the picture a SourceClip, a Filler and
+ * a Motion Control effect, on the sound a SourceClip and a Filler, on its
+ * event track a marker. An AAF object is a storage in the compound file, its
+ * properties a stream in it (./aafProperties.ts), and a track's components a
+ * vector of storages under keys its index lists. So each component the plan
+ * has is a copy of its template's storage under the next key, its values
+ * written in, and the templates are dropped. The media's name and URL are
+ * swapped in, and the edit rate retargeted.
  */
 
 import * as CFB from "cfb";
 import { mediaFrames } from "../frameGrid";
+import { freeUnusedSectors } from "./compoundFile";
+import type { AafMarker, AafPictureItem, AafPlan, AafSoundItem } from "./aafPlan";
+import {
+  auidBytes,
+  indirectRational,
+  indirectString,
+  int32,
+  int64,
+  property,
+  rational,
+  string,
+  withProperty,
+  type Rational,
+} from "./aafProperties";
 
 const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
 const SCAFFOLD_URL = `${BASE_PATH}/vendor/aaf/scaffold.aaf`;
 
 /** Must match scripts/generate-aaf-scaffold.py */
-export const AAF_MAX_CLIPS = 64;
-/** Fillers (pauses) the scaffold has room for, after the clips (storage keys 64–127). */
-export const AAF_MAX_FILLERS = 64;
-const MARKER_NAME = "RESCRIPT_MEDIA_PLACEHOLDER"; // 26 chars — keep in sync with scaffold
-const SCAFFOLD_EDIT_RATE = 30;
+const MARKER_NAME = "RESCRIPT_MEDIA_PLACEHOLDER"; // 26 chars
+const PICTURE_SLOT = 1;
+const SOUND_SLOT = 2;
 
-export type AafFrameRate =
-  | "23.976"
-  | "24"
-  | "25"
-  | "29.97"
-  | "30"
-  | "50"
-  | "59.94"
-  | "60";
+/** Where the scaffold's objects are: its mobs (source, master, composition) and the composition's tracks. */
+const MOBS = "Root Entry/Header-2/Content-3b03/Mobs-1901";
+const COMPOSITION = `${MOBS}{2}/`;
+const TRACKS = { picture: `${COMPOSITION}Slots-4403{0}/Segment-4803/`, sound: `${COMPOSITION}Slots-4403{1}/Segment-4803/`, markers: `${COMPOSITION}Slots-4403{2}/Segment-4803/` };
+
+/** Each template's class, as its storage's CLSID (the class AUID in AAF's byte order). */
+const CLASS = {
+  clip: "0101010d01010011060e2b3402060101",
+  filler: "0101010d01010009060e2b3402060101",
+  speed: "0101010d0101000a060e2b3402060101",
+  marker: "0101010d01010041060e2b3402060101",
+} as const;
+
+/** Property IDs. */
+const PID = {
+  length: 0x0202,
+  startTime: 0x1201,
+  position: 0x0601,
+  comment: 0x0602,
+  describedSlots: 0x6102,
+  definition: 0x4c01,
+  constantValue: 0x4d01,
+  pointValue: 0x1a02,
+  pointTime: 0x1a03,
+  tagName: 0x5001,
+  tagValue: 0x5003,
+  timelineEditRate: 0x4b01,
+  eventEditRate: 0x4901,
+  urlString: 0x4001,
+} as const;
+
+/** Motion Control's parameters the export writes (their ParameterDef IDs). */
+const SPEED_RATIO = auidBytes("72559a80-24d7-11d3-8a50-0050040ef7d2");
+const SPEED_MAP = auidBytes("8d56827c-847e-11d5-935a-50f857c10000");
+const SPEED_OFFSET_MAP = auidBytes("8d56827d-847e-11d5-935a-50f857c10000");
+
+export type AafFrameRate = "23.976" | "24" | "25" | "29.97" | "30" | "50" | "59.94" | "60";
 
 const FRAME_RATE_RATIONAL: Record<AafFrameRate, { num: number; den: number }> = {
   "23.976": { num: 24000, den: 1001 },
@@ -44,15 +88,9 @@ const FRAME_RATE_RATIONAL: Record<AafFrameRate, { num: number; den: number }> = 
   "60": { num: 60, den: 1 },
 };
 
-/**
- * What the composition plays, in order, in frames: media (its first source
- * frame and its length) or a pause (Filler), where the render plays them
- * (lib/serializeTimeline.ts `aafItems`).
- */
-export type AafItem = { kind: "clip"; start: number; length: number } | { kind: "filler"; length: number };
-
 export interface AafExportInput {
-  items: AafItem[];
+  /** What the composition plays (./aafPlan.ts), at `frameRate`. */
+  plan: AafPlan;
   /** Original media duration in seconds (for source length). */
   duration: number;
   mediaFileName: string;
@@ -78,17 +116,6 @@ async function loadScaffold(): Promise<ArrayBuffer> {
       });
   }
   return scaffoldPromise;
-}
-
-/** Encode a JS string as UTF-16LE without BOM. */
-function utf16le(s: string): Uint8Array {
-  const out = new Uint8Array(s.length * 2);
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    out[i * 2] = c & 0xff;
-    out[i * 2 + 1] = c >> 8;
-  }
-  return out;
 }
 
 /**
@@ -122,295 +149,210 @@ export function secondsToFrames(seconds: number, frameRate: AafFrameRate): numbe
   return Math.max(0, Math.round((seconds * num) / den));
 }
 
-function replaceUtf16InPlace(buf: Uint8Array, from: string, to: string): number {
-  if (from.length !== to.length) {
-    throw new Error("AAF in-place replace requires equal-length strings.");
-  }
-  const needle = utf16le(from);
-  const replacement = utf16le(to);
-  let hits = 0;
+/** `from` replaced by `to` (as long) wherever it is in `buf`, in UTF-16LE. */
+function replaceUtf16InPlace(buf: Uint8Array, from: string, to: string): void {
+  if (from.length !== to.length) throw new Error("AAF in-place replace requires equal-length strings.");
+  const needle = string(from).subarray(0, from.length * 2);
+  const replacement = string(to).subarray(0, to.length * 2);
   outer: for (let i = 0; i <= buf.length - needle.length; i++) {
     for (let j = 0; j < needle.length; j++) {
       if (buf[i + j] !== needle[j]) continue outer;
     }
     buf.set(replacement, i);
-    hits++;
     i += needle.length - 1;
   }
-  return hits;
 }
 
-function writeU32LE(buf: Uint8Array, offset: number, value: number): void {
-  buf[offset] = value & 0xff;
-  buf[offset + 1] = (value >> 8) & 0xff;
-  buf[offset + 2] = (value >> 16) & 0xff;
-  buf[offset + 3] = (value >> 24) & 0xff;
-}
-
-function writeI64LE(buf: Uint8Array, offset: number, value: number): void {
-  const lo = value >>> 0;
-  const hi = Math.floor(value / 0x1_0000_0000);
-  writeU32LE(buf, offset, lo);
-  writeU32LE(buf, offset + 4, hi);
-}
-
-function writeI32LE(buf: Uint8Array, offset: number, value: number): void {
-  writeU32LE(buf, offset, value >>> 0);
-}
-
-/** Parse an AAF `properties` stream and return byte offsets of SF_DATA payloads by pid. */
-function dataOffsetsByPid(props: Uint8Array): Map<number, number> {
-  if (props.length < 4 || props[0] !== 0x4c) {
-    throw new Error("Invalid AAF property stream.");
-  }
-  const entryCount = props[2] | (props[3] << 8);
-  const map = new Map<number, number>();
-  let header = 4;
-  let data = 4 + entryCount * 6;
-  for (let i = 0; i < entryCount; i++) {
-    const pid = props[header] | (props[header + 1] << 8);
-    const size = props[header + 4] | (props[header + 5] << 8);
-    map.set(pid, data);
-    header += 6;
-    data += size;
-  }
-  return map;
-}
-
-function patchClipProperties(
-  props: Uint8Array,
-  startFrames: number,
-  lengthFrames: number
-): void {
-  const offsets = dataOffsetsByPid(props);
-  const lengthOff = offsets.get(0x0202); // Length
-  const startOff = offsets.get(0x1201); // StartTime
-  if (lengthOff == null || startOff == null) {
-    throw new Error("SourceClip is missing Length/StartTime.");
-  }
-  writeI64LE(props, lengthOff, lengthFrames);
-  writeI64LE(props, startOff, startFrames);
-}
-
-/** A strong-reference vector index: these storage keys, in this order. */
-function writeComponentsIndex(keys: readonly number[], nextFreeKey: number): Uint8Array {
+/** A strong-reference vector's index: these keys, in this order. */
+function vectorIndex(keys: readonly number[], nextFreeKey: number): Uint8Array {
   const buf = new Uint8Array(12 + keys.length * 4);
-  writeU32LE(buf, 0, keys.length);
-  writeU32LE(buf, 4, nextFreeKey);
-  writeU32LE(buf, 8, 0xffffffff);
-  keys.forEach((key, i) => writeU32LE(buf, 12 + i * 4, key));
+  const view = new DataView(buf.buffer);
+  view.setUint32(0, keys.length, true);
+  view.setUint32(4, nextFreeKey, true);
+  view.setUint32(8, 0xffffffff, true);
+  keys.forEach((key, i) => view.setUint32(12 + i * 4, key, true));
   return buf;
 }
 
-function patchFillerLength(props: Uint8Array, lengthFrames: number): void {
-  const lengthOff = dataOffsetsByPid(props).get(0x0202); // Length
-  if (lengthOff == null) throw new Error("Filler is missing Length.");
-  writeI64LE(props, lengthOff, lengthFrames);
+function bytesOf(content: CFB.CFB$Blob | undefined | null): Uint8Array {
+  if (content == null) return new Uint8Array();
+  return content instanceof Uint8Array ? new Uint8Array(content) : Uint8Array.from(content);
 }
 
-function patchEditRate(slotProps: Uint8Array, num: number, den: number): void {
-  const oldNum = SCAFFOLD_EDIT_RATE;
-  const oldDen = 1;
-  for (let i = 0; i <= slotProps.length - 8; i++) {
-    const n =
-      slotProps[i] |
-      (slotProps[i + 1] << 8) |
-      (slotProps[i + 2] << 16) |
-      (slotProps[i + 3] << 24);
-    const d =
-      slotProps[i + 4] |
-      (slotProps[i + 5] << 8) |
-      (slotProps[i + 6] << 16) |
-      (slotProps[i + 7] << 24);
-    if (n === oldNum && d === oldDen) {
-      writeI32LE(slotProps, i, num);
-      writeI32LE(slotProps, i + 4, den);
-      return;
+function same(a: Uint8Array | null, b: Uint8Array): boolean {
+  return !!a && a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
+/** A template's storages, by their path under its own (its own: ""). */
+type Template = Map<string, CFB.CFB$Entry>;
+
+/** The compound file being written: its entries by path, and the templates taken out of it. */
+class Storage {
+  constructor(private readonly cfb: CFB.CFB$Container) {}
+
+  /** Each entry whose path matches `test`, its content replaced by `patch`'s. */
+  patch(test: (path: string) => boolean, patch: (content: Uint8Array, path: string) => Uint8Array) {
+    this.cfb.FullPaths.forEach((path, i) => {
+      const entry = this.cfb.FileIndex[i];
+      if (entry?.type === 2 && test(path)) entry.content = patch(bytesOf(entry.content), path);
+    });
+  }
+
+  /** The components of the vector at `track`, removed from the file, as templates by their class. */
+  takeTemplates(track: string): Map<string, Template> {
+    const prefix = `${track}Components-1001{`;
+    const byKey = new Map<string, Template>();
+    const keep: number[] = [];
+    this.cfb.FullPaths.forEach((path, i) => {
+      const close = path.startsWith(prefix) ? path.indexOf("}/", prefix.length) : -1;
+      if (close < 0) {
+        keep.push(i);
+        return;
+      }
+      const key = path.slice(prefix.length, close);
+      const template = byKey.get(key) ?? new Map<string, CFB.CFB$Entry>();
+      template.set(path.slice(close + 2), this.cfb.FileIndex[i]);
+      byKey.set(key, template);
+    });
+    this.cfb.FullPaths = keep.map((i) => this.cfb.FullPaths[i]);
+    this.cfb.FileIndex = keep.map((i) => this.cfb.FileIndex[i]);
+    const byClass = new Map<string, Template>();
+    for (const template of byKey.values()) byClass.set(String(template.get("")?.clsid ?? ""), template);
+    return byClass;
+  }
+
+  /** `template` as component `key` of the vector at `track`, each stream patched by `patch` (by its path in the template). */
+  plant(track: string, key: number, template: Template, patch: (content: Uint8Array, path: string) => Uint8Array) {
+    const root = `${track}Components-1001{${key.toString(16)}}/`;
+    for (const [path, entry] of template) {
+      const content = entry.type === 2 ? patch(bytesOf(entry.content), path) : entry.content;
+      this.cfb.FullPaths.push(root + path);
+      this.cfb.FileIndex.push({ ...entry, content, size: content ? content.length : 0 } as CFB.CFB$Entry);
     }
   }
-  throw new Error(
-    `AAF scaffold edit rate ${oldNum}/${oldDen} not found; cannot retarget to ${num}/${den}.`
-  );
 }
 
-function writeLocatorProperties(url: string): Uint8Array {
-  const data = utf16le(url);
-  // property header: byte_order, version, entry_count=1
-  // entry: pid=0x4001 (URLString), format=0x82 (SF_DATA), size
-  const out = new Uint8Array(4 + 6 + data.length);
-  out[0] = 0x4c;
-  out[1] = 0x20; // PROPERTY_VERSION
-  out[2] = 1;
-  out[3] = 0; // entry_count = 1
-  out[4] = 0x01;
-  out[5] = 0x40; // pid 0x4001
-  out[6] = 0x82;
-  out[7] = 0x00; // SF_DATA
-  out[8] = data.length & 0xff;
-  out[9] = (data.length >> 8) & 0xff;
-  out.set(data, 10);
-  return out;
+/** The template of `kind` from `templates`; throws when the scaffold has none. */
+function templateOf(templates: Map<string, Template>, kind: keyof typeof CLASS): Template {
+  const template = templates.get(CLASS[kind]);
+  if (!template) throw new Error("Unexpected AAF scaffold.");
+  return template;
 }
 
-function ensureContent(content: CFB.CFB$Blob | undefined | null): Uint8Array {
-  if (content == null) return new Uint8Array();
-  return content instanceof Uint8Array
-    ? new Uint8Array(content)
-    : Uint8Array.from(content);
+/** A clip's or Filler's streams: its length and its source's first frame. */
+function patchClip(item: { length: number; start?: number }) {
+  return (content: Uint8Array, path: string) => {
+    if (path !== "properties") return content;
+    const sized = withProperty(content, PID.length, int64(item.length));
+    return item.start === undefined ? sized : withProperty(sized, PID.startTime, int64(item.start));
+  };
 }
 
-/** The clips and Fillers a composition of `items` takes, and whether the scaffold has room for each. */
-export interface AafComponents {
-  clips: number;
-  fillers: number;
-  /** More clips than {@link AAF_MAX_CLIPS}. */
-  overClips: boolean;
-  /** More Fillers than {@link AAF_MAX_FILLERS}. */
-  overFillers: boolean;
+/** A Motion Control effect's streams: its length, its input's, and its parameters' values. */
+function patchSpeed(item: Extract<AafPictureItem, { kind: "speed" }>, template: Template) {
+  // Each parameter's storage, by the ParameterDef it refers to.
+  const params = new Map<string, Uint8Array | null>();
+  for (const [path, entry] of template) {
+    const m = /^(Parameters-b03\{[0-9a-f]+\}\/)properties$/.exec(path);
+    if (m) params.set(m[1], property(bytesOf(entry.content), PID.definition));
+  }
+  const paramOf = (path: string) => {
+    const m = /^Parameters-b03\{[0-9a-f]+\}\//.exec(path);
+    return m ? params.get(m[0]) ?? null : null;
+  };
+  const point = (content: Uint8Array, time: Rational, value: Rational) =>
+    withProperty(withProperty(content, PID.pointTime, rational(time)), PID.pointValue, indirectRational(value));
+  return (content: Uint8Array, path: string) => {
+    if (path === "properties") return withProperty(content, PID.length, int64(item.length));
+    if (path === "InputSegments-b02{0}/properties") return patchClip({ length: item.sourceLength, start: item.start })(content, "properties");
+    const def = paramOf(path);
+    if (same(def, SPEED_RATIO) && path.endsWith("}/properties")) return withProperty(content, PID.constantValue, indirectRational(item.ratio));
+    if (same(def, SPEED_MAP) && path.endsWith("PointList-4e02{0}/properties")) return point(content, { num: 0, den: 1 }, item.speed);
+    if (same(def, SPEED_OFFSET_MAP) && path.endsWith("PointList-4e02{0}/properties")) return point(content, { num: 0, den: 1 }, item.from);
+    if (same(def, SPEED_OFFSET_MAP) && path.endsWith("PointList-4e02{1}/properties")) return point(content, { num: item.length, den: 1 }, item.to);
+    return content;
+  };
 }
 
-/**
- * What a composition of `items` takes of the scaffold: the writer's limits,
- * which the export dialog checks before offering the download.
- */
-export function aafComponents(items: readonly AafItem[]): AafComponents {
-  const clips = items.filter((i) => i.kind === "clip").length;
-  const fillers = items.length - clips;
-  return { clips, fillers, overClips: clips > AAF_MAX_CLIPS, overFillers: fillers > AAF_MAX_FILLERS };
+/** A marker's streams: its frame, its name (its comment, and its tagged comments), the track it marks. */
+function patchMarker(marker: AafMarker, track: number) {
+  return (content: Uint8Array, path: string) => {
+    if (path === "properties") {
+      const placed = withProperty(content, PID.position, int64(marker.position));
+      return withProperty(withProperty(placed, PID.comment, string(marker.name)), PID.describedSlots, int32(track));
+    }
+    // A TaggedValue holding the comment: the Edit Protocol's "Comment", Avid's "_ATN_CRM_COM".
+    const name = path.endsWith("/properties") ? property(content, PID.tagName) : null;
+    if (name && (same(name, string("Comment")) || same(name, string("_ATN_CRM_COM")))) return withProperty(content, PID.tagValue, indirectString(marker.name));
+    return content;
+  };
 }
 
-/**
- * Build a metadata-only AAF composition. The NLE will ask the user to relink
- * to the original media file by name.
- */
+/** The vector at `track` holding `items`, each planted by `plant` from its kind's template, the track `length` frames. */
+function writeTrack<T extends { kind: string }>(
+  storage: Storage,
+  track: string,
+  items: readonly T[],
+  plant: (templates: Map<string, Template>, item: T, key: number) => void,
+  length: number
+) {
+  const templates = storage.takeTemplates(track);
+  items.forEach((item, key) => plant(templates, item, key));
+  storage.patch((path) => path === `${track}Components-1001 index`, () => vectorIndex(items.map((_, key) => key), items.length));
+  storage.patch((path) => path === `${track}properties`, (content) => withProperty(content, PID.length, int64(length)));
+}
+
+/** A metadata-only AAF composition: the NLE asks to relink to the original media file by name. */
 export async function writeAafComposition(input: AafExportInput): Promise<Blob> {
-  const { items, duration, mediaFileName, frameRate, withVideo, withAudio } = input;
-  const { clips: clipCount, fillers: fillerCount, overClips, overFillers } = aafComponents(items);
-  if (clipCount === 0) {
+  const { plan, duration, mediaFileName, frameRate, withVideo, withAudio } = input;
+  if (!plan.picture.some((i) => i.kind !== "filler") && !plan.sound.some((i) => i.kind !== "filler")) {
     throw new Error("Everything has been deleted — nothing to export.");
   }
-  if (overClips) {
-    throw new Error(
-      `AAF export supports up to ${AAF_MAX_CLIPS} clips (this edit has ${clipCount}).`
-    );
-  }
-  if (overFillers) {
-    throw new Error(`AAF export supports up to ${AAF_MAX_FILLERS} pauses (this edit has ${fillerCount}).`);
-  }
-  if (!withVideo && !withAudio) {
-    throw new Error("Nothing to put on the timeline.");
-  }
+  if (!withVideo && !withAudio) throw new Error("Nothing to put on the timeline.");
 
-  const scaffold = await loadScaffold();
-  const cfb = CFB.parse(new Uint8Array(scaffold));
-
-  const fittedName = fitAafMediaName(mediaFileName);
-  const realUrl = aafMediaFileUrl(mediaFileName);
-
-  for (let i = 0; i < cfb.FileIndex.length; i++) {
-    const entry = cfb.FileIndex[i];
-    const path = cfb.FullPaths[i] ?? "";
-    if (!entry?.content || entry.content.length === 0) continue;
-
-    // NetworkLocator URL — variable-length rewrite so the path stays exact.
-    if (/Locator-2f01\{0\}\/properties$/.test(path)) {
-      entry.content = writeLocatorProperties(realUrl);
-      continue;
-    }
-
-    const buf = ensureContent(entry.content);
-    replaceUtf16InPlace(buf, MARKER_NAME, fittedName);
-    // Leave MARKER_URL alone here; locator stream handled above.
-    entry.content = buf;
-  }
-
+  const cfb = CFB.parse(new Uint8Array(await loadScaffold()));
+  const storage = new Storage(cfb);
   const rate = FRAME_RATE_RATIONAL[frameRate];
-  const sourceFrames = mediaFrames(duration, rate);
-  // Storage keys in play order: clips from 0, fillers from AAF_MAX_CLIPS; and what each is patched to.
-  const keys: number[] = [];
-  const clipAt = new Map<number, { start: number; length: number }>();
-  const fillerAt = new Map<number, number>();
-  for (const placed of items) {
-    if (placed.kind === "clip") {
-      const key = clipAt.size;
-      clipAt.set(key, { start: placed.start, length: placed.length });
-      keys.push(key);
-    } else if (placed.length > 0) {
-      const key = AAF_MAX_CLIPS + fillerAt.size;
-      fillerAt.set(key, placed.length);
-      keys.push(key);
+  const fittedName = fitAafMediaName(mediaFileName);
+
+  storage.patch(
+    () => true,
+    (content, path) => {
+      // NetworkLocator URL — variable-length rewrite so the path stays exact.
+      if (/Locator-2f01\{0\}\/properties$/.test(path)) return withProperty(content, PID.urlString, string(aafMediaFileUrl(mediaFileName)));
+      replaceUtf16InPlace(content, MARKER_NAME, fittedName);
+      return content;
     }
-  }
+  );
 
-  for (let i = 0; i < cfb.FullPaths.length; i++) {
-    const path = cfb.FullPaths[i];
-    const entry = cfb.FileIndex[i];
-    if (!entry) continue;
+  writeTrack<AafPictureItem>(storage, TRACKS.picture, withVideo ? plan.picture : [], (templates, item, key) => {
+    const template = templateOf(templates, item.kind);
+    storage.plant(TRACKS.picture, key, template, item.kind === "speed" ? patchSpeed(item, template) : patchClip(item));
+  }, withVideo ? plan.frames : 0);
+  writeTrack<AafSoundItem>(storage, TRACKS.sound, withAudio ? plan.sound : [], (templates, item, key) => {
+    storage.plant(TRACKS.sound, key, templateOf(templates, item.kind), patchClip(item));
+  }, withAudio ? plan.frames : 0);
+  const marked = withVideo ? PICTURE_SLOT : SOUND_SLOT;
+  writeTrack<AafMarker & { kind: "marker" }>(storage, TRACKS.markers, plan.markers.map((m) => ({ ...m, kind: "marker" as const })), (templates, marker, key) => {
+    storage.plant(TRACKS.markers, key, templateOf(templates, "marker"), patchMarker(marker, marked));
+  }, 0);
 
-    const clipMatch = path.match(
-      /Mobs-1901\{2\}\/Slots-4403\{([01])\}\/Segment-4803\/Components-1001\{([0-9a-f]+)\}\/properties$/
-    );
-    if (clipMatch) {
-      const key = parseInt(clipMatch[2], 16);
-      const clip = clipAt.get(key);
-      const filler = fillerAt.get(key);
-      if (clip || filler !== undefined) {
-        const buf = ensureContent(entry.content);
-        if (clip) patchClipProperties(buf, clip.start, clip.length);
-        else patchFillerLength(buf, filler!);
-        entry.content = buf;
-      }
-      continue;
+  // Every track's edit rate; the media's length on the source mob's tracks.
+  storage.patch(
+    (path) => /Slots-4403\{\d+\}\/properties$/.test(path),
+    (content) => {
+      const pid = property(content, PID.timelineEditRate) ? PID.timelineEditRate : property(content, PID.eventEditRate) ? PID.eventEditRate : null;
+      return pid === null ? content : withProperty(content, pid, rational(rate));
     }
+  );
+  storage.patch(
+    (path) => path.startsWith(`${MOBS}{0}/Slots-4403{`) && path.endsWith("}/Segment-4803/properties"),
+    (content) => withProperty(content, PID.length, int64(mediaFrames(duration, rate)))
+  );
 
-    // The sequence's own length: everything in it.
-    const sequenceMatch = path.match(/Mobs-1901\{2\}\/Slots-4403\{([01])\}\/Segment-4803\/properties$/);
-    if (sequenceMatch) {
-      const used = Number(sequenceMatch[1]) === 0 ? withVideo : withAudio;
-      const total = [...clipAt.values()].reduce((sum, c) => sum + c.length, 0) + [...fillerAt.values()].reduce((sum, f) => sum + f, 0);
-      const buf = ensureContent(entry.content);
-      const lengthOff = dataOffsetsByPid(buf).get(0x0202);
-      if (lengthOff != null) {
-        writeI64LE(buf, lengthOff, used ? total : 0);
-        entry.content = buf;
-      }
-      continue;
-    }
-
-    const indexMatch = path.match(
-      /Mobs-1901\{2\}\/Slots-4403\{([01])\}\/Segment-4803\/Components-1001 index$/
-    );
-    if (indexMatch) {
-      const used = Number(indexMatch[1]) === 0 ? withVideo : withAudio;
-      entry.content = writeComponentsIndex(used ? keys : [], AAF_MAX_CLIPS + AAF_MAX_FILLERS);
-      continue;
-    }
-
-    if (/Slots-4403\{\d+\}\/properties$/.test(path)) {
-      const buf = ensureContent(entry.content);
-      patchEditRate(buf, rate.num, rate.den);
-      entry.content = buf;
-      continue;
-    }
-
-    const srcLenMatch = path.match(
-      /Mobs-1901\{0\}\/Slots-4403\{([01])\}\/Segment-4803\/properties$/
-    );
-    if (srcLenMatch) {
-      const buf = ensureContent(entry.content);
-      const offsets = dataOffsetsByPid(buf);
-      const lengthOff = offsets.get(0x0202);
-      if (lengthOff != null) {
-        writeI64LE(buf, lengthOff, sourceFrames);
-        entry.content = buf;
-      }
-    }
-  }
-
+  CFB.utils.cfb_gc(cfb);
   const out = CFB.write(cfb, { type: "array" }) as number[] | Uint8Array;
-  const bytes =
-    out instanceof Uint8Array ? out : Uint8Array.from(out as number[]);
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  return new Blob([copy], { type: "application/octet-stream" });
+  const bytes = new Uint8Array(out.length);
+  bytes.set(out);
+  return new Blob([freeUnusedSectors(bytes)], { type: "application/octet-stream" });
 }

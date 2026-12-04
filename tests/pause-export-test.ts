@@ -23,6 +23,7 @@ import { join } from "node:path";
 import type { AudioGraph, AudioRequest } from "../lib/audio/exportGraph";
 import { audioSegmentParts, MIN_HOLD_S, UNPROCESSED_AUDIO } from "../lib/audio/exportGraph";
 import { prepareAudioGraph } from "../lib/audio/exportJob";
+import { aafPlan } from "../lib/aaf/aafPlan";
 import { planBlend } from "../lib/blend/blendPlan";
 import {
   buildAudioExport,
@@ -37,7 +38,6 @@ import { MAX_INSERTIONS, MAX_PAUSE_S, MIN_PAUSE_S, placeInsertions } from "../li
 import { editSequence, exportRanges } from "../lib/sequence";
 import { NORMAL_SPEED } from "../lib/speed";
 import {
-  aafItems,
   serializeReaperRpp,
   serializeSamplitudeEdl,
   serializeTimelineXml,
@@ -254,7 +254,7 @@ const HOLD = { start: 1.5, end: 3 };
   const edl = serializeSamplitudeEdl({ ...options, audioRate: 1000 });
   const rows = edl.split("\n").filter((l) => /^\s+1\s+1\s/.test(l)).map((l) => l.trim().split(/\s+/).map(Number));
   assert(rows.length === 3 && rows[1][2] === 3000 && rows[2][2] === 5500, `Samplitude play-in ${rows.map((r) => r[2])}`);
-  const aaf = aafItems(SILENT_RANGES, options.duration, options.frameRate);
+  const aaf = aafPlan(SILENT_RANGES, { num: 25, den: 1 }, options.duration).picture;
   assert(aaf.map((i) => i.kind).join(" ") === "clip filler clip filler clip", `AAF: pauses as Filler between the clips (${aaf.map((i) => i.kind)})`);
   const blend = planBlend(SILENT_RANGES, { num: 25, den: 1 }, 8, { video: true, audio: true });
   // The first piece (1.5 s) holds its last frame through the 1.5 s pause: 37.5 frames.

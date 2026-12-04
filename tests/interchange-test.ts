@@ -14,12 +14,12 @@
  * and that each file still reads back (the library's own readers).
  * Run: bun tests/interchange-test.ts
  */
+import { aafPlan } from "../lib/aaf/aafPlan";
 import { readFCPXML } from "../node_modules/@chatoctopus/timeline/dist/fcpxml/reader.js";
 import { readXMEML } from "../node_modules/@chatoctopus/timeline/dist/xmeml/reader.js";
 import type { HeldRange } from "../lib/exportArgs";
 import { fcpTime, spineOf } from "../lib/interchange/nleExtras";
 import {
-  aafItems,
   serializeReaperRpp,
   serializeSamplitudeEdl,
   serializeTimelineXml,
@@ -175,12 +175,20 @@ const FPS = { num: 25, den: 1 };
   const edl = serializeSamplitudeEdl({ ...options, audioRate: 1000 });
   const rows = edl.split("\n").filter((l) => /^\s+1\s+1\s/.test(l)).map((l) => l.trim().split(/\s+/).map(Number));
   eq(rows.map((r) => [r[2], r[3], r[4], r[5]]), [[0, 2000, 0, 2000], [3000, 4000, 1000, 2000], [4000, 6000, 2000, 4000]], "Samplitude: no speed, the clip keeps its place and length");
-  eq(aafItems(RANGES, options.duration, options.frameRate), [
+  const aaf = aafPlan(RANGES, FPS, options.duration, MARKERS);
+  eq(aaf.picture, [
+    { kind: "clip", start: 0, length: 50 },
+    { kind: "filler", length: 25 },
+    { kind: "clip", start: 25, length: 25 },
+    { kind: "speed", length: 50, start: 50, sourceLength: 99, ratio: { num: 50, den: 99 }, speed: { num: 2, den: 1 }, from: { num: 1, den: 2 }, to: { num: 201, den: 2 } },
+  ], "AAF picture, in frames: Filler for the pause; the 2× clip Motion Control over the 99 source frames it shows, from the render's first");
+  eq(aaf.sound, [
     { kind: "clip", start: 0, length: 50 },
     { kind: "filler", length: 25 },
     { kind: "clip", start: 25, length: 25 },
     { kind: "clip", start: 50, length: 50 },
-  ], "AAF, in frames: Filler for the pause; the 2× clip keeps its place and length, from the render's first frame");
+  ], "AAF sound: no speed, the 2× clip's own audio at 1× for its place");
+  eq(aaf.markers.map((m) => m.position), [0, 62, 88, 125], "AAF markers on the frames their times round to");
   console.log("daw formats: ok");
 }
 

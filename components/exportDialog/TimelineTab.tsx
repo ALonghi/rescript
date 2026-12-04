@@ -1,13 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Download } from "lucide-react";
-import { AAF_MAX_CLIPS, AAF_MAX_FILLERS, aafComponents } from "@/lib/aaf/patchAaf";
 import type { Chapter } from "@/lib/chapters";
 import type { FrameRate, HeldRange } from "@/lib/exportArgs";
 import { en } from "@/lib/i18n/messages/en";
 import {
-  aafItems,
   downloadTimelineExport,
   TIMELINE_FORMATS,
   TIMELINE_FRAME_RATES,
@@ -65,10 +63,6 @@ export default function TimelineTab({
   const [busy, setBusy] = useState(false);
   useEffect(() => onBusy(busy), [busy, onBusy]);
   const meta = TIMELINE_FORMATS.find((f) => f.value === format);
-  // What the AAF writer would make of the edit (the same `aafItems`): a clip per range, a Filler per run of
-  // pauses, and one where a slowed clip's source runs out before its place does.
-  const aaf = useMemo(() => (format === "aaf" ? aafComponents(aafItems(keeps, duration, frameRate)) : null), [format, keeps, duration, frameRate]);
-  const aafOverCap = !!aaf && (aaf.overClips || aaf.overFillers);
   const showFrameRate = (meta?.needsFrameRate ?? true) || (format === "blender" && !isAudioProject && !sourceFrameRate);
 
   const exportTimeline = useCallback(async () => {
@@ -148,18 +142,11 @@ export default function TimelineTab({
         <p className="text-xs text-zinc-500 dark:text-zinc-400">
           {t("export.timelineHelp")} {t(TIMELINE_HELP_KEY[format])} {t(TIMELINE_CARRIES_KEY[format])}
         </p>
-        {aaf && aafOverCap && (
-          <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
-            {aaf.overClips
-              ? t("export.aafOverCap", { count: aaf.clips, max: AAF_MAX_CLIPS })
-              : t("export.aafOverPauses", { count: aaf.fillers, max: AAF_MAX_FILLERS })}
-          </p>
-        )}
       </div>
       {errorLine}
       <button
         onClick={exportTimeline}
-        disabled={busy || !videoFile || aafOverCap}
+        disabled={busy || !videoFile}
         className="flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-zinc-900 text-sm font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
       >
         <Download size={15} />

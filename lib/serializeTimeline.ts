@@ -20,10 +20,12 @@
  * - Blender: speed as retiming keys (sound time-stretched, its pitch kept),
  *   pauses holding the frame next to them, markers as timeline markers; every
  *   frame the render's (lib/blend/blendPlan.ts).
- * - AAF (Pro Tools): pauses as Filler. No speed: a clip keeps its place and
- *   length, its source playing at 1× (time-stretch it there); where a slowed
- *   clip's source runs out before its place does, the rest is Filler.
- * - Samplitude EDL: no speed either, as AAF; pauses leave gaps.
+ * - AAF (Pro Tools, Media Composer): speed on the picture as Media Composer's
+ *   Motion Control effect; the sound, which AAF has no speed for, each clip's
+ *   own audio at 1× from its start (lib/aaf/aafPlan.ts); pauses as Filler;
+ *   markers as Media Composer's.
+ * - Samplitude EDL: no speed; a clip keeps its place and length, its source
+ *   at 1× from its start; pauses leave gaps.
  */
 
 import { writeFCPXML } from "../node_modules/@chatoctopus/timeline/dist/fcpxml/writer.js";
@@ -34,11 +36,8 @@ import {
   ZERO,
 } from "../node_modules/@chatoctopus/timeline/dist/time.js";
 import type { Timeline } from "@chatoctopus/timeline";
-import {
-  writeAafComposition,
-  type AafFrameRate,
-  type AafItem,
-} from "@/lib/aaf/patchAaf";
+import { aafPlan } from "@/lib/aaf/aafPlan";
+import { writeAafComposition, type AafFrameRate } from "@/lib/aaf/patchAaf";
 import { writeBlendProject } from "@/lib/blend/writeBlend";
 import type { FrameRate, HeldRange } from "@/lib/exportArgs";
 import {
@@ -495,48 +494,16 @@ export function serializeSamplitudeEdl(options: TimelineExportOptions): string {
   return lines.join("\n") + "\n";
 }
 
-export async function serializeTimelineAaf(
-  options: TimelineExportOptions
-): Promise<Blob> {
+/** An AAF composition of the edit on the grid of `options.frameRate` (lib/aaf/aafPlan.ts). */
+export async function serializeTimelineAaf(options: TimelineExportOptions): Promise<Blob> {
   return writeAafComposition({
-    items: aafItems(options.keepRanges, options.duration, options.frameRate),
+    plan: aafPlan(options.keepRanges, frameRateRational(options.frameRate), options.duration, options.markers ?? []),
     duration: options.duration,
     mediaFileName: options.mediaFileName,
     frameRate: options.frameRate,
     withVideo: options.withVideo,
     withAudio: options.withAudio,
   });
-}
-
-/**
- * What an AAF composition plays, in order, in frames of `frameRate`: each
- * range as a clip where the render plays it (lib/frameGrid.ts), from the
- * source frame the render starts it on, and each pause as Filler, as long as
- * the render holds it. AAF carries no speed here: a clip keeps its place and
- * length, its source at 1× from there, and where a slowed clip's source runs
- * out before its place does, the rest of its place is Filler (one with the
- * pause after it, if there is one).
- */
-export function aafItems(ranges: readonly HeldRange[], mediaSeconds: number, frameRate: TimelineFrameRate): AafItem[] {
-  const fps = frameRateRational(frameRate);
-  const media = mediaFrames(mediaSeconds, fps);
-  const out: AafItem[] = [];
-  const filler = (length: number) => {
-    if (length <= 0) return;
-    const last = out[out.length - 1];
-    if (last?.kind === "filler") last.length += length;
-    else out.push({ kind: "filler", length });
-  };
-  for (const item of frameSpine(ranges, fps, mediaSeconds)) {
-    if (item.kind === "gap") {
-      filler(item.frames);
-      continue;
-    }
-    const played = Math.min(item.frames, media - item.sourceIn);
-    out.push({ kind: "clip", start: item.sourceIn, length: played });
-    filler(item.frames - played);
-  }
-  return out;
 }
 
 /**

@@ -82,7 +82,7 @@ export const editFr: Record<EditMessageKey, string> = {
   "export.carriesPremiere": "La vitesse passe en Remappage temporel, les pauses en espaces, les marqueurs sur la séquence.",
   "export.carriesResolve": "La vitesse passe en Retime, les pauses en espaces, les marqueurs sur la timeline.",
   "export.carriesReaper": "La vitesse passe en vitesse de lecture de chaque élément (hauteur conservée), les pauses en espaces, les marqueurs en marqueurs de projet.",
-  "export.carriesAaf": "Les pauses passent en remplissage. La vitesse non : un plan plus rapide ou plus lent garde sa place et sa durée, lu à 1×. Pas de marqueurs.",
+  "export.carriesAaf": "La vitesse passe sur l’image en Motion Control. L’AAF n’a pas de vitesse pour le son : l’audio de chaque plan est lu à 1× depuis son début. Les pauses en remplissage, les marqueurs sur la timeline.",
   "export.carriesSamplitude": "Les pauses laissent des espaces. La vitesse ne passe pas : un plan plus rapide ou plus lent garde sa place et sa durée, lu à 1×. Pas de marqueurs.",
   "export.carriesBlender": "La vitesse passe en clés de retiming (hauteur conservée), les pauses figent l’image, les marqueurs en marqueurs de timeline.",
 };

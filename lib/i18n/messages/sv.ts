@@ -320,8 +320,6 @@ export const sv: Record<MessageKey, string> = {
   "export.timelineHelpReaper": "Reaper-projekt (.rpp).",
   "export.timelineHelpSamplitude": "Samplitude EDL (.edl) – kan också öppnas direkt i Reaper.",
   "export.timelineHelpBlender": "Blender-videoredigeringsprojekt (.blend, Blender 5.2+) – spara det i samma mapp som originalmediet.",
-  "export.aafOverCap": "Redigeringen har {count} klipp; AAF stöder högst {max}. Använd Resolve, Premiere, Final Cut, Reaper eller Samplitude EDL i stället.",
-  "export.aafOverPauses": "Redigeringen har pauser på {count} ställen; AAF stöder högst {max}. Använd Resolve, Premiere, Final Cut, Reaper eller Samplitude EDL i stället.",
   "export.preparing": "Förbereder…",
   "import.reading": "Läser transkript…",
   "import.importing": "Importera…",

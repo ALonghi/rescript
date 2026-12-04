@@ -30,7 +30,8 @@ import { rangeSpeed } from "../lib/rangeOps";
 import { insertionRange } from "../lib/trackRange";
 import { editSequence, exportRanges } from "../lib/sequence";
 import { holdTone, locate, nextJump, spotEdited, stepAfter } from "../lib/sequencePlayback";
-import { aafItems, serializeReaperRpp, serializeSamplitudeEdl, serializeTimelineXml, type TimelineExportOptions } from "../lib/serializeTimeline";
+import { serializeReaperRpp, serializeSamplitudeEdl, serializeTimelineXml, type TimelineExportOptions } from "../lib/serializeTimeline";
+import { aafPlan } from "../lib/aaf/aafPlan";
 import { planBlend } from "../lib/blend/blendPlan";
 import { rateMap } from "../lib/speed";
 import type { Insertion, Marker, Word } from "../lib/types";
@@ -270,7 +271,7 @@ const pause = (id: number, at: number, duration: number): Insertion => ({ id, at
   const rpp = (o: TimelineExportOptions) => serializeReaperRpp(o).replace(/\{[0-9A-F-]{36}\}/g, "{GUID}");
   exact(rpp(optionsAfter), rpp(optionsBefore), "the Reaper project");
   exact(serializeSamplitudeEdl(optionsAfter), serializeSamplitudeEdl(optionsBefore), "the Samplitude EDL");
-  same(aafItems(rangesAfter, DURATION, "25"), aafItems(rangesBefore, DURATION, "25"), "the AAF's items");
+  same(aafPlan(rangesAfter, { num: 25, den: 1 }, DURATION, optionsAfter.markers), aafPlan(rangesBefore, { num: 25, den: 1 }, DURATION, optionsBefore.markers), "the AAF's plan, markers too");
   const both = { video: true, audio: true };
   same(planBlend(rangesAfter, { num: 25, den: 1 }, 500, both), planBlend(rangesBefore, { num: 25, den: 1 }, 500, both), "the Blender strips");
   console.log("a split changes nothing that plays: ok");

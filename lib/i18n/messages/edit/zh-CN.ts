@@ -82,7 +82,7 @@ export const editZhCN: Record<EditMessageKey, string> = {
   "export.carriesPremiere": "速度以“时间重映射”导出，停顿为间隙，标记为序列标记。",
   "export.carriesResolve": "速度以“变速”导出，停顿为间隙，标记为时间线标记。",
   "export.carriesReaper": "速度以各对象的播放速率导出（保持音高），停顿为间隙，标记为工程标记。",
-  "export.carriesAaf": "停顿以填充导出。速度不导出：变快或变慢的片段保持原位置和长度，以 1× 播放。不含标记。",
+  "export.carriesAaf": "速度以 Motion Control 导出到画面。AAF 没有声音的速度，每个片段的音频从开头以 1× 播放。停顿为填充，标记为时间线标记。",
   "export.carriesSamplitude": "停顿留为间隙。速度不导出：变快或变慢的片段保持原位置和长度，以 1× 播放。不含标记。",
   "export.carriesBlender": "速度以重定时关键帧导出（保持音高），停顿处画面定格，标记为时间线标记。",
 };
