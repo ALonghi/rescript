@@ -458,8 +458,9 @@ async function renders() {
           editedDuration: MOVE.length,
           chapters,
         });
-        const probe = run(bin.replace(/ffmpeg$/, "ffprobe"), ["-v", "error", "-show_chapters", "-of", "json", out.file]);
-        const read = existsSync(bin.replace(/ffmpeg$/, "ffprobe")) ? probe.stdout : run(bin, ["-i", out.file, "-f", "ffmetadata", "-"]).stdout;
+        // As ffmpeg reads them: an ffprobe beside the binary (none ships with the bundled builds) would refuse the
+        // -nostats `run` passes, and read nothing.
+        const read = run(bin, ["-v", "error", "-i", out.file, "-f", "ffmetadata", "-"]).stdout;
         for (const title of ["Teaser", "Intro", "Ending"]) assert(read.includes(title), label(`${format}: chapter "${title}" in the file:\n${read}`));
       }
       // MP4 and M4A start the first chapter at 0 whatever its START: a first
