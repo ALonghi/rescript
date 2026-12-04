@@ -5,6 +5,7 @@
  */
 import type { MenuItemConstructorOptions } from "electron";
 import { desktopText as t } from "./locale";
+import { cutText } from "../lib/cutText";
 
 /** Mirror of the renderer's ProjectMeta, trimmed to what the menu draws. */
 export interface RecentProject {
@@ -114,7 +115,7 @@ export interface PageMenuState {
 function stepName(raw: unknown): string | null | undefined {
   if (raw === null) return null;
   if (typeof raw !== "string") return undefined;
-  const clean = raw.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 80);
+  const clean = cutText(raw.replace(/[\u0000-\u001f\u007f]+/g, " ").trim(), 80);
   return clean || null;
 }
 

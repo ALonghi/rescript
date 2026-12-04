@@ -12,6 +12,7 @@
  * dropped, never copied).
  */
 
+import { cutText } from "../cutText";
 import { isTranscriptSource, type TranscriptSource } from "../source";
 import {
   DEFAULT_TRANSCRIPT_LANGUAGE,
@@ -396,7 +397,7 @@ function setting<T>(
 ): T {
   if (known(value)) return value;
   if (value !== undefined && value !== null) {
-    notices.push({ kind: "setting-reset", setting: name, value: String(value).slice(0, 64) });
+    notices.push({ kind: "setting-reset", setting: name, value: cutText(String(value), 64) });
   }
   return fallback;
 }

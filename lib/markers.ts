@@ -15,6 +15,7 @@
  * names an insertion the edit doesn't have.
  */
 import { tidyChapters, type Chapter } from "./chapters";
+import { cutText } from "./cutText";
 import type { EditClock, TrackClock } from "./clocks";
 import { goneCarry, type Carry } from "./insertionCarry";
 import { isCopy, type PlacedInsertion } from "./insertions";
@@ -29,7 +30,7 @@ const EPS = 1e-6;
 
 /** A name cleaned to one line, within the limit. */
 export function cleanMarkerName(name: string): string {
-  return name.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, MAX_MARKER_NAME);
+  return cutText(name.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim(), MAX_MARKER_NAME).trim();
 }
 
 /** Saved markers read leniently: malformed ones dropped, names cleaned, in time order. */

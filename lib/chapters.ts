@@ -13,6 +13,7 @@
  *
  * Dependency-free (compiled into the Electron main process).
  */
+import { cutText } from "./cutText";
 
 /** A chapter: where it starts on the edited timeline, and its title. */
 export interface Chapter {
@@ -32,7 +33,7 @@ const EPS = 1e-6;
 
 /** A title cleaned to one line of at most {@link MAX_CHAPTER_TITLE} characters. */
 export function cleanChapterTitle(title: string): string {
-  return title.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, MAX_CHAPTER_TITLE);
+  return cutText(title.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim(), MAX_CHAPTER_TITLE).trim();
 }
 
 /**

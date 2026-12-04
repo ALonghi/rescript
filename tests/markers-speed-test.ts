@@ -111,6 +111,16 @@ function near(a: number, b: number, msg: string) {
     "read leniently: in time order, junk dropped, names cleaned"
   );
   eq(normalizeMarkers("nope"), [], "not a list");
+    // Cut on whole characters: an emoji straddling the limit goes, not half of it.
+  {
+    const { cutText } = await import("../lib/cutText");
+    const { cleanChapterTitle, MAX_CHAPTER_TITLE } = await import("../lib/chapters");
+    const long = "a".repeat(199) + "😀b";
+    const name = cleanMarkerName(long);
+    assert(name === "a".repeat(199) && !/[\ud800-\udbff]$/.test(name), `a marker name never ends in half an emoji (${name.length})`);
+    assert(cleanChapterTitle("a".repeat(MAX_CHAPTER_TITLE - 1) + "😀") === "a".repeat(MAX_CHAPTER_TITLE - 1), "nor a chapter title");
+    assert(cutText("ab😀", 4) === "ab😀" && cutText("ab😀", 3) === "ab" && cutText("héllo", 2) === "hé", "cutText");
+  }
   console.log("names: ok");
 }
 

@@ -106,7 +106,7 @@ ci: setup ## Every check from a clean install, incl. native ffmpeg tests and bui
 clean: ## Remove build output (keeps node_modules)
 	rm -rf .next out electron-dist dist
 
-aaf-venv: ## Install pyaaf2 (in ~/.cache/rescript-aaf-venv) for the AAF round-trip test and scaffold
+aaf-venv: ## Install pyaaf2 and OpenTimelineIO (in ~/.cache/rescript-aaf-venv) for the AAF read-back test and scaffold
 	@python3 -m venv $(HOME)/.cache/rescript-aaf-venv
-	@$(HOME)/.cache/rescript-aaf-venv/bin/pip install --quiet pyaaf2
-	@echo "pyaaf2 ready: tests/serialize-timeline-test.ts now checks AAF files with it."
+	@$(HOME)/.cache/rescript-aaf-venv/bin/pip install --quiet pyaaf2 opentimelineio otio-aaf-adapter
+	@echo "pyaaf2 and OpenTimelineIO ready: tests/aaf-test.ts now reads AAF files back with them."
