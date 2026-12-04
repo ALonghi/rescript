@@ -291,7 +291,7 @@ export function serializeTimelineXml(
   if (timeline.tracks.length > 1) {
     timeline.tracks = timeline.tracks.filter((t) => t.kind === "video");
   }
-  return addFcpxmlExtras(stripFcpxmlModDate(writeFCPXML(timeline)), spine, markers, fps);
+  return addFcpxmlExtras(stripFcpxmlModDate(writeFCPXML(timeline)), spine, markers, fps, { frames: mediaFrames(options.duration, fps) });
 }
 
 /**

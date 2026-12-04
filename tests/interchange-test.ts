@@ -95,10 +95,11 @@ const FPS = { num: 25, den: 1 };
   assert(/offset="4s" duration="2s" start="1s"/.test(clips[2]), `the 2× clip: 2 s long, from the render's first frame on its own clock:\n${clips[2]}`);
   assert(/<sequence duration="6s"/.test(xml), "the sequence: everything on it");
   // Through the render's positions (lib/frameGrid.ts), half a step into the frames it shows: source frame 50.5 on
-  // its first frame, 150.5 at its out point — FCP, rounding each frame's down, shows 50, 52, … 148, as the render does.
+  // its first frame (1 s on its clock), so FCP, rounding each frame's down, shows 50, 52, … 148, as the render does —
+  // and on over the media: from its clock's 0 (source frame 0.5) to the asset's end (frame 250, at 4.99 s).
   assert(
-    xml.includes('<timept time="1s" value="101/50s" interp="linear"/>') && xml.includes('<timept time="3s" value="301/50s" interp="linear"/>'),
-    `the 2× clip's time map, its first frame to its out point:\n${xml}`
+    xml.includes('<timept time="0s" value="1/50s" interp="linear"/>') && xml.includes('<timept time="499/100s" value="10s" interp="linear"/>'),
+    `the 2× clip's time map, over the media:\n${xml}`
   );
   assert(xml.includes('<chapter-marker start="0s" duration="1/25s" value="Intro" posterOffset="0s"/>'), "a marker at the start of the first clip");
   assert(/<gap [^>]*>\s*<chapter-marker start="12\/25s"[^>]*value="In the pause"/.test(xml), `a marker in the gap, at its own time:\n${xml}`);
@@ -170,14 +171,22 @@ const FPS = { num: 25, den: 1 };
   assert(/offset="65s" duration="5s" start="55s"/.test(clips[2]), `FCPXML: the rest after it:\n${clips[2]}`);
   // The writer's own time reads "60/1s"; FCP takes it as it takes "60s".
   assert(/<asset [^>]*duration="60\/1s"/.test(fcpx) && /<sequence duration="70s"/.test(fcpx), `FCPXML: the asset is the media, the sequence the edit:\n${fcpx}`);
-  // Half speed from its first frame (source frame 1125.25) to its out point (1375.25): 1125, 1125, 1126, 1126, …
+  // Half speed through its first frame's source frame 1125.25 (90 s on its clock): 1125, 1125, 1126, 1126, … — from
+  // its clock's 0 (source frame 0.25) to the asset's end, 60 s, at 119.98 s.
   assert(
-    fcpx.includes('<timept time="90s" value="4501/100s" interp="linear"/>') && fcpx.includes('<timept time="110s" value="5501/100s" interp="linear"/>'),
-    "FCPXML: a half-speed time map over the clip"
+    fcpx.includes('<timept time="0s" value="1/100s" interp="linear"/>') && fcpx.includes('<timept time="5999/50s" value="60s" interp="linear"/>'),
+    `FCPXML: a half-speed time map over the media:\n${fcpx}`
   );
   eq(readFCPXML(fcpx).timeline.tracks[0].items.length, 3, "FCPXML: reads back");
-  const copied = [...serializeTimelineXml(copy, "fcpx").matchAll(/<asset-clip [^>]*>/g)].map((m) => m[0]);
+  const copiedXml = serializeTimelineXml(copy, "fcpx");
+  const copied = [...copiedXml.matchAll(/<asset-clip [^>]*>/g)].map((m) => m[0]);
   assert(/offset="0s" duration="20s" start="100s"/.test(copied[0]) && /offset="20s" duration="60s" start="0s"/.test(copied[1]), `FCPXML: a slowed copy of the source's end:\n${copied.join("\n")}`);
+  // Its sound ends at 120 s on its clock, a quarter frame after the line reaches the asset's end: the map holds that
+  // end there rather than run past it, after its last frame's start (119.96 s), so no frame changes.
+  assert(
+    copiedXml.includes('<timept time="5999/50s" value="60s" interp="linear"/>\n') && copiedXml.includes('<timept time="120s" value="60s" interp="linear"/>'),
+    `FCPXML: the map to the clip's out point, never past the asset's end:\n${copiedXml}`
+  );
   console.log("slowed late in the source: ok");
 }
 
@@ -308,6 +317,71 @@ function edit(keepRanges: HeldRange[], frameRate: TimelineFrameRate, duration: n
   eq(pastAaf.picture, [{ kind: "clip", start: 0, length: 50 }, { kind: "filler", length: 50 }], "AAF: Filler where the picture has ended");
   eq(pastAaf.sound, [{ kind: "clip", start: 0, length: 50 }, { kind: "clip", start: 250, length: 50 }], "AAF: its sound, from 10 s");
   console.log("the picture's end: ok");
+}
+
+// --- time maps over the media ---------------------------------------------------------------------------------
+{
+  // A retimed clip's map sets its range (the DTD's "adjusted time range": its first and last points). Through the render's
+  // positions alone it was the clip's own frames, so an editor couldn't extend it into the source; it runs on over the
+  // media now, on one line, at every speed, wherever the clip is: from its clock's 0 to the asset's end — or, its sound
+  // running past where that falls, to its out point, holding the asset's end there, past its last frame's start.
+  type Q = [bigint, bigint];
+  const q = (time: string): Q => {
+    const [n, d = "1"] = time.slice(0, -1).split("/");
+    return [BigInt(n), BigInt(d)];
+  };
+  const plus = (a: Q, b: Q): Q => [a[0] * b[1] + b[0] * a[1], a[1] * b[1]];
+  const minus = (a: Q, b: Q): Q => [a[0] * b[1] - b[0] * a[1], a[1] * b[1]];
+  const cmp = (a: Q, b: Q) => {
+    const x = a[0] * b[1] - b[0] * a[1];
+    return x > BigInt(0) ? 1 : x < BigInt(0) ? -1 : 0;
+  };
+  const attr = (tag: string, name: string) => {
+    const key = ` ${name}="`;
+    const at = tag.indexOf(key);
+    return at < 0 ? undefined : tag.slice(at + key.length, tag.indexOf('"', at + key.length));
+  };
+  let maps = 0;
+  let holds = 0;
+  for (const fr of ["23.976", "25", "29.97", "50", "59.94"] as const) {
+    const fps = RATES[fr];
+    const frame: Q = [BigInt(fps.den), BigInt(fps.num)];
+    const asset: Q = [BigInt(mediaFrames(10, fps) * fps.den), BigInt(fps.num)];
+    for (const rate of [0.25, 0.5, 0.63, 0.75, 1.25, 1.37, 1.5, 2, 2.5, 3.33, 4]) {
+      const [p, d] = [BigInt(Math.round(rate * 100)), BigInt(100)];
+      for (const [start, end] of [[0, 2.5], [2.37, 5.01], [6.5, 10], [7.9833, 10]]) {
+        const what = `${fr} fps, ${rate}× [${start}, ${end}]`;
+        const options = edit([{ start: 0.5, end: 1.5 }, { start, end, rate }], fr, 10);
+        const xml = serializeTimelineXml(options, "fcpx");
+        const want = gridSourceFrames(frameGrid(options.keepRanges, fps, options));
+        for (const clip of fcpClipFrames(xml, fps)) eq(clip.shown, want.slice(clip.at, clip.at + clip.frames), `${what}: FCP shows the render's frames`);
+        const m = /<asset-clip ([^>]*)>\s*<timeMap>([\s\S]*?)<\/timeMap>/.exec(xml);
+        assert(m, `${what}: a time map`);
+        maps++;
+        const clipStart = q(attr(m[1], "start")!);
+        const lastFrame = minus(plus(clipStart, q(attr(m[1], "duration")!)), frame);
+        const out = plus(clipStart, q(attr(m[1], "audioDuration") ?? attr(m[1], "duration")!));
+        const points = [...m[2].matchAll(/<timept time="([^"]+)" value="([^"]+)" interp="linear"\/>/g)].map((t) => ({ time: q(t[1]), value: q(t[2]) }));
+        assert(points.length === 2 || points.length === 3, `${what}: two points, or three`);
+        assert(points[0].time[0] === BigInt(0), `${what}: from its clock's 0`);
+        // Under a frame of its speed into the media there: value · fps < p/q.
+        const [v, vd] = points[0].value;
+        assert(v >= BigInt(0) && v * BigInt(fps.num) * d < vd * BigInt(fps.den) * p, `${what}: under a frame of its speed into the media at 0`);
+        // One line at its speed to the asset's end: Δvalue · q = Δtime · p.
+        const dv = minus(points[1].value, points[0].value);
+        const dt = minus(points[1].time, points[0].time);
+        assert(dv[0] * dt[1] * d === dt[0] * dv[1] * p, `${what}: one line at its speed`);
+        assert(cmp(points[1].value, asset) === 0, `${what}: to the asset's end`);
+        assert(cmp(clipStart, points[0].time) >= 0 && cmp(points[points.length - 1].time, out) >= 0, `${what}: the clip inside the map`);
+        if (points.length === 3) {
+          holds++;
+          assert(cmp(points[2].value, asset) === 0 && cmp(points[2].time, out) === 0, `${what}: holding the asset's end to its out point`);
+          assert(cmp(points[1].time, out) < 0 && cmp(points[1].time, lastFrame) > 0, `${what}: the hold after its last frame's start`);
+        }
+      }
+    }
+  }
+  console.log(`time maps over the media: ${maps} retimed clips at every speed, from their clock's 0 to the asset's end (${holds} holding it to their out point)`);
 }
 
 // --- sound alone ----------------------------------------------------------------------------------------------

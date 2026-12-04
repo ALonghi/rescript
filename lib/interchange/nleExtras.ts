@@ -18,8 +18,11 @@
  *   position reaches in the frame's middle (lib/frameGrid.ts). So the map
  *   runs through the render's exact positions — its first frame at the
  *   render's phase, a step of the exact speed a frame — and FCP picks the
- *   render's source frame on every frame. Markers are `<chapter-marker>`s
- *   inside the clip or gap they fall in, at its local time there.
+ *   render's source frame on every frame. The map's ends set the clip's
+ *   range, so the line runs on over the media, from the clip's local time 0
+ *   to the asset's end: an editor can extend the clip into the source.
+ *   Markers are `<chapter-marker>`s inside the clip or gap they fall in, at
+ *   its local time there.
  * - FCP7 XML (Premiere, Resolve): every clipitem's `start`–`end` on the grid
  *   and its source frames `in`–`out`; a retimed one has Premiere's Time Remap
  *   effect (`timeremap`) at its speed in percent; markers are sequence
@@ -38,7 +41,7 @@
  * plain matching (and the tests pin the shapes this relies on).
  */
 import type { HeldRange } from "../exportArgs";
-import { frameGrid, mediaFrames, rawSourceFrame, TICKS_PER_SECOND, type Speed } from "../frameGrid";
+import { floorDiv, frameGrid, mediaFrames, rawSourceFrame, TICKS_PER_SECOND, type Speed } from "../frameGrid";
 import type { MediaExtent } from "../pictureEnd";
 
 export { mediaFrames } from "../frameGrid";
@@ -71,20 +74,21 @@ export function spineOf(ranges: readonly HeldRange[]): SpineItem[] {
   return out;
 }
 
+/** A clip on the frame grid (see {@link FrameItem}). */
+export type FrameClip = Extract<SpineItem, { kind: "clip" }> & {
+  at: number;
+  frames: number;
+  /** First source frame it plays: the render's (lib/frameGrid.ts). */
+  sourceIn: number;
+  /** Source frames it plays: as many as it takes on the timeline at 1×, that many times its speed at another. */
+  sourceFrames: number;
+  /** The render's source position on its first frame, (2·phase + 1) / 2q frames, and its speed p/q (lib/frameGrid.ts). */
+  phase: number;
+  speed: Speed;
+};
+
 /** A spine element on the frame grid: the frame it starts on and how many it plays. */
-export type FrameItem =
-  | (Extract<SpineItem, { kind: "gap" }> & { at: number; frames: number })
-  | (Extract<SpineItem, { kind: "clip" }> & {
-      at: number;
-      frames: number;
-      /** First source frame it plays: the render's (lib/frameGrid.ts). */
-      sourceIn: number;
-      /** Source frames it plays: as many as it takes on the timeline at 1×, that many times its speed at another. */
-      sourceFrames: number;
-      /** The render's source position on its first frame, (2·phase + 1) / 2q frames, and its speed p/q (lib/frameGrid.ts). */
-      phase: number;
-      speed: Speed;
-    });
+export type FrameItem = (Extract<SpineItem, { kind: "gap" }> & { at: number; frames: number }) | FrameClip;
 
 /**
  * The spine of `ranges` on the frame grid at `fps` (lib/frameGrid.ts, the
@@ -192,18 +196,47 @@ function bigGcd(a: bigint, b: bigint): bigint {
 }
 
 /**
- * A retimed clip's time map (local frame `local` its first frame): from the
- * render's source position on its first frame — ½ of a 1/q step into the
- * frame the render shows there, (2·phase + 1) / 2q frames — to its out
- * point, `frames` steps of the exact speed on: the render's frame at every
- * frame's start between, FCP rounding each down.
+ * Where a retimed clip's own (local) clock starts, in frames: the last whole
+ * frame from which its time map's line ({@link fcpTimeMap}) is still in the
+ * media, under a frame of its speed in: ⌊(2·phase + 1) / 2p⌋.
  */
-function fcpTimeMap(item: Extract<FrameItem, { kind: "clip" }>, local: number, fps: Fps): string[] {
+function retimedStart(item: FrameClip): number {
+  return floorDiv(2 * item.phase + 1, 2 * item.speed.p);
+}
+
+/**
+ * A retimed clip's time map, its first frame at local frame `local`
+ * ({@link retimedStart}): one line, through the render's exact positions —
+ * at its frame j's start, the render's source position in that frame's
+ * middle, (2·phase + 1 + 2jp) / 2q frames, which Final Cut rounds down to the
+ * render's frame — over as much of the media as the clip's clock reaches.
+ * The map's first and last points set the clip's range (the DTD's "adjusted
+ * time range"), so it runs from local time 0, under a frame of its speed into
+ * the media, to where the line reaches the asset's end (`assetFrames`): an
+ * editor can extend the clip's in and out points into the media, and every
+ * frame between is the render's. Final Cut's own maps end on the asset's end
+ * too, at whatever time that falls on. A clip running to the media's end can
+ * have its out point up to a frame of its speed later: the map
+ * holds the asset's end from there to it, past its last frame's start, so no
+ * frame it shows changes, and no value is past the asset's end.
+ */
+function fcpTimeMap(item: FrameClip, local: number, assetFrames: number, fps: Fps): string[] {
   const { p, q } = item.speed;
-  const from = 2 * item.phase + 1;
-  const point = (j: number) =>
-    `  <timept time="${fcpFrames(local + j, fps)}" value="${fcpSourceTime(from + 2 * j * p, 2 * q, fps)}" interp="linear"/>`;
-  return ["<timeMap>", point(0), point(item.frames), "</timeMap>"];
+  // 2q × the source position at local time 0: never below zero, by `local`.
+  const from = 2 * item.phase + 1 - 2 * local * p;
+  const point = (time: string, value: string) => `  <timept time="${time}" value="${value}" interp="linear"/>`;
+  const out = local + item.frames;
+  // The line reaches the asset's end at local time (2q·assetFrames − from) / 2p.
+  const reach = 2 * q * assetFrames - from;
+  const points = [point("0s", fcpSourceTime(from, 2 * q, fps))];
+  if (reach <= 0) {
+    // Media shorter than a frame of its speed: the line alone.
+    points.push(point(fcpFrames(out, fps), fcpSourceTime(from + 2 * out * p, 2 * q, fps)));
+  } else {
+    points.push(point(fcpSourceTime(reach, 2 * p, fps), fcpFrames(assetFrames, fps)));
+    if (reach < 2 * p * out) points.push(point(fcpFrames(out, fps), fcpFrames(assetFrames, fps)));
+  }
+  return ["<timeMap>", ...points, "</timeMap>"];
 }
 
 /**
@@ -233,11 +266,16 @@ function markersByItem(spine: readonly FrameItem[], markers: readonly NleMarker[
   return byItem;
 }
 
+/** The asset an FCPXML document's clips play: its frames (as its `duration` says). */
+export interface FcpAsset {
+  frames: number;
+}
+
 /**
  * Place, retime and mark an FCPXML document written from `spine` (one
- * primary spine of asset-clips and gaps, in its order).
+ * primary spine of asset-clips and gaps, in its order) of `asset`.
  */
-export function addFcpxmlExtras(xml: string, spine: readonly FrameItem[], markers: readonly NleMarker[], fps: Fps): string {
+export function addFcpxmlExtras(xml: string, spine: readonly FrameItem[], markers: readonly NleMarker[], fps: Fps, asset: FcpAsset): string {
   const tags = [...xml.matchAll(/<(asset-clip|gap)\b[^>]*?\/>/g)];
   if (tags.length !== spine.length) return xml;
   const marked = markersByItem(spine, markers, fps);
@@ -256,9 +294,9 @@ export function addFcpxmlExtras(xml: string, spine: readonly FrameItem[], marker
     let local = 0;
     if (item.kind === "clip") {
       const { p, q } = item.speed;
-      local = p === q ? item.sourceIn : Math.round((item.sourceIn * q) / p);
+      local = p === q ? item.sourceIn : retimedStart(item);
       open = withAttribute(open, "start", fcpFrames(local, fps));
-      if (p !== q) children.push(...fcpTimeMap(item, local, fps));
+      if (p !== q) children.push(...fcpTimeMap(item, local, asset.frames, fps));
     }
     // Each marker in the element its frame is in, on that element's own clock.
     for (const marker of marked.get(i) ?? []) {

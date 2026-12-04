@@ -63,6 +63,7 @@ import {
   type Render,
 } from "./renderHarness";
 import { blenderPicture } from "./blenderRetiming";
+import { fcpClipFrames } from "./nleSampling";
 import { heardSourceTimes, makeStripeClip, shownFrames } from "./stripeClip";
 import { nativePictureEnd, pictureEndCases, wasmPictureEnd } from "./pictureEndMedia";
 
@@ -275,18 +276,13 @@ function aligned(a: Float32Array, b: Float32Array, lead: number): { shift: numbe
   return best;
 }
 
-/** Seconds of an FCPXML time ("38/25s", "3s", "0s"). */
-function fcpSeconds(time: string): number {
-  const [num, den = "1"] = time.replace(/s$/, "").split("/");
-  return Number(num) / Number(den);
-}
-
 /**
  * A section slowed late in the source (at 1× its place would run past the
  * media's end) and a slowed copy of the source's end opening the edit,
- * rendered: the Premiere / Resolve and Final Cut files put every clip where
- * the render plays it — the rendered frame there is the clip's first source
- * frame — and the Blender plan shows every frame the render does, with sound
+ * rendered: the Premiere / Resolve file puts every clip where the render
+ * plays it — the rendered frame there is the clip's first source frame — the
+ * Final Cut file and the Blender plan show every frame the render does, by
+ * their own arithmetic (./nleSampling.ts, ./blenderRetiming.ts), with sound
  * and without.
  */
 async function slowedLate(bin: string, render: Render, src: string, source: string[], label: (what: string) => string) {
@@ -321,14 +317,10 @@ async function slowedLate(bin: string, render: Render, src: string, source: stri
         const from = Number(/<in>(\d+)<\/in>/.exec(body)![1]);
         assert(plays(at, from), what(`XML: frame ${at} is source frame ${from}`));
       }
-      // Final Cut: a clip's start is on its own clock, its speed times slower than the media's.
-      const clips = [...serializeTimelineXml(options, "fcpx").matchAll(/<asset-clip [^>]*offset="([^"]+)"[^>]*start="([^"]+)"/g)];
+      // Final Cut, by its own sampling of each clip's time map (./nleSampling.ts): every frame the render's.
+      const clips = fcpClipFrames(serializeTimelineXml(options, "fcpx"), { num: FPS, den: 1 });
       eq(clips.length, keeps.length, what("an asset-clip per range"));
-      clips.forEach((m, i) => {
-        const at = Math.round(fcpSeconds(m[1]) * FPS);
-        const from = Math.round(fcpSeconds(m[2]) * (keeps[i].rate ?? 1) * FPS);
-        assert(plays(at, from), what(`FCPXML: frame ${at} is source frame ${from}`));
-      });
+      for (const clip of clips) clip.shown.forEach((from, j) => assert(plays(clip.at + j, from), what(`FCPXML: frame ${clip.at + j} is source frame ${from}`)));
       // Blender, retimed: by its own arithmetic (./blenderRetiming.ts), every frame the render's.
       const blend = planBlend(keeps, { num: FPS, den: 1 }, { duration: 8 }, { video: true, audio: withAudio });
       assert(blend.frames === rendered.length, what(`Blender's timeline ${blend.frames} frames, the render ${rendered.length}`));
