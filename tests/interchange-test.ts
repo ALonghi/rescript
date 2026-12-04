@@ -11,20 +11,28 @@
  *   clip keeps its place and length;
  * - a section slowed late in the source (longer on the timeline than the
  *   media has left): written, every clip where the render plays it;
+ * - retimed clips frame for frame, by each editor's own sampling
+ *   (./nleSampling.ts): FCP shows the render's source frame on every frame;
+ *   Premiere and Resolve, from whole source frames, within one of it;
+ * - a marker in the edit's last frame inside the clip that frame is in;
+ * - thousands of clips and markers written in well under a second;
  * and that each file still reads back (the library's own readers).
  * Run: bun tests/interchange-test.ts
  */
 import { aafPlan } from "../lib/aaf/aafPlan";
 import { readFCPXML } from "../node_modules/@chatoctopus/timeline/dist/fcpxml/reader.js";
 import { readXMEML } from "../node_modules/@chatoctopus/timeline/dist/xmeml/reader.js";
-import type { HeldRange } from "../lib/exportArgs";
+import type { FrameRate, HeldRange } from "../lib/exportArgs";
+import { frameGrid, gridSourceFrames } from "../lib/frameGrid";
 import { fcpTime, spineOf } from "../lib/interchange/nleExtras";
 import {
   serializeReaperRpp,
   serializeSamplitudeEdl,
   serializeTimelineXml,
   type TimelineExportOptions,
+  type TimelineFrameRate,
 } from "../lib/serializeTimeline";
+import { fcpClipFrames, xmemlFrame, xmemlVideoClips } from "./nleSampling";
 
 function assert(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
@@ -82,9 +90,11 @@ const FPS = { num: 25, den: 1 };
   // reaches in the middle of it — 2.04 s, where frame 50 ends and 51 starts: the earlier — 1 s on its own clock.
   assert(/offset="4s" duration="2s" start="1s"/.test(clips[2]), `the 2× clip: 2 s long, from the render's first frame on its own clock:\n${clips[2]}`);
   assert(/<sequence duration="6s"/.test(xml), "the sequence: everything on it");
+  // Through the render's positions (lib/frameGrid.ts), half a step into the frames it shows: source frame 50.5 on
+  // its first frame, 150.5 at its out point — FCP, rounding each frame's down, shows 50, 52, … 148, as the render does.
   assert(
-    xml.includes('<timept time="0s" value="0s" interp="linear"/>') && xml.includes('<timept time="5s" value="10s" interp="linear"/>'),
-    `a linear 2× time map over the asset:\n${xml}`
+    xml.includes('<timept time="1s" value="101/50s" interp="linear"/>') && xml.includes('<timept time="3s" value="301/50s" interp="linear"/>'),
+    `the 2× clip's time map, its first frame to its out point:\n${xml}`
   );
   assert(xml.includes('<chapter-marker start="0s" duration="1/25s" value="Intro" posterOffset="0s"/>'), "a marker at the start of the first clip");
   assert(/<gap [^>]*>\s*<chapter-marker start="12\/25s"[^>]*value="In the pause"/.test(xml), `a marker in the gap, at its own time:\n${xml}`);
@@ -156,7 +166,11 @@ const FPS = { num: 25, den: 1 };
   assert(/offset="65s" duration="5s" start="55s"/.test(clips[2]), `FCPXML: the rest after it:\n${clips[2]}`);
   // The writer's own time reads "60/1s"; FCP takes it as it takes "60s".
   assert(/<asset [^>]*duration="60\/1s"/.test(fcpx) && /<sequence duration="70s"/.test(fcpx), `FCPXML: the asset is the media, the sequence the edit:\n${fcpx}`);
-  assert(fcpx.includes('<timept time="120s" value="60s" interp="linear"/>'), "FCPXML: a half-speed time map");
+  // Half speed from its first frame (source frame 1125.25) to its out point (1375.25): 1125, 1125, 1126, 1126, …
+  assert(
+    fcpx.includes('<timept time="90s" value="4501/100s" interp="linear"/>') && fcpx.includes('<timept time="110s" value="5501/100s" interp="linear"/>'),
+    "FCPXML: a half-speed time map over the clip"
+  );
   eq(readFCPXML(fcpx).timeline.tracks[0].items.length, 3, "FCPXML: reads back");
   const copied = [...serializeTimelineXml(copy, "fcpx").matchAll(/<asset-clip [^>]*>/g)].map((m) => m[0]);
   assert(/offset="0s" duration="20s" start="100s"/.test(copied[0]) && /offset="20s" duration="60s" start="0s"/.test(copied[1]), `FCPXML: a slowed copy of the source's end:\n${copied.join("\n")}`);
@@ -190,6 +204,93 @@ const FPS = { num: 25, den: 1 };
   ], "AAF sound: no speed, the 2× clip's own audio at 1× for its place");
   eq(aaf.markers.map((m) => m.position), [0, 62, 88, 125], "AAF markers on the frames their times round to");
   console.log("daw formats: ok");
+}
+
+const RATES: Record<TimelineFrameRate, FrameRate> = {
+  "23.976": { num: 24000, den: 1001 },
+  "24": { num: 24, den: 1 },
+  "25": { num: 25, den: 1 },
+  "29.97": { num: 30000, den: 1001 },
+  "30": { num: 30, den: 1 },
+  "50": { num: 50, den: 1 },
+  "59.94": { num: 60000, den: 1001 },
+  "60": { num: 60, den: 1 },
+};
+
+/** Options for `keepRanges` of media `duration` long, at `frameRate`. */
+function edit(keepRanges: HeldRange[], frameRate: TimelineFrameRate, duration: number): TimelineExportOptions {
+  return { keepRanges, duration, mediaFileName: "talk.mp4", frameRate, withVideo: true, withAudio: true };
+}
+
+// --- retimed clips, frame for frame, by each editor's sampling ---------------------------------------
+{
+  const edits: Array<[string, TimelineExportOptions]> = [
+    // The review's: FCP showed 36, 40, 44… where the render shows 34, 38, 42…, and 49, 50, 52, 53… for 50, 52, 53, 55….
+    ["4× from 1.1 s", edit([{ start: 1.1, end: 5.1, rate: 4 }], "30", 10)],
+    ["1.5× from 2 s", edit([{ start: 2, end: 5, rate: 1.5 }], "25", 10)],
+    ["every preset, a pause", edit([{ start: 0.2, end: 1.15, rate: 1.5 }, { start: 1.3, end: 2.05, rate: 0.5, holdAfter: { seconds: 0.5 } }, { start: 2.5, end: 3.0167 }, { start: 3.25, end: 4.45, rate: 0.75 }, { start: 5, end: 6.2, rate: 2 }, { start: 6.3, end: 7.4, rate: 1.25 }], "29.97", 8)],
+    ["typed speeds", edit([{ start: 0.5, end: 30, rate: 1.37 }, { start: 31.25, end: 40, rate: 0.63 }], "23.976", 40)],
+    ["slowed to the media's end", edit([{ start: 0, end: 8 }, { start: 8, end: 10, rate: 0.5 }], "59.94", 10)],
+    ["copies at speed, a pause first", edit([{ start: 5.25, end: 6.1, rate: 0.75, holdBefore: { seconds: 0.4 } }, { start: 0.1, end: 2.05 }, { start: 1.0167, end: 1.55, rate: 1.5 }], "50", 8)],
+  ];
+  let premiereOff = 0;
+  let resolveOff = 0;
+  let retimed = 0;
+  for (const [name, options] of edits) {
+    const fps = RATES[options.frameRate];
+    const want = gridSourceFrames(frameGrid(options.keepRanges, fps, options.duration));
+    const fcp = fcpClipFrames(serializeTimelineXml(options, "fcpx"), fps);
+    eq(fcp.length, options.keepRanges.length, `${name}: every clip`);
+    for (const clip of fcp) eq(clip.shown, want.slice(clip.at, clip.at + clip.frames), `${name}: FCP shows the render's source frame on every frame of the clip at ${clip.at}`);
+    // FCP7 XML can't say how far into its first source frame the render's position is: whole frames from `in`, at
+    // the speed. Its first frame the render's; the rest within one of it — exactly at 1× and whole speeds.
+    for (const format of ["premiere", "resolve"] as const) {
+      const sampling = format === "premiere" ? "floor" : "nearest";
+      for (const clip of xmemlVideoClips(serializeTimelineXml(options, format))) {
+        const whole = clip.speed.n % clip.speed.d === BigInt(0);
+        for (let j = 0; j < clip.end - clip.start; j++) {
+          const off = xmemlFrame(clip, j, sampling) - want[clip.start + j];
+          assert(Math.abs(off) <= (j === 0 || whole ? 0 : 1), `${name}, ${format}: frame ${j} of the clip at ${clip.start} is ${off} from the render's`);
+          if (!whole) {
+            if (format === "premiere") premiereOff += off === 0 ? 0 : 1;
+            else resolveOff += off === 0 ? 0 : 1;
+            if (format === "premiere") retimed++;
+          }
+        }
+      }
+    }
+  }
+  console.log(`retimed frame for frame: FCP every frame; FCP7 XML at fractional speeds, ${premiereOff}/${retimed} frames one off by Premiere's sampling, ${resolveOff}/${retimed} by Resolve's`);
+}
+
+// --- a marker in the edit's last frame --------------------------------------------------------------------
+{
+  // [0–4][6–10] at 30 fps: 240 frames. A marker at 7.99 s rounds to frame 240, past the last: it goes on frame 239,
+  // in the second clip, 9.9667 s into the source — inside the clip, as AAF and Blender have it.
+  const options: TimelineExportOptions = { ...edit([{ start: 0, end: 4 }, { start: 6, end: 10 }], "30", 10), markers: [{ start: 7.99, name: "End" }, { start: -1, name: "Before" }] };
+  const fcpx = serializeTimelineXml(options, "fcpx");
+  const clip = /<asset-clip [^>]*offset="4s"[^>]*>([\s\S]*?)<\/asset-clip>/.exec(fcpx);
+  assert(clip && clip[1].includes('<chapter-marker start="299/30s" duration="1/30s" value="End"'), `FCPXML: the marker on the clip's last frame:\n${fcpx}`);
+  assert(/<asset-clip [^>]*offset="0s"[^>]*>\s*<chapter-marker start="0s"[^>]*value="Before"/.test(fcpx), "FCPXML: one before the edit on its first frame");
+  const markers = [...serializeTimelineXml(options, "premiere").matchAll(/<marker>\s*<comment\/>\s*<name>([^<]*)<\/name>\s*<in>(\d+)<\/in>/g)].map((m) => [m[1], Number(m[2])]);
+  eq(markers, [["End", 239], ["Before", 0]], "FCP7 XML: sequence markers within the edit's frames");
+  eq(aafPlan(options.keepRanges, RATES["30"], options.duration, options.markers).markers.map((m) => m.position), [239, 0], "as AAF has them");
+  console.log("a marker in the last frame: ok");
+}
+
+// --- thousands of clips and markers -------------------------------------------------------------------------
+{
+  const keepRanges: HeldRange[] = Array.from({ length: 5000 }, (_, i) => ({ start: i * 0.2, end: i * 0.2 + 0.15, ...(i % 3 === 0 ? { rate: 1.5 } : {}), ...(i % 7 === 0 ? { holdAfter: { seconds: 0.2 } } : {}) }));
+  const options: TimelineExportOptions = { ...edit(keepRanges, "30", 1000), markers: Array.from({ length: 1000 }, (_, i) => ({ start: i * 0.7, name: `Chapter ${i + 1}` })) };
+  for (const format of ["fcpx", "premiere"] as const) {
+    const t0 = performance.now();
+    const xml = serializeTimelineXml(options, format);
+    const ms = performance.now() - t0;
+    eq((xml.match(/<chapter-marker |<marker>/g) ?? []).length, 1000, `${format}: every marker`);
+    // Every element's markers found once, not each marker looked for in every element (107 s for FCPXML before).
+    assert(ms < 5000, `${format}: 5000 clips and 1000 markers in ${ms.toFixed(0)} ms`);
+    console.log(`5000 clips, 1000 markers: ${format} in ${ms.toFixed(0)} ms`);
+  }
 }
 
 console.log("ALL INTERCHANGE TESTS PASSED");
