@@ -8,7 +8,7 @@
  * Skips the rendering half when the binary hasn't been fetched, so the tests still
  * pass without network; CI fetches it first.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -30,10 +30,13 @@ import {
   REQUIRED_ENCODERS,
   REQUIRED_FILTERS,
   resolveBinary,
+  resolveCaptionFontsDir,
   runAttempts,
   runFFmpeg,
   wantsHardwareDecode,
 } from "../electron/ffmpegRunner";
+import { runRenderJob } from "../electron/exportRender";
+import { CAPTION_PRESETS } from "../lib/captionStyle";
 import * as fetchScript from "../scripts/fetch-ffmpeg.mjs";
 import { frameGrid } from "../lib/frameGrid";
 
@@ -289,6 +292,52 @@ async function main() {
       const plan = buildVideoExport([{ start: 0.5, end: 2.5 }], { withAudio: false });
       const { out } = await render(bin, dir, silent, plan, "silent-out");
       assert(Math.abs(probeDuration(bin, out) - 2) < 0.15, "silent export duration");
+    }
+
+    // The whole render job (electron/exportRender.ts) when its plan can't be made: on a Mac it asks the
+    // source's probe first, which throws here. The job resolves a failure the renderer tells apart (a throw
+    // would cross the IPC as "Error invoking remote method"), and nothing it laid out before is left: the
+    // caption directory, the audio's files, the chapters.
+    {
+      const tmp = join(dir, "failing-job");
+      mkdirSync(tmp);
+      let made = 0;
+      const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+      const hardware = process.env.RESCRIPT_MEDIA_HW;
+      Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
+      delete process.env.RESCRIPT_MEDIA_HW;
+      let result: Awaited<ReturnType<typeof runRenderJob>>;
+      try {
+        result = await runRenderJob({
+          bin,
+          input,
+          request: {
+            kind: "video",
+            keepRanges: ranges,
+            editedDuration: kept,
+            options: { withAudio: true, format: "mp4", resolution: "original", frameRate: null, duration: 6, pictureEnd: null },
+            captions: {
+              style: CAPTION_PRESETS.classic,
+              track: { frame: { width: 320, height: 240 }, cues: [{ start: 0.2, end: 0.9, lines: [[{ text: "Hello", start: 0.2 }]] }] },
+            },
+            audio: { duration: 6, loudnessTarget: -16 },
+            chapters: [{ start: 0, title: "One" }, { start: 1, title: "Two" }],
+          },
+          captionFontsDir: resolveCaptionFontsDir({ packaged: false, resourcesPath: "", repoRoot: root }),
+          tempPath: (ext) => join(tmp, `${made++}${ext}`),
+          signal: new AbortController().signal,
+          probeVideo: async () => {
+            throw new Error("probe broke");
+          },
+          onProgress: () => {},
+        });
+      } finally {
+        Object.defineProperty(process, "platform", platform);
+        if (hardware !== undefined) process.env.RESCRIPT_MEDIA_HW = hardware;
+      }
+      eq(result.ok ? "rendered" : { code: result.code, detail: result.detail }, { code: "failed", detail: "probe broke" }, "a plan that can't be made: a failure, not a throw");
+      assert(made >= 3, `the job laid out its captions, audio and chapters first (${made} temp paths)`);
+      eq(readdirSync(tmp), [], "nothing left of the failed job");
     }
 
     // Many cuts: a graph far past what would fit on a Windows command line.

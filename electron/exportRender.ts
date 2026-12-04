@@ -52,7 +52,7 @@ async function removeQuietly(path: string): Promise<void> {
   }
 }
 
-/** Render `job.request` from `job.input` into a temp file. */
+/** Render `job.request` from `job.input` into a temp file; resolves the output or why there is none, never throws. */
 export async function runRenderJob(job: RenderJob): Promise<RenderJobResult> {
   const { bin, input, request, tempPath, signal } = job;
   let lastSent = -1;
@@ -95,20 +95,26 @@ export async function runRenderJob(job: RenderJob): Promise<RenderJobResult> {
     }
     const progressStart = audioJob?.progressStart ?? 0;
 
-    const configs = await renderConfigs(bin, job.probeVideo, request, captionJob?.files ?? null, audioJob?.graph ?? UNPROCESSED_AUDIO, {
-      sourcePath: input,
-      chaptersPath,
-    });
-    // Every config shares the filtergraph; only decode/encode flags differ.
-    const { ext, filter } = configs[0].plan;
-    const out = tempPath(`.${ext}`);
-    const graphPath = tempPath(".txt");
-    temps.push(graphPath);
+    let configs: Awaited<ReturnType<typeof renderConfigs>>;
+    let graphPath: string;
+    let out: string;
     try {
-      await writeFile(graphPath, filter, "utf8");
+      configs = await renderConfigs(bin, job.probeVideo, request, captionJob?.files ?? null, audioJob?.graph ?? UNPROCESSED_AUDIO, {
+        sourcePath: input,
+        chaptersPath,
+      });
+      // Every config shares the filtergraph and the output; only decode/encode flags differ.
+      out = tempPath(`.${configs[0].plan.ext}`);
+      graphPath = tempPath(".txt");
+      temps.push(graphPath);
+      await writeFile(graphPath, configs[0].plan.filter, "utf8");
     } catch (err) {
+      // A plan that can't be made (its probe, a source it can't read again) fails like a file that can't be
+      // written: resolved, not thrown across the IPC, where it would reach the renderer as "Error invoking
+      // remote method" and lose its kind.
       return ioFail(err);
     }
+    const { ext } = configs[0].plan;
     const attempts: RunAttempt[] = configs.map((config) => ({
       label: configLabel(config),
       args: nativeExportArgs(input, graphPath, config.plan, out, { hardwareDecode: config.hardwareDecode }),
@@ -146,6 +152,7 @@ export async function runRenderJob(job: RenderJob): Promise<RenderJobResult> {
         ...(fallbacks.length > 0 ? { fallback: fallbacks.join("\n---\n") } : {}),
       };
     } catch (err) {
+      await removeQuietly(out);
       return ioFail(err);
     }
   } finally {
