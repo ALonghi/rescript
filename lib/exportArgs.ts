@@ -362,7 +362,7 @@ export function escapeFilterValue(value: string): string {
  * (lib/captionFrames.ts `frameClockBurn`), each of which shows the caption
  * of the moment its picture is from: a copy carries its own captions, a
  * slowed range holds each one as long as its words take, a pause holds the
- * frame before it, caption and all.
+ * frame next to it, caption and all.
  */
 export function captionFilter({ assPath, fontsDir, displaySize }: CaptionFiles): string {
   const size = `${Math.round(displaySize.width)}x${Math.round(displaySize.height)}`;
