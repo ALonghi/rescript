@@ -221,8 +221,12 @@ const FAST = ranges([{ start: 0, end: 8 }], [], [], rateMap([{ id: 1, start: 2, 
   assert(meta.startsWith(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=75000\ntitle=A\\=b\\;c\\#d\\\\e\n"), `FFMETADATA:\n${meta}`);
   assert(meta.includes("START=75000\nEND=300000\ntitle=End"), "the last to the end");
   eq(chaptersFromStart(chapters, "Intro"), [{ start: 0, title: "Intro" }, ...chapters], "rendered media: an intro at 0:00 before a later first marker");
-  eq(chaptersFromStart([{ start: 0.0004, title: "Cold open" }, { start: 9, title: "B" }], "Intro"), [{ start: 0.0004, title: "Cold open" }, { start: 9, title: "B" }], "a marker at the start is the first");
+  eq(chaptersFromStart([{ start: 0.0004, title: "Cold open" }, { start: 9, title: "B" }], "Intro"), [{ start: 0, title: "Cold open" }, { start: 9, title: "B" }], "a marker at the start is the first");
   eq(chaptersFromStart([], "Intro"), [], "no markers, no chapters");
+  // A marker a word click put at 0.001 (or anywhere in the first second) starts the edit: no 1 ms intro.
+  eq(chaptersFromStart([{ start: 0.001, title: "Welcome" }, { start: 9, title: "B" }], "Intro"), [{ start: 0, title: "Welcome" }, { start: 9, title: "B" }], "a first marker at 0.001: at 0");
+  eq(chaptersFromStart([{ start: 0.9, title: "Welcome" }], "Intro"), [{ start: 0, title: "Welcome" }], "inside the first second: at 0, as the YouTube list has it");
+  eq(chaptersFromStart([{ start: 1, title: "Later" }], "Intro").map((c) => c.title), ["Intro", "Later"], "from 1 s: an intro before it");
   const vtt = webvttChapters(chapters, 300);
   assert(vtt.startsWith("WEBVTT\n\n1\n00:00:12.400 --> 00:01:15.000\nChapter 1\n\n2\n00:01:15.000 --> 00:05:00.000\nSecond line"), `WebVTT:\n${vtt}`);
   eq(youtubeChapters(chapters, 300, "Intro"), "00:00 Intro\n00:12 Chapter 1\n01:15 Second line", "YouTube: 00:00 first, an intro put there");

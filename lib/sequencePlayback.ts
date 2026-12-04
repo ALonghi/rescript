@@ -98,7 +98,8 @@ export function playheadAt(seq: EditSequence, spot: SequenceSpot): Playhead {
  * (undefined) it stays in, within its new length. Out of one (null, or one
  * that's gone), it's back on the recording: where a pause held its frame, or
  * at a copy's anchor. In a copy, it shows the copy's own frame; carried into
- * another pause, it waits at that one's anchor.
+ * another pause, the frame it held when that one has the same anchor (a split
+ * pause's other half), else that one's anchor.
  */
 export function playheadAfterEdit(
   head: Playhead,
@@ -116,10 +117,13 @@ export function playheadAfterEdit(
     return { currentTime: was?.fill.kind === "range" ? was.at : head.currentTime, insertPlayhead: null };
   }
   const offset = Math.min(Math.max(0, into.offset), now.duration);
+  // A pause at the same anchor (the other half of a split one) holds the
+  // same frame: where a cut took the anchor in, that's not the anchor.
+  const sameAnchor = now.id === inside.id || before.find((i) => i.id === inside.id)?.at === now.at;
   const currentTime =
     now.fill.kind === "range"
       ? Math.min(now.fill.start + offset * now.fill.rate, now.fill.end)
-      : now.id === inside.id
+      : sameAnchor
         ? head.currentTime
         : now.at;
   if (now.id === inside.id && offset === inside.offset && Math.abs(currentTime - head.currentTime) < 1e-9) return null;

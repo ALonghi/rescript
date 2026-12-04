@@ -36,7 +36,7 @@ const words: Word[] = Array.from({ length: 10 }, (_, k) => ({
 }));
 
 /** A stand-in for a DOM element, as lib/keyboard.ts reads one: in a menu, a popup panel, on a control. */
-function element(opts: { tag?: string; type?: string; editable?: boolean; popup?: "menu" | "dialog"; ownSpace?: boolean; control?: boolean } = {}) {
+function element(opts: { tag?: string; type?: string; editable?: boolean; popup?: "menu" | "dialog"; ownSpace?: boolean; control?: boolean; attrs?: string[] } = {}) {
   const popup = opts.popup
     ? { getAttribute: (name: string) => (name === "role" ? opts.popup : null), hasAttribute: (name: string) => name === "data-own-space" && !!opts.ownSpace }
     : null;
@@ -44,6 +44,7 @@ function element(opts: { tag?: string; type?: string; editable?: boolean; popup?
     tagName: opts.tag ?? "DIV",
     type: opts.type ?? "",
     isContentEditable: !!opts.editable,
+    hasAttribute: (name: string) => (opts.attrs ?? []).includes(name),
     closest: (selector: string) => (selector.includes("role=\"menu\"") ? popup : selector.startsWith("button") && opts.control ? {} : null),
   } as unknown as EventTarget;
 }
@@ -265,6 +266,8 @@ async function main() {
     eq(menuFocus(element({ popup: "dialog" }), true, false), "other", "a popup panel: transport keys only");
     eq(menuFocus(element({ popup: "menu" }), true, false), "other", "a menu");
     eq(menuFocus(body, true, true), "other", "a modal dialog has them");
+    // The transcript's text layer is a textarea whose undo is the project's: Edit's named steps, no Clip keys.
+    eq(menuFocus(element({ tag: "TEXTAREA", attrs: ["data-transcript-text"] }), true, false), "other", "the transcript's text layer");
     console.log("where the keys go: ok");
   }
 

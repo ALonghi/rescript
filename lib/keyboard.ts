@@ -14,6 +14,17 @@ export function isTypingTarget(target: EventTarget | null): boolean {
 }
 
 /**
+ * Whether `target` is the transcript's text layer (components/TranscriptTextLayer.tsx):
+ * a textarea for selection and the caret, which takes no edits of its own
+ * (they're the editor's: ⌫ cuts words, ⌘Z undoes the project's history),
+ * so it's a text field to the editor's bare keys but not for undo.
+ */
+export function isTranscriptText(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  return !!el && typeof el.hasAttribute === "function" && el.hasAttribute("data-transcript-text");
+}
+
+/**
  * Whether a modal dialog (`aria-modal="true"`: the Export dialog, a project
  * bundle flow) is open in `doc`. It owns the keyboard wherever focus is: a
  * native Save panel or a control that went away can leave focus on the page

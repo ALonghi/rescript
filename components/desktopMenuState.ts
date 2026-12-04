@@ -14,7 +14,7 @@
  * - the key each Clip item is on in the editor.
  * hooks/useDesktopMenuState.ts sends it to the shell whenever it changes.
  */
-import { editorKeyPlace, isTypingTarget } from "@/lib/keyboard";
+import { editorKeyPlace, isTranscriptText, isTypingTarget } from "@/lib/keyboard";
 import type { EditorState } from "@/lib/store";
 import { historyLabels, type EditLabel } from "@/lib/store/history";
 import type { MenuFocus, PageMenuState } from "@/types/rescript-desktop";
@@ -22,11 +22,14 @@ import { clipMenuKeys, clipMenuState } from "./clipMenuState";
 
 /**
  * Where a key pressed now would go, with `active` focused: a text field
- * ("typing"); the editor's body ("editor": the editor has a project ready
+ * ("typing"; not the transcript's text layer, whose undo is the project's:
+ * "other"); the editor's body ("editor": the editor has a project ready
  * and its shortcuts take the key, as hooks/useEditorShortcuts.ts decides,
  * not a popup panel's transport-only keys); anywhere else ("other").
  */
 export function menuFocus(active: EventTarget | null, ready: boolean, modal: boolean): MenuFocus {
+  // The transcript's text layer undoes the project, not text: Edit's named steps, no Clip keys.
+  if (isTranscriptText(active)) return "other";
   if (isTypingTarget(active)) return "typing";
   const place = ready ? editorKeyPlace(active, modal) : null;
   return place && !place.inPopup ? "editor" : "other";

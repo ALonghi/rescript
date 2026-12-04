@@ -36,6 +36,7 @@ import {
   type ClipMenuAction,
   type MenuCommand,
   type PageMenuState,
+  withKeysWhere,
 } from "../electron/menu";
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -392,6 +393,14 @@ console.log("clip keys: ok");
   ] as const) {
     assert(parsePageMenuState(bad) === undefined, `${what}: ignored`);
   }
+  // The keys as they are: docked DevTools have them (typing, its own undo), or the page hasn't.
+  const at = (focused: boolean, devtools: boolean) => ({ isFocused: () => focused, isDevToolsFocused: () => devtools });
+  const live = good as PageMenuState;
+  eq(withKeysWhere(live, at(true, false)), live, "the page has the keys: as it said");
+  eq(withKeysWhere(live, at(false, true)).focus, "typing", "its DevTools have them: typing, so no Clip key is live and ⌘Z is theirs");
+  eq(withKeysWhere(live, at(false, false)).focus, "other", "neither: no Clip key is live");
+  eq(withKeysWhere({ ...live, focus: "typing" }, at(false, false)).focus, "typing", "typing stays typing");
+  eq(withKeysWhere(live, at(false, true)).undo, "Add Pause", "the rest as it said");
   console.log("page states at the IPC boundary: ok");
 }
 

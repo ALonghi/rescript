@@ -19,7 +19,7 @@
  */
 import type { MessageKey } from "../i18n/messages/en";
 import { editCarry, type Carry } from "../insertionCarry";
-import { joinInsertions } from "../insertionSplit";
+import { joinInsertions, splitInsertion } from "../insertionSplit";
 import { anchoredMarkers, carryMarkers } from "../markers";
 import { playheadAfterEdit, type Playhead } from "../sequencePlayback";
 import type { EditSnapshot, Insertion } from "../types";
@@ -286,26 +286,47 @@ function gestureEntry(s: Pick<HistoryState, "gestureActive" | "past">): HistoryE
  * Still where the step left it: back where it was before the step (`entry`'s
  * `playhead`), so undo takes back what the edit did to it too. Moved since:
  * undo doesn't move it (as in Final Cut and Premiere), it stays on the same
- * moment, carried as an edit carries it — inside the second half of a split
- * the step joins back, as far into the whole one; inside a pause or copy
- * that's otherwise gone, on its frame; at the very end of what it's in,
- * where it was before the step, as that end may now be another's start.
+ * moment, carried as an edit carries it — in a copy, on the same second of
+ * the recording; through a split the step joins back or takes apart, into
+ * the whole one or the half that plays it; inside a pause or copy that's
+ * otherwise gone, on its frame.
  */
 function restoredPlayhead(s: HistoryState, entry: HistoryEntry): Partial<Playhead> {
   const head = playheadOf(s);
-  const untouched = !!head && !!entry.after && samePlayhead(head, entry.after);
   const now = s.insertPlayhead;
-  const still = now ? entry.insertions.find((i) => i.id === now.id) : undefined;
-  if (!untouched) {
-    if (!now || !still) return carriedPlayhead(s, entry.insertions, movesOf(s, entry.insertions, now ? joinedBack(s.insertions, entry.insertions, now.id) : undefined));
-    if (now.offset < still.duration - 1e-9) return carriedPlayhead(s, entry.insertions, movesOf(s, entry.insertions));
+  if (!head || !entry.after || !samePlayhead(head, entry.after)) {
+    const through = now ? (joinedBack(s.insertions, entry.insertions, now.id) ?? splitBack(s.insertions, entry.insertions, now.id)) : undefined;
+    return carriedPlayhead(s, entry.insertions, movesOf(s, entry.insertions, through));
   }
   const p = entry.playhead;
   const inside = p?.insertPlayhead;
   const into = inside ? entry.insertions.find((i) => i.id === inside.id) : undefined;
   if (!p || (inside && !into)) return carriedPlayhead(s, entry.insertions, movesOf(s, entry.insertions));
   const back: Playhead = inside && into ? { ...p, insertPlayhead: { id: inside.id, offset: Math.min(Math.max(0, inside.offset), into.duration) } } : p;
-  return head && samePlayhead(head, back) ? {} : back;
+  return samePlayhead(head, back) ? {} : back;
+}
+
+/**
+ * When insertion `id` of `now` is one that `then` has as a split's two
+ * halves (the first keeping its id, the second right after it at its
+ * anchor, the two joining into it): the split's carry, which takes points in
+ * it into the half that plays them. Undefined otherwise.
+ */
+function splitBack(now: readonly Insertion[], then: readonly Insertion[], id: number): Carry | undefined {
+  const whole = now.find((i) => i.id === id);
+  const k = then.findIndex((i) => i.id === id);
+  if (!whole || k < 0) return undefined;
+  const second = then.slice(k + 1).find((i) => i.at === then[k].at);
+  const join = second ? joinInsertions(then, id, second.id) : null;
+  if (!second || !join || !sameInsertion(join.joined, whole)) return undefined;
+  return splitInsertion(now, id, then[k].duration, second.id)?.carry;
+}
+
+/** Whether two insertions play the same: anchor, length and what fills it. */
+function sameInsertion(a: Insertion, b: Insertion): boolean {
+  if (a.at !== b.at || Math.abs(a.duration - b.duration) > 1e-6 || a.fill.kind !== b.fill.kind) return false;
+  if (a.fill.kind !== "range" || b.fill.kind !== "range") return true;
+  return Math.abs(a.fill.start - b.fill.start) < 1e-6 && Math.abs(a.fill.end - b.fill.end) < 1e-6 && Math.abs(a.fill.rate - b.fill.rate) < 1e-9;
 }
 
 /**

@@ -184,8 +184,9 @@ extract something first instead of nudging it over:
 - `electron/main.ts` (635): `app://` static serving went to
   `electron/appProtocol.ts` and the application menu's window bookkeeping
   to `electron/appMenu.ts`. The remaining IPC handlers are the next move.
-- `lib/serializeTranscript.ts` (743): `t3/captions-burn-in` moves cue building
-  into `lib/captionCues.ts`, taking it to about 620. The binary document
-  writers (DOCX, PDF) are the next natural move.
-- `electron/media.ts` (691): two in-flight branches together take it to
-  about 740.
+- `electron/media.ts` (699): the closest to the limit. The export render
+  handler (about 130 lines: the request, chapters and caption files, the
+  run) is the next move, into its own module, before anything is added.
+- `lib/serializeTranscript.ts` (629): cue building went to
+  `lib/captionCues.ts`; the binary document writers (DOCX, PDF) are the
+  next natural move.

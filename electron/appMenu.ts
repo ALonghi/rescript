@@ -21,6 +21,7 @@ import {
   type MenuCommand,
   type PageMenuState,
   type RecentProject,
+  withKeysWhere,
 } from "./menu";
 
 /** What each window's page last said about its menus. */
@@ -97,9 +98,19 @@ export function installAppMenu(deps: AppMenuDeps): void {
     canExportProject: deps.canExportProject,
     page: () => {
       const win = menuWindow();
-      return (win && pages.get(win.webContents)) ?? null;
+      const page = (win && pages.get(win.webContents)) ?? null;
+      return win && page ? withKeysWhere(page, win.webContents) : page;
     },
   });
   app.on("browser-window-focus", refreshAppMenu);
   app.on("browser-window-blur", refreshAppMenu);
+  // Docked DevTools take the keys inside the same window, with no window
+  // blur and no change on the page: redraw as focus moves between them.
+  app.on("web-contents-created", (_event, contents) => {
+    contents.on("focus", refreshAppMenu);
+    contents.on("blur", refreshAppMenu);
+    contents.on("devtools-focused", refreshAppMenu);
+    contents.on("devtools-closed", refreshAppMenu);
+  });
 }
+

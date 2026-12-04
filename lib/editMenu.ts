@@ -12,7 +12,7 @@
  * - a modal dialog (the Export dialog, a project bundle flow) owning the
  *   menus as it owns the keys: no edit reaches the project behind it.
  */
-import { isTypingTarget, modalOpen } from "./keyboard";
+import { isTranscriptText, isTypingTarget, modalOpen } from "./keyboard";
 import { useEditorStore } from "./store";
 
 export type EditAction = "undo" | "redo";
@@ -53,7 +53,7 @@ export function runMenuEdit(action: EditAction, now = performance.now()): void {
   if (samePress(last, "menu", action, now)) return;
   last = { source: "menu", action, at: now };
   const focused = document.activeElement;
-  if (isTypingTarget(focused)) {
+  if (isTypingTarget(focused) && !isTranscriptText(focused)) {
     // The field's own history, as the built-in menu role would.
     document.execCommand(action);
     return;

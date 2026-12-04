@@ -270,6 +270,28 @@ async function main() {
   store.getState().redo();
   assert(store.getState().insertions[0].duration === 2, "and it redoes");
 
+  // A pause whose anchor a cut took in holds the frame where the cut ends; split at the playhead
+  // and joined back, the playhead stays on that frame, not on the anchor inside the cut.
+  {
+    const { runClipAction } = await import("../components/timeline/clipActions");
+    const evenly: Word[] = Array.from({ length: 5 }, (_, k) => ({ id: k + 1, text: `w${k}`, start: k * 2, end: k * 2 + 1.5, speaker: 0, deleted: false }));
+    store.getState().reset();
+    store.setState({ duration: 10, mediaKind: "video", status: "ready" });
+    store.getState().setWords(evenly);
+    const held = store.getState().addPause(5.5, 1)!;
+    store.getState().deleteWords([3]);
+    const point = selectPlacedInsertions(store.getState()).find((p) => p.id === held)!.point;
+    assert(point === 4, `the cut takes the anchor in: it holds 4 (${point})`);
+    store.getState().seekToInsertion(held, 0.4);
+    assert(runClipAction("split", store.getState()), "S splits the pause");
+    s = store.getState();
+    assert(s.insertPlayhead?.offset === 0 && s.currentTime === 4, `split: on the held frame (${s.currentTime})`);
+    const [a, b] = s.insertions;
+    s.joinInsertions(a.id, b.id);
+    s = store.getState();
+    assert(s.insertPlayhead?.id === a.id && Math.abs(s.insertPlayhead.offset - 0.4) < 1e-9 && s.currentTime === 4, `joined: still on it (${s.currentTime})`);
+  }
+
   store.getState().reset();
   s = store.getState();
   assert(s.insertions.length === 0 && s.nextInsertionId === 1 && s.insertPlayhead === null, "reset");

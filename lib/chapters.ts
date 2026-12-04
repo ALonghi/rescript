@@ -72,13 +72,17 @@ export function parseChapters(value: unknown, editedDuration: number): Chapter[]
 }
 
 /**
- * The chapters as rendered media writes them: from 0:00, with `introTitle`
- * there when no marker is. ffmpeg's MP4 muxer (and so M4A and MOV) starts
+ * The chapters as rendered media writes them: from 0:00, the first marker
+ * moved there when it's inside the first second, else `introTitle` there. ffmpeg's MP4 muxer (and so M4A and MOV) starts
  * the first chapter at 0 whatever its START, so without this a first marker
  * at 0:18 would name 0:00–0:18 too; every container gets the same list.
  */
 export function chaptersFromStart(chapters: readonly Chapter[], introTitle: string): Chapter[] {
-  if (chapters.length === 0 || chapters[0].start < 0.001) return [...chapters];
+  if (chapters.length === 0) return [];
+  // A first marker inside the first second starts the edit, as in the YouTube
+  // list (`youtubeChapters`), so both lists agree, and a marker a click put at
+  // 0.001 doesn't leave a 1 ms intro before it.
+  if (Math.floor(chapters[0].start + EPS) === 0) return [{ ...chapters[0], start: 0 }, ...chapters.slice(1)];
   return [{ start: 0, title: cleanChapterTitle(introTitle) || "Intro" }, ...chapters].slice(0, MAX_CHAPTERS);
 }
 

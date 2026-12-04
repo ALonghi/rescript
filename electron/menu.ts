@@ -141,6 +141,18 @@ export function parsePageMenuState(value: unknown): PageMenuState | null | undef
 }
 
 /**
+ * What the page said, as the keys are now: typing while its DevTools have
+ * them (their console takes letters, and ⌘Z there is its own: the built-in
+ * roles), elsewhere while the page itself hasn't them. Its Clip keys are
+ * live only while the page has the keys.
+ */
+export function withKeysWhere(page: PageMenuState, contents: { isFocused(): boolean; isDevToolsFocused(): boolean }): PageMenuState {
+  if (contents.isDevToolsFocused()) return page.focus === "typing" ? page : { ...page, focus: "typing" };
+  if (!contents.isFocused() && page.focus === "editor") return { ...page, focus: "other" };
+  return page;
+}
+
+/**
  * How a Clip item shows the key that does it in the editor (`key`).
  * - Linux and Windows draw the menus, and an item whose
  *   `registerAccelerator` is false shows its accelerator but is left out of

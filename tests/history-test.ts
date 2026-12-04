@@ -13,6 +13,7 @@
  */
 import { applyWordBounds } from "../lib/edits";
 import { copyInsertion } from "../lib/insertions";
+import { joinInsertions, splitInsertion } from "../lib/insertionSplit";
 import {
   beginGestureEdit,
   commitEdit,
@@ -245,6 +246,61 @@ const empty: HistoryState = {
   console.log("history undo puts the playhead back: ok");
 }
 
+// --- moved since the step: undo and redo keep it on the same moment, through splits and joins -------
+{
+  const near = (st: HistoryState, t: number, id: number, offset: number, what: string) =>
+    assert(
+      Math.abs(st.currentTime! - t) < 1e-9 && st.insertPlayhead?.id === id && Math.abs(st.insertPlayhead.offset - offset) < 1e-9,
+      `${what} (${JSON.stringify([st.currentTime, st.insertPlayhead])})`
+    );
+  // Copy 1 plays [4, 8]; split 2 s in, then joined back.
+  const whole = copyInsertion(1, 8, { start: 4, end: 8 });
+  let s: HistoryState = { ...empty, insertions: [whole], currentTime: 4, insertPlayhead: { id: 1, offset: 0 } };
+  const split = splitInsertion(s.insertions, 1, 2, 2)!;
+  s = { ...s, ...commitEdit(s, { insertions: split.insertions }, "history.splitCopy", split.carry) };
+  const join = joinInsertions(s.insertions, 1, 2)!;
+  s = { ...s, ...commitEdit(s, { insertions: join.insertions }, "history.joinCopies", join.carry) };
+  // Clicked 3.2 s into the joined copy (second 7.2), then undo the join: the second half, 1.2 s in.
+  s = { ...s, currentTime: 7.2, insertPlayhead: { id: 1, offset: 3.2 } };
+  s = { ...s, ...undoEdit(s)! };
+  near(s, 7.2, 2, 1.2, "undo a join after moving: the same second, in the half that plays it");
+  // Undo the split too, move, redo it: into the half again.
+  s = { ...s, ...undoEdit(s)! };
+  s = { ...s, currentTime: 7.5, insertPlayhead: { id: 1, offset: 3.5 } };
+  s = { ...s, ...redoEdit(s)! };
+  near(s, 7.5, 2, 1.5, "redo a split after moving: the same second, in its second half");
+
+  // Pause halves 0.4 + 0.6 joined; moved 0.8 s in; undo: 0.4 s into the second half.
+  const p = (id: number, d: number) => ({ id, at: 3, duration: d, fill: { kind: "pause" as const } });
+  let q: HistoryState = { ...empty, insertions: [p(1, 0.4), p(2, 0.6)], currentTime: 3, insertPlayhead: { id: 2, offset: 0.1 } };
+  const pj = joinInsertions(q.insertions, 1, 2)!;
+  q = { ...q, ...commitEdit(q, { insertions: pj.insertions }, "history.joinPauses", pj.carry) };
+  q = { ...q, currentTime: 3, insertPlayhead: { id: 1, offset: 0.8 } };
+  q = { ...q, ...undoEdit(q)! };
+  near(q, 3, 2, 0.4, "undo a pause join after moving: as far in, in the second half");
+
+  // A copy re-sped (1× to 0.5×), the playhead moved 6 s in (second 7): undo keeps second 7.
+  let r: HistoryState = { ...empty, insertions: [whole], currentTime: 4, insertPlayhead: { id: 1, offset: 0 } };
+  r = { ...r, ...commitEdit(r, { insertions: [copyInsertion(1, 8, { start: 4, end: 8 }, 0.5)] }, "history.speed") };
+  r = { ...r, currentTime: 7, insertPlayhead: { id: 1, offset: 6 } };
+  r = { ...r, ...undoEdit(r)! };
+  near(r, 7, 1, 3, "undo a speed change after moving: on the same second");
+  // Its start trimmed out to 2, moved to second 7 (5 s in): undo keeps second 7.
+  let t: HistoryState = { ...empty, insertions: [whole], currentTime: 4.5, insertPlayhead: { id: 1, offset: 0.5 } };
+  t = { ...t, ...commitEdit(t, { insertions: [copyInsertion(1, 8, { start: 2, end: 8 })] }, "history.trimClip") };
+  t = { ...t, currentTime: 7, insertPlayhead: { id: 1, offset: 5 } };
+  t = { ...t, ...undoEdit(t)! };
+  near(t, 7, 1, 3, "undo a trim after moving: on the same second");
+  // At the very end of a pause no step touched, moved there since: undo leaves it.
+  const closing = { id: 5, at: 12, duration: 2, fill: { kind: "pause" as const } };
+  let e: HistoryState = { ...empty, insertions: [closing], currentTime: 2.5, insertPlayhead: null };
+  e = { ...e, ...commitEdit(e, { manualCuts: [{ id: 1, start: 6, end: 7 }] }, "history.deleteWords") };
+  e = { ...e, currentTime: 12, insertPlayhead: { id: 5, offset: 2 } };
+  e = { ...e, ...undoEdit(e)! };
+  near(e, 12, 5, 2, "undo an unrelated step at a pause's end: left there");
+  console.log("history undo after moving the playhead: ok");
+}
+
 // --- a drag that changes nothing leaves redo as it was ---------------------------------------------
 {
   const cut = [{ id: 1, start: 1, end: 2 }];
@@ -411,6 +467,29 @@ async function main() {
   h = store.getState();
   assert(h.insertPlayhead?.id === copy.id && Math.abs(h.insertPlayhead.offset - 1) < 1e-9 && Math.abs(h.currentTime - 3) < 1e-9, `back on second 3 (${JSON.stringify(h.insertPlayhead)})`);
   console.log("store drag past the playhead and back: ok");
+
+  // Edit > Undo from the menu: a text field's own history, but the transcript's text layer
+  // (a textarea that takes no edits of its own) undoes the project.
+  {
+    const { runMenuEdit, SAME_PRESS_MS } = await import("../lib/editMenu");
+    const field = (attrs: string[]) => ({ tagName: "TEXTAREA", isContentEditable: false, hasAttribute: (n: string) => attrs.includes(n) });
+    const texts = { n: 0 };
+    const textEdits = (): number => texts.n;
+    const g = globalThis as { document?: unknown };
+    const had = g.document;
+    const at = (active: unknown) => (g.document = { activeElement: active, execCommand: () => void texts.n++, querySelector: () => null });
+    store.getState().setWords(words);
+    store.getState().deleteWords([2]);
+    const steps = store.getState().past.length;
+    at(field(["data-transcript-text"]));
+    runMenuEdit("undo", 1_000);
+    assert(store.getState().past.length === steps - 1 && textEdits() === 0, "the transcript's text layer: the project's undo");
+    at(field([]));
+    runMenuEdit("redo", 1_000 + SAME_PRESS_MS * 2);
+    assert(store.getState().past.length === steps - 1 && textEdits() === 1, "a text field: its own");
+    g.document = had;
+    console.log("menu undo by focus: ok");
+  }
   console.log("ALL HISTORY TESTS PASSED");
 }
 
