@@ -11,9 +11,13 @@
  *   back to the source's time, and `fps` gives each grid frame from where it
  *   starts the source frame on screen there, however long before that frame
  *   was stored — a screen recording only stores one when the picture changes,
- *   a phone under load skips some. Each range then finds the frame its first
- *   grid frame shows in its own stretch of the source, and never takes the
- *   frame before it from the range played before.
+ *   a phone under load skips some. Past the source's last frame, that frame
+ *   stays on screen as far as any of its ranges reaches: a range runs on past
+ *   the picture's end with its sound, and can start there when the grid has
+ *   only the media's duration to go by, not where its picture ends
+ *   (lib/pictureEnd.ts), and the picture ends first. Each range then finds
+ *   the frame its first grid frame shows in its own stretch of the source,
+ *   and never takes the frame before it from the range played before.
  * - Each source is cut into the ranges' windows by one `segment` filter:
  *   every frame goes to the one range whose stretch of the source it is in,
  *   rather than through a trim for every range. ffmpeg looks over the whole
@@ -133,31 +137,32 @@ export function gridVideoParts(grid: FrameGrid, sourceOf: (i: number) => VideoSo
   const { rate, segments } = grid;
   const frameS = rate.den / rate.num;
   const parts: string[] = [];
-  /** Each source's frames on the grid, on the source's clock, by its label. */
-  const onGrid = new Map<string, string>();
-  const gridded = ({ label, seekMs }: VideoSource) => {
-    let out = onGrid.get(label);
-    if (!out) {
-      out = `[gc${onGrid.size}]`;
-      // From the start (the first frame held until it's stored, as a player shows it), or for a seeked reader
-      // from the first frame it reads, the keyframe before its seek. `fps` rounds every frame from its
-      // `start_time`, which off a grid frame's own time would move them all.
-      const placed = seekMs > 0 ? `setpts=PTS+${msText(seekMs)}/TB,fps=${rate.num}/${rate.den}` : `fps=${rate.num}/${rate.den}:start_time=0`;
-      parts.push(`${label}${placed}${out}`);
-      onGrid.set(label, out);
-    }
-    return out;
-  };
   const windows = segments.map((s, n) => {
-    const label = gridded(sourceOf(s.range));
+    const source = sourceOf(s.range);
     const last = n === segments.length - 1;
     const total = s.lead + s.frames + s.hold;
     const from = sourceFrameAt(grid, s, 0);
     // Its last frame; the last range's, two past the frame its first frame past its end would show.
     const to = total === 0 ? from - 1 : last ? mapped(s, s.frames + 1) + 1 : Math.max(from, mapped(s, s.frames - 1));
     const w: Window = { s, from, to, total, last };
-    return { w, label };
+    return { w, source };
   });
+  /** The frame after the last any window of a source takes, by its label. */
+  const reach = new Map<string, number>();
+  for (const { w, source } of windows) reach.set(source.label, Math.max(reach.get(source.label) ?? 0, w.to + 1));
+  /** Each source's frames on the grid, on the source's clock, by its label. */
+  const onGrid = new Map<string, string>();
+  for (const { source } of windows) {
+    if (onGrid.has(source.label)) continue;
+    const out = `[gc${onGrid.size}]`;
+    // From the start (the first frame held until it's stored, as a player shows it), or for a seeked reader
+    // from the first frame it reads, the keyframe before its seek. `fps` rounds every frame from its
+    // `start_time`, which off a grid frame's own time would move them all. Then its last frame held as far as
+    // its windows reach (made only should the media end first).
+    const placed = source.seekMs > 0 ? `setpts=PTS+${msText(source.seekMs)}/TB,fps=${rate.num}/${rate.den}` : `fps=${rate.num}/${rate.den}:start_time=0`;
+    parts.push(`${source.label}${placed},tpad=stop_mode=clone:stop_duration=${us(reach.get(source.label)! * frameS)}${out}`);
+    onGrid.set(source.label, out);
+  }
   // A frame's time base is a frame, and `segment` and `trim` round their times to it: a window's edges go on
   // whole frames (its first, and the one after its last), never on a half, where the rounding could go either
   // way. `select` compares seconds: half a frame either side.
@@ -165,7 +170,10 @@ export function gridVideoParts(grid: FrameGrid, sourceOf: (i: number) => VideoSo
   const half = (frame: number) => us((frame - 0.5) * frameS);
   // Route each source's frames to its ranges.
   const bySource = new Map<string, Window[]>();
-  for (const { w, label } of windows) bySource.set(label, [...(bySource.get(label) ?? []), w]);
+  for (const { w, source } of windows) {
+    const label = onGrid.get(source.label)!;
+    bySource.set(label, [...(bySource.get(label) ?? []), w]);
+  }
   let feed = 0;
   /** Each range's routed frames, by range index. */
   const routed = new Map<number, string>();

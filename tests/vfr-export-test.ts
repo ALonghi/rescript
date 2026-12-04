@@ -6,11 +6,11 @@
  * screen at the moment the frame grid (lib/frameGrid.ts) shows — however long
  * ago it was stored — wherever a range starts: after a cut, opening the edit,
  * in a copy whose reader is seeked past that frame (lib/exportReaders.ts),
- * slowed, sped up, held through a pause; at 30 and 29.97 fps, both engines
- * alike. And such a recording whose sound runs on past its picture
- * (lib/pictureEnd.ts), on the grid of the picture each engine reads: the
- * picture's last frame held wherever the edit runs past it, a range starting
- * there too, and the sound in step throughout.
+ * slowed, sped up, held through a pause, past the media's last frame; at 30
+ * and 29.97 fps, both engines alike. And such a recording whose sound runs on
+ * past its picture (lib/pictureEnd.ts), on the grid of the picture each engine
+ * reads: the picture's last frame held wherever the edit runs past it, a range
+ * starting there too, and the sound in step throughout.
  *
  * Before (lib/videoGraph.ts reading a quarter second back from each range):
  * a range starting more than that into a gap showed the previous range's last
@@ -53,6 +53,9 @@ const EDITS: Array<[string, HeldRange[]]> = [
   ["a copy inside a gap, its reader seeked past the frame on screen", [{ start: 0, end: 6 }, { start: 4, end: 5 }, { start: 6, end: 8 }]],
   ["slowed inside a gap, a pause after, then a cut into the next", [{ start: 2.5, end: 3.5, rate: 0.5, holdAfter: { seconds: 0.5 } }, { start: 6.2, end: 7.4 }]],
   ["sped across a gap, cut mid-frame", [{ start: 1.5, end: 5.517, rate: 2 }, { start: 6.05, end: 6.9 }]],
+  // At 29.97 fps the clip's last frame is 238, where a grid given only its duration says 239: the sliver's pause
+  // starts past it.
+  ["a sliver at the very end, its pause past the last frame", [{ start: 0, end: 2 }, { start: 7.995, end: 8, holdAfter: { seconds: 0.5 } }]],
 ];
 
 /**

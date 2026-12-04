@@ -131,12 +131,12 @@ const FAST = ranges([{ start: 0, end: 8 }], [], [], rateMap([{ id: 1, start: 2, 
   // (lib/videoGraph.ts); its window from its first frame (source 2 s) to the one after its last, on whole
   // frames, each frame's number its time in frames.
   assert(
-    plan.filter.includes("[1:v]setpts=PTS+1.500/TB,fps=30/1[gc1]") &&
+    plan.filter.includes("[1:v]setpts=PTS+1.500/TB,fps=30/1,tpad=stop_mode=clone:stop_duration=3.000000[gc1]") &&
       plan.filter.includes("[gc1]trim=start=2.000000:end=3.000000,setpts='st(0,0+ceil((2*round(T*30/1)-121)/2))"),
     `the copy's frames on the source's clock:\n${plan.filter}`
   );
   assert(plan.filter.includes("[1:a]atrim=start=0[rdr1_]") && plan.filter.includes("[rdr1_]atrim=start=0.500:end=1.500"), "its audio from the seek on, on its reader's clock");
-  assert(plan.filter.includes("[0:v]fps=30/1:start_time=0[gc0]") && plan.filter.includes("trim=start=3.000000:end=8.100000"), "the rest from the first reader");
+  assert(plan.filter.includes("[0:v]fps=30/1:start_time=0,tpad=stop_mode=clone:stop_duration=8.100000[gc0]") && plan.filter.includes("trim=start=3.000000:end=8.100000"), "the rest from the first reader");
   // Speed: each frame to the grid frame whose sound reaches it, audio tempo with its pitch.
   const fast = buildVideoExport(FAST.ranges, { withAudio: true });
   assert(fast.filter.includes("setpts='st(0,0+ceil((2*round(T*30/1)-121)/4))"), `video at 2×, two source frames a frame, from its first:\n${fast.filter}`);

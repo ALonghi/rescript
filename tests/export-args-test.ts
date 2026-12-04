@@ -46,8 +46,8 @@ function main() {
     const plan = buildVideoExport(ranges, {});
     eq(
       plan.filter,
-      // The source's frame on screen at every grid frame, from the start.
-      "[0:v]fps=30/1:start_time=0[gc0];" +
+      // The source's frame on screen at every grid frame, from the start, its last held as far as its ranges reach.
+      "[0:v]fps=30/1:start_time=0,tpad=stop_mode=clone:stop_duration=4.100000[gc0];" +
         // Each frame to the range whose window it is in: from the frame its first grid frame shows (2.233 s,
         // the one the cut-in at 2.25 falls inside), on whole frames.
         "[gc0]segment=timestamps=2.233333[gr0][gr1];" +
