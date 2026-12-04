@@ -26,7 +26,7 @@ import {
   type WebContents,
 } from "electron";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import {
   copyFile,
   open,
@@ -55,6 +55,7 @@ import {
 } from "./ffmpegRunner";
 import { showSavePanel } from "./appMenu";
 import { runRenderJob } from "./exportRender";
+import { LEGACY_ROOT_NAME, tempRootName, tempSessions } from "./tempSessions";
 import { failFromRun, ioFail, type Fail } from "./mediaFailure";
 
 export type { MediaFailure } from "./mediaFailure";
@@ -110,42 +111,14 @@ let captionFontsDir: string | null = null;
 let probe: Promise<{ ok: true; version: string } | Fail> | null = null;
 let lastSaveDir: string | null = null;
 
-const ROOT_NAME = "rescript-media";
-let sessionDir: string | null = null;
-
-function tempRoot(): string {
-  return join(app.getPath("temp"), ROOT_NAME);
-}
-
-function workDir(): string {
-  if (!sessionDir) {
-    sessionDir = join(tempRoot(), `${Date.now()}-${process.pid}`);
-  }
-  mkdirSync(sessionDir, { recursive: true });
-  return sessionDir;
-}
+/** This app's temp files (./tempSessions.ts): one folder per running app, swept at launch (earlier versions' root too), removed on quit. */
+const temp = tempSessions(
+  () => join(app.getPath("temp"), tempRootName()),
+  () => [join(app.getPath("temp"), LEGACY_ROOT_NAME)]
+);
 
 function tempPath(ext: string): string {
-  return join(workDir(), `${randomUUID()}${ext}`);
-}
-
-/**
- * Previous sessions' leftovers — a crash or force-quit skips will-quit. The
- * single-instance lock in main.ts means no other live process owns them.
- */
-function sweepStaleSessions(): void {
-  const root = tempRoot();
-  let entries: string[];
-  try {
-    entries = readdirSync(root);
-  } catch {
-    return;
-  }
-  for (const name of entries) {
-    const path = join(root, name);
-    if (path === sessionDir) continue;
-    rmSync(path, { recursive: true, force: true, maxRetries: 3 });
-  }
+  return temp.path(`${randomUUID()}${ext}`);
 }
 
 async function removeQuietly(path: string): Promise<void> {
@@ -273,9 +246,9 @@ export function registerMediaIpc(): void {
   app.on("will-quit", () => {
     for (const job of jobs.values()) job.controller.abort();
     jobs.clear();
-    if (sessionDir) rmSync(sessionDir, { recursive: true, force: true, maxRetries: 3 });
+    temp.remove();
   });
-  void app.whenReady().then(sweepStaleSessions);
+  void app.whenReady().then(() => temp.sweep());
 
   ipcMain.handle("media:probe", async () => ensureAvailable());
 
