@@ -125,9 +125,10 @@ const eslintConfig = defineConfig([
     rules: { "security/detect-non-literal-fs-filename": "off" },
   },
   {
-    // Export audio preparation: it writes and deletes only paths media.ts
-    // hands it from the session temp dir, and reads only the registered media.
-    files: ["electron/audioJob.ts"],
+    // Export audio preparation, and the export render media.ts runs: they
+    // write, read back and delete only paths media.ts hands them from the
+    // session temp dir, and read only the registered media.
+    files: ["electron/audioJob.ts", "electron/exportRender.ts"],
     rules: { "security/detect-non-literal-fs-filename": "off" },
   },
   {

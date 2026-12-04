@@ -184,9 +184,10 @@ extract something first instead of nudging it over:
 - `electron/main.ts` (635): `app://` static serving went to
   `electron/appProtocol.ts` and the application menu's window bookkeeping
   to `electron/appMenu.ts`. The remaining IPC handlers are the next move.
-- `electron/media.ts` (699): the closest to the limit. The export render
-  handler (about 130 lines: the request, chapters and caption files, the
-  run) is the next move, into its own module, before anything is added.
+- `electron/media.ts` (576): the export render job went to
+  `electron/exportRender.ts` and the failure results to
+  `electron/mediaFailure.ts`. The PCM handlers (extract, read, release)
+  are the next move.
 - `lib/serializeTranscript.ts` (629): cue building went to
   `lib/captionCues.ts`; the binary document writers (DOCX, PDF) are the
   next natural move.

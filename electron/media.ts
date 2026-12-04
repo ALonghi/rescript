@@ -34,7 +34,6 @@ import {
   rename,
   stat,
   unlink,
-  writeFile,
   type FileHandle,
 } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join } from "node:path";
@@ -44,40 +43,21 @@ import {
   parseVideoFrameRate,
   type FrameRate,
 } from "../lib/exportArgs";
-import { ffmetadata } from "../lib/chapters";
 import { parseExportRequest } from "../lib/exportRequest";
-import { progressRatio } from "../lib/ffmpegProgress";
-import { renderProgress } from "../lib/audio/exportJob";
 import { createChannelScanParser } from "../lib/audio/channelScan";
-import { UNPROCESSED_AUDIO } from "../lib/audio/exportGraph";
 import {
-  isNoSpace,
-  nativeExportArgs,
-  prepareCaptionJob,
   probeFFmpeg,
   probeVideoStream,
   resolveBinary,
   resolveCaptionFontsDir,
-  runAttempts,
   runFFmpeg,
-  type CaptionJob,
-  type RunAttempt,
-  type RunOutcome,
   type VideoStreamInfo,
 } from "./ffmpegRunner";
-import { AudioJobError, prepareNativeAudio, type NativeAudioJob } from "./audioJob";
-import { configLabel, renderConfigs } from "./renderConfigs";
+import { runRenderJob } from "./exportRender";
+import { failFromRun, ioFail, type Fail } from "./mediaFailure";
 
-/** Failure kinds the renderer distinguishes (see lib/nativeMedia.ts). */
-export type MediaFailure =
-  | "unavailable"
-  | "failed"
-  | "no-audio"
-  | "cancelled"
-  | "no-space"
-  | "invalid";
+export type { MediaFailure } from "./mediaFailure";
 
-type Fail = { ok: false; code: MediaFailure; detail?: string };
 /** A file with no audio track still reports its video frame rate. */
 type NoAudio = Fail & { code: "no-audio"; frameRate: FrameRate | null };
 
@@ -187,23 +167,6 @@ function safeFileName(name: unknown, ext: string): string {
   const raw = typeof name === "string" ? basename(name) : "";
   const cleaned = raw.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").trim();
   return cleaned || `export.${ext}`;
-}
-
-function failFromRun(outcome: Extract<RunOutcome, { ok: false }>): Fail {
-  const detail = `${outcome.detail}\n${outcome.stderrTail.slice(-4000)}`;
-  if (outcome.code === "failed" && isNoSpace(outcome.stderrTail)) {
-    return { ok: false, code: "no-space", detail };
-  }
-  return { ok: false, code: outcome.code, detail };
-}
-
-function ioFail(err: unknown): Fail {
-  const code = (err as NodeJS.ErrnoException)?.code;
-  return {
-    ok: false,
-    code: code === "ENOSPC" ? "no-space" : "failed",
-    detail: err instanceof Error ? err.message : String(err),
-  };
 }
 
 async function ensureAvailable(): Promise<{ ok: true; version: string } | Fail> {
@@ -502,122 +465,30 @@ export function registerMediaIpc(): void {
 
       const controller = new AbortController();
       const owner = event.sender;
-      jobs.set(jobId, { controller, owner: owner.id });
-      let lastSent = -1;
-      const sendProgress = (ratio: number) => {
-        lastSent = ratio;
-        if (!owner.isDestroyed()) owner.send("export:progress", { jobId, ratio });
-      };
-
-      // Captions get a directory of their own (script, font, fontconfig),
-      // which ffmpeg runs in.
-      let captionJob: CaptionJob | null = null;
-      let audioJob: NativeAudioJob | null = null;
       const bin = binary;
-      // The edit's chapters, as an FFMETADATA file the output takes them from.
-      let chaptersPath: string | null = null;
-      const abandon = async (fail: Fail) => {
+      jobs.set(jobId, { controller, owner: owner.id });
+      let result: Awaited<ReturnType<typeof runRenderJob>>;
+      try {
+        result = await runRenderJob({
+          bin,
+          input: entry.path,
+          request,
+          captionFontsDir,
+          tempPath,
+          signal: controller.signal,
+          probeVideo: () => (entry.video ??= probeVideoStream(bin, entry.path)),
+          onProgress: (ratio) => {
+            if (!owner.isDestroyed()) owner.send("export:progress", { jobId, ratio });
+          },
+        });
+      } finally {
         jobs.delete(jobId);
-        await captionJob?.dispose();
-        await audioJob?.dispose();
-        if (chaptersPath) await removeQuietly(chaptersPath);
-        return fail;
-      };
-      try {
-        if (request.kind === "video" && request.captions && captionFontsDir) {
-          captionJob = await prepareCaptionJob(tempPath(""), request.captions, captionFontsDir, request.keepRanges);
-        }
-        // Gain envelope and loudness measuring pass (lib/audio/exportJob.ts).
-        if (request.kind === "audio" || request.options.withAudio) {
-          audioJob = await prepareNativeAudio({
-            bin,
-            input: entry.path,
-            keepRanges: request.keepRanges,
-            editedDuration: request.editedDuration,
-            request: request.audio,
-            tempPath,
-            signal: controller.signal,
-            measureShare: request.kind === "video" ? 0.03 : 0.1,
-            onProgress: sendProgress,
-          });
-        }
-      } catch (err) {
-        return abandon(err instanceof AudioJobError ? failFromRun(err.outcome) : ioFail(err));
       }
-      const progressStart = audioJob?.progressStart ?? 0;
-
-      if (request.chapters && request.chapters.length > 0) {
-        chaptersPath = tempPath(".ffmeta");
-        try {
-          await writeFile(chaptersPath, ffmetadata(request.chapters, request.editedDuration), "utf8");
-        } catch (err) {
-          return abandon(ioFail(err));
-        }
-      }
-      const configs = await renderConfigs(
-        bin,
-        () => (entry.video ??= probeVideoStream(bin, entry.path)),
-        request,
-        captionJob?.files ?? null,
-        audioJob?.graph ?? UNPROCESSED_AUDIO,
-        { sourcePath: entry.path, chaptersPath }
-      );
-      // Every config shares the filtergraph; only decode/encode flags differ.
-      const { ext, filter } = configs[0].plan;
-      const out = tempPath(`.${ext}`);
-      const graphPath = tempPath(".txt");
-      try {
-        await writeFile(graphPath, filter, "utf8");
-      } catch (err) {
-        return abandon(ioFail(err));
-      }
-      const attempts: RunAttempt[] = configs.map((config) => ({
-        label: configLabel(config),
-        args: nativeExportArgs(entry.path, graphPath, config.plan, out, {
-          hardwareDecode: config.hardwareDecode,
-        }),
-      }));
-      const { outcome, used, fallbacks } = await runAttempts(binary, attempts, {
-        signal: controller.signal,
-        ...(captionJob ? { cwd: captionJob.cwd, env: captionJob.env } : {}),
-        onProgress: (seconds) => {
-          const ratio = renderProgress(progressStart, progressRatio(seconds, request.editedDuration));
-          // A few hundred updates per export is plenty for a progress bar.
-          if (ratio - lastSent < 0.002 && ratio < 1) return;
-          sendProgress(ratio);
-        },
-        // The software retry starts the bar over rather than freezing it.
-        beforeRetry: async () => {
-          await removeQuietly(out);
-          sendProgress(progressStart);
-        },
-      });
-      jobs.delete(jobId);
-      await removeQuietly(graphPath);
-      if (chaptersPath) await removeQuietly(chaptersPath);
-      await captionJob?.dispose();
-      await audioJob?.dispose();
-      if (!outcome.ok) {
-        await removeQuietly(out);
-        return failFromRun(outcome);
-      }
-      try {
-        const { size } = await stat(out);
-        const outputId = randomUUID();
-        outputs.set(outputId, { path: out, ext, saved: false, owner: owner.id });
-        return {
-          ok: true,
-          outputId,
-          size,
-          hardwareDecode: configs[used].hardwareDecode,
-          hardwareEncode: configs[used].hardwareEncode,
-          // Hardware that failed and was routed around: worth knowing about
-          // (reported by the renderer), but the user got their file.
-          ...(fallbacks.length > 0 ? { fallback: fallbacks.join("\n---\n") } : {}),
-        };
-      } catch (err) {
-        return ioFail(err);
-      }
+      if (!result.ok) return result;
+      const { path, ext, ...made } = result;
+      const outputId = randomUUID();
+      outputs.set(outputId, { path, ext, saved: false, owner: owner.id });
+      return { ...made, outputId };
     }
   );
 

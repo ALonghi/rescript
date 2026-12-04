@@ -1,0 +1,156 @@
+/**
+ * One native export render, ./media.ts's `export:render` job: the caption
+ * files and the audio preparation (gain envelope, loudness measuring pass)
+ * it needs, its chapters, the filtergraph, and the encoder attempts —
+ * hardware first, software after — with the progress a bar needs, every
+ * temp file but the output removed again however it ends.
+ */
+import { stat, unlink, writeFile } from "node:fs/promises";
+import { ffmetadata } from "../lib/chapters";
+import type { ExportRequest } from "../lib/exportRequest";
+import { progressRatio } from "../lib/ffmpegProgress";
+import { renderProgress } from "../lib/audio/exportJob";
+import { UNPROCESSED_AUDIO } from "../lib/audio/exportGraph";
+import {
+  nativeExportArgs,
+  prepareCaptionJob,
+  runAttempts,
+  type CaptionJob,
+  type RunAttempt,
+  type VideoStreamInfo,
+} from "./ffmpegRunner";
+import { AudioJobError, prepareNativeAudio, type NativeAudioJob } from "./audioJob";
+import { configLabel, renderConfigs } from "./renderConfigs";
+import { failFromRun, ioFail, type Fail } from "./mediaFailure";
+
+export interface RenderJob {
+  bin: string;
+  /** The source, on disk. */
+  input: string;
+  request: ExportRequest;
+  /** The bundled caption fonts; null leaves captions out. */
+  captionFontsDir: string | null;
+  /** A new temp path with extension `ext` ("" for a directory's). */
+  tempPath: (ext: string) => string;
+  signal: AbortSignal;
+  /** The source's video stream (codec, size), probed once per media. */
+  probeVideo: () => Promise<VideoStreamInfo | null>;
+  /** How far along it is, 0–1: a few hundred updates per render at most. */
+  onProgress: (ratio: number) => void;
+}
+
+/** A finished render: where the output is and how it was made, or why it failed. */
+export type RenderJobResult =
+  | { ok: true; path: string; ext: string; size: number; hardwareDecode: boolean; hardwareEncode: boolean; fallback?: string }
+  | Fail;
+
+async function removeQuietly(path: string): Promise<void> {
+  try {
+    await unlink(path);
+  } catch {
+    // Already gone.
+  }
+}
+
+/** Render `job.request` from `job.input` into a temp file. */
+export async function runRenderJob(job: RenderJob): Promise<RenderJobResult> {
+  const { bin, input, request, tempPath, signal } = job;
+  let lastSent = -1;
+  const sendProgress = (ratio: number) => {
+    lastSent = ratio;
+    job.onProgress(ratio);
+  };
+  // Captions get a directory of their own (script, font, fontconfig), which ffmpeg runs in.
+  let captionJob: CaptionJob | null = null;
+  let audioJob: NativeAudioJob | null = null;
+  // The edit's chapters, as an FFMETADATA file the output takes them from.
+  let chaptersPath: string | null = null;
+  const temps: string[] = [];
+  try {
+    try {
+      if (request.kind === "video" && request.captions && job.captionFontsDir) {
+        captionJob = await prepareCaptionJob(tempPath(""), request.captions, job.captionFontsDir, request.keepRanges);
+      }
+      // Gain envelope and loudness measuring pass (lib/audio/exportJob.ts).
+      if (request.kind === "audio" || request.options.withAudio) {
+        audioJob = await prepareNativeAudio({
+          bin,
+          input,
+          keepRanges: request.keepRanges,
+          editedDuration: request.editedDuration,
+          request: request.audio,
+          tempPath,
+          signal,
+          measureShare: request.kind === "video" ? 0.03 : 0.1,
+          onProgress: sendProgress,
+        });
+      }
+      if (request.chapters && request.chapters.length > 0) {
+        chaptersPath = tempPath(".ffmeta");
+        temps.push(chaptersPath);
+        await writeFile(chaptersPath, ffmetadata(request.chapters, request.editedDuration), "utf8");
+      }
+    } catch (err) {
+      return err instanceof AudioJobError ? failFromRun(err.outcome) : ioFail(err);
+    }
+    const progressStart = audioJob?.progressStart ?? 0;
+
+    const configs = await renderConfigs(bin, job.probeVideo, request, captionJob?.files ?? null, audioJob?.graph ?? UNPROCESSED_AUDIO, {
+      sourcePath: input,
+      chaptersPath,
+    });
+    // Every config shares the filtergraph; only decode/encode flags differ.
+    const { ext, filter } = configs[0].plan;
+    const out = tempPath(`.${ext}`);
+    const graphPath = tempPath(".txt");
+    temps.push(graphPath);
+    try {
+      await writeFile(graphPath, filter, "utf8");
+    } catch (err) {
+      return ioFail(err);
+    }
+    const attempts: RunAttempt[] = configs.map((config) => ({
+      label: configLabel(config),
+      args: nativeExportArgs(input, graphPath, config.plan, out, { hardwareDecode: config.hardwareDecode }),
+    }));
+    const { outcome, used, fallbacks } = await runAttempts(bin, attempts, {
+      signal,
+      ...(captionJob ? { cwd: captionJob.cwd, env: captionJob.env } : {}),
+      onProgress: (seconds) => {
+        const ratio = renderProgress(progressStart, progressRatio(seconds, request.editedDuration));
+        // A few hundred updates per export is plenty for a progress bar.
+        if (ratio - lastSent < 0.002 && ratio < 1) return;
+        sendProgress(ratio);
+      },
+      // The software retry starts the bar over rather than freezing it.
+      beforeRetry: async () => {
+        await removeQuietly(out);
+        sendProgress(progressStart);
+      },
+    });
+    if (!outcome.ok) {
+      await removeQuietly(out);
+      return failFromRun(outcome);
+    }
+    try {
+      const { size } = await stat(out);
+      return {
+        ok: true,
+        path: out,
+        ext,
+        size,
+        hardwareDecode: configs[used].hardwareDecode,
+        hardwareEncode: configs[used].hardwareEncode,
+        // Hardware that failed and was routed around: worth knowing about
+        // (reported by the renderer), but the user got their file.
+        ...(fallbacks.length > 0 ? { fallback: fallbacks.join("\n---\n") } : {}),
+      };
+    } catch (err) {
+      return ioFail(err);
+    }
+  } finally {
+    await captionJob?.dispose();
+    await audioJob?.dispose();
+    for (const path of temps) await removeQuietly(path);
+  }
+}
