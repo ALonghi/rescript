@@ -83,7 +83,7 @@ async function wasmRender(src: string): Promise<Uint8Array> {
   eq([plan.ext, plan.mime], ["webm", "video/webm"], "WebM container");
   const code = core.exec(
     "-i", "/input_video", "-filter_complex", plan.filter, ...plan.streamArgs, ...plan.codecArgs,
-    "-y", "/out.webm"
+    "-y", "/out.webm", ...(plan.extraOutputs ?? [])
   );
   eq(code, 0, "wasm WebM export exits 0");
   return core.FS.readFile("/out.webm");

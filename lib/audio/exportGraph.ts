@@ -3,15 +3,19 @@
  * lib/exportArgs.ts:
  *
  *   [1:a] envelope WAV ─ aresample ─ pan (to the source's channel count) ─┐
- *   [0:a] source ─────────────────────────────────────────────── amultiply ─ asplit
- *     ─ per kept range: atrim, asetpts, 5 ms fades in and out ─ concat
+ *   [0:a] source ─────────────────────────────────────────────── amultiply
+ *     ─ asetnsamples (second-long chunks), asplit
+ *     ─ per kept range: atrim, padded to its exact length, 5 ms fades in and
+ *       out ─ concat (on its own: the video is joined apart, lib/videoGraph.ts)
  *     ─ volume (loudness target) ─ alimiter (peak ceiling; 4× oversampled when
  *       it has real work to do, so the peaks *between* samples stay under it)
  *
  * The gain curve multiplies the source *before* the trims, in original media
  * time, the same way caption burn-in does for video — so the curve never has
  * to be mapped onto the edited timeline. The micro-fades sit inside each
- * segment and leave its duration alone, so audio and video stay in step.
+ * segment and leave its duration alone; each segment is exactly the length
+ * the frame grid (lib/frameGrid.ts) gives its range, so audio and video stay
+ * in step.
  *
  * Verified on ffmpeg.wasm (ffmpeg 5.1.4) and the Linux desktop binary (7.0.2):
  * `pan=Nc` matches mono, stereo, 5.1 and unspecified layouts; `alimiter`'s
@@ -20,6 +24,7 @@
  * Dependency-free (compiled into the Electron main process).
  */
 import type { HeldRange, Hold } from "../exportArgs";
+import { msText, renderTiming, ticksText, TICKS_PER_SECOND, toMs } from "../frameGrid";
 import { atempoChain } from "../speed";
 import { parseCleanupRequest, type CleanupRequest } from "./cleanupGraph";
 import { cleanupStageInputs, cleanupStageParts, fillStageParts, type CleanupStage } from "./cleanupStage";
@@ -204,9 +209,10 @@ export function audioSegmentParts(
       from = filled.out;
       mineToned.forEach(({ k }, j) => (tones[k] = filled.holdTones[j]));
     }
-    // An input stream can feed every trim; a filter's output has to be split.
-    const split = from !== input && mine.length > 1;
-    if (split) parts.push(`${from}asplit=${mine.length}${mine.map((i) => `[seg${i}]`).join("")}`);
+    // Every range's trim sees every frame of its reader: in chunks of a second rather than the decoder's
+    // ~47 a second, as ffmpeg looks over the whole graph each time a filter runs (lib/videoGraph.ts).
+    const split = mine.length > 1;
+    if (split) parts.push(`${from}asetnsamples=n=${SHARED_CHUNK_SAMPLES}:p=0,asplit=${mine.length}${mine.map((i) => `[seg${i}]`).join("")}`);
     for (const i of mine) sourceOf[i] = split ? `[seg${i}]` : from;
   });
   /** The room-tone stretch for a hold, as `[label]`, or null to hold in silence. */
@@ -214,7 +220,7 @@ export function audioSegmentParts(
     const k = toned.findIndex((h) => h.range === i && h.side === side);
     if (k < 0 || !tones[k]) return null;
     const { seconds, tone } = toned[k].hold;
-    const d = seconds.toFixed(3);
+    const d = msText(toMs(seconds));
     const fade = Math.min(HOLD_FADE_S, seconds / 4).toFixed(4);
     const out = `[ht${i}${side[0]}]`;
     parts.push(
@@ -224,21 +230,27 @@ export function audioSegmentParts(
     return out;
   };
   keepRanges.forEach((r, i) => {
-    const seek = readers.inputs[readers.of[i]].seek;
-    const s = (r.start - seek).toFixed(3);
-    const e = (r.end - seek).toFixed(3);
+    // Its times as the frame grid has them (lib/frameGrid.ts), on its reader's clock.
+    const timing = renderTiming(r);
+    const seekMs = toMs(readers.inputs[readers.of[i]].seek);
+    const s = msText(timing.startMs - seekMs);
+    const e = msText(timing.endMs - seekMs);
     const tempo = atempoChain(r.rate ?? 1);
-    // Played length: the trim's, at the range's speed; atempo is held to it exactly.
-    const played = (Number(e) - Number(s)) / (r.rate ?? 1);
-    const exact = tempo.length > 0 ? `,${tempo.join(",")},apad=whole_dur=${played.toFixed(4)},${RESTAMP},atrim=duration=${played.toFixed(4)}` : "";
-    const fades = segmentFades(played);
+    // Played length: the trim's, at the range's speed. Every segment is held to it exactly — a source whose
+    // sound runs out early padded, what atempo gives padded and cut — since the video is joined on its own.
+    const played = ticksText(timing.ticks);
+    const exact =
+      tempo.length > 0
+        ? `,asetpts=PTS-STARTPTS,${tempo.join(",")},apad=whole_dur=${played},${RESTAMP},atrim=duration=${played}`
+        : `,apad=whole_dur=${played},${RESTAMP}`;
+    const fades = segmentFades(timing.ticks / TICKS_PER_SECOND);
     const before = r.holdBefore ? toneFor(i, "before") : null;
     const after = r.holdAfter ? toneFor(i, "after") : null;
     // Holds without room tone are silence, added to the segment itself.
     const silence =
-      (r.holdBefore && !before ? `,adelay=delays=${Math.round(r.holdBefore.seconds * 1000)}:all=1` : "") +
-      (r.holdAfter && !after ? `,apad=pad_dur=${r.holdAfter.seconds.toFixed(3)}` : "");
-    const body = `${sourceOf[i]}atrim=start=${s}:end=${e},asetpts=PTS-STARTPTS${exact}${fades}${silence}${silence ? `,${RESTAMP}` : ""}`;
+      (r.holdBefore && !before ? `,adelay=delays=${timing.beforeMs}:all=1` : "") +
+      (r.holdAfter && !after ? `,apad=pad_dur=${msText(timing.afterMs)}` : "");
+    const body = `${sourceOf[i]}atrim=start=${s}:end=${e}${exact}${fades}${silence}${silence ? `,${RESTAMP}` : ""}`;
     if (!before && !after) {
       parts.push(`${body}[a${i}]`);
       return;
@@ -249,6 +261,9 @@ export function audioSegmentParts(
   });
   return parts;
 }
+
+/** Samples per frame a reader's sound is shared among its ranges' trims in (see audioSegmentParts). */
+const SHARED_CHUNK_SAMPLES = 48_000;
 
 /** Fade at each end of a hold's room tone: the 5 ms of a cut, doubled for a softer landing. */
 const HOLD_FADE_S = 0.01;

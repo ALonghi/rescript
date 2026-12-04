@@ -97,6 +97,9 @@ async function main() {
     eq(parseVideoFrameRate(line("25 fps, 25 tbr")), { num: 25, den: 1 }, "25");
     eq(parseVideoFrameRate(line("12.5 fps, 12.5 tbr")), { num: 1250, den: 100 }, "12.5");
     eq(parseVideoFrameRate(line("30 fps")), { num: 30, den: 1 }, "fps without tbr");
+    // A browser's MediaRecorder WebM: its timestamps' 1 ms resolution reads as the tbr; the average is the rate.
+    eq(parseVideoFrameRate(line("30.30 fps, 1k tbr")), { num: 3030, den: 100 }, "a timestamp resolution is no rate: the average");
+    eq(parseVideoFrameRate(line("1k tbr")), { num: 1000, den: 1 }, "no average: the tbr (the export then runs at 30)");
     eq(
       parseVideoFrameRate(
         "  Stream #0:1: Video: mjpeg (Baseline), yuvj420p(pc), 600x600, 90k tbr, 90k tbn (attached pic)"
@@ -112,63 +115,56 @@ async function main() {
     console.log("frame rate parsing: ok");
   }
 
-  // Frame plan mirrors the render: trim keeps the first frame at or after each
-  // ms-rounded cut, concat starts each clip once its longer stream has ended.
+  // The frame plan is the render's (lib/frameGrid.ts): each clip on the frames the export puts it on, from the
+  // source frame it starts on there, and the timeline exactly as long as the render.
   {
-    const { clips, frames } = planBlendStrips(base.keepRanges, base.frameRate, 1406, true);
+    const { clips, frames } = planBlendStrips(base.keepRanges, base.frameRate, base.duration, true);
     eq(
       clips.map((c) => [c.sourceIn, c.sourceOut, c.timelineStart, c.holdFrames]),
       [
-        [0, 103, 1, 0],
-        [126, 298, 104, 0],
-        [338, 603, 276, 0],
-        [677, 1406, 541, 1],
+        [0, 102, 1, 0],
+        [125, 297, 103, 0],
+        [338, 602, 275, 0],
+        [676, 1406, 539, 0],
       ],
-      "frames kept and placement"
+      "frames shown and placement"
     );
-    // The last keep's audio (729.87 frames) outlasts its 729 frames: the render
-    // holds the last frame, so the timeline runs to frame 1270.
-    eq(frames, 1270, "timeline length");
-    // Audio starts exactly on the cut: frame 126 is at 4.2 s, the cut is 4.187 s.
-    assert(Math.abs(clips[1].soundIn - 125.61) < 1e-9, "sound in-point");
+    // The kept sound is 42.278 s, 1268.34 frames: the render is 1268 frames (its last frame ends within half a
+    // frame of its sound), and so is the timeline.
+    eq(frames, 1268, "timeline length: the render's");
+    // The second clip's sound starts 102.36 frames in, so its strip starts on the next whole frame, 104, from
+    // where the render's sound is then: the cut (125.61) plus 0.64 of a frame.
+    eq(clips[1].soundStart, 104, "sound strip on the first whole frame of the render's sound");
+    assert(Math.abs(clips[1].soundIn - 126.25) < 1e-9, "sound in-point");
     // 3.412 s of audio is 102.36 frames; Blender cuts audio on whole frames, so
     // it stops on frame 102 rather than play the deleted audio after the cut.
     eq(clips[0].soundFrames, 102, "sound stops before the cut-out");
     eq(
-      planBlendStrips([{ start: 1.0004, end: 2 }], { num: 30, den: 1 }, 100, true).clips[0].sourceIn,
+      planBlendStrips([{ start: 1.0004, end: 2 }], { num: 30, den: 1 }, 100 / 30, true).clips[0].sourceIn,
       30,
       "cut times are rounded to ms like the ffmpeg filter"
     );
-    // Each keep holds one frame and 58 ms (1.74 frames) of audio: concat starts
-    // the clips 58 ms apart, so they land on frames 1, 3 and 4 with held frames between.
+    // Keeps of 58 ms (1.74 frames each) end on the frames their sound does — 1.74, 3.48 and 5.22, rounded —
+    // so they take 2, 1 and 2 frames, back to back, with or without sound.
     const short = [
       { start: 0.001, end: 0.059 },
       { start: 1.001, end: 1.059 },
       { start: 2.001, end: 2.059 },
     ];
-    const timed = planBlendStrips(short, { num: 30, den: 1 }, 100, true);
-    eq(
-      timed.clips.map((c) => [c.timelineStart, c.holdFrames, c.soundFrames]),
-      [
-        [1, 1, 1],
-        [3, 0, 1],
-        [4, 2, 1],
-      ],
-      "clips start where concat starts them"
-    );
-    eq(timed.frames, 6, "timeline covers all the kept audio");
-    eq(
-      planBlendStrips(short, { num: 30, den: 1 }, 100, false).clips.map((c) => [
-        c.timelineStart,
-        c.holdFrames,
-      ]),
-      [
-        [1, 0],
-        [2, 0],
-        [3, 0],
-      ],
-      "without audio, clips butt up"
-    );
+    for (const withAudio of [true, false]) {
+      const timed = planBlendStrips(short, { num: 30, den: 1 }, 100 / 30, withAudio);
+      eq(
+        timed.clips.map((c) => [c.timelineStart, c.frames, c.holdFrames]),
+        [
+          [1, 2, 0],
+          [3, 1, 0],
+          [4, 2, 0],
+        ],
+        `clips where the render plays them, ${withAudio ? "with" : "without"} sound`
+      );
+      eq(timed.frames, 5, "the timeline: the 174 ms of the three, to the frame");
+    }
+    // A keep under half a frame long: no frame of it (it rounds to none), and the next clip where it would be.
     eq(
       planBlendStrips(
         [
@@ -177,42 +173,40 @@ async function main() {
           { start: 2, end: 3 },
         ],
         { num: 30, den: 1 },
-        100,
+        100 / 30,
         true
       ).clips.map((c) => [c.sourceIn, c.sourceOut, c.timelineStart, c.soundFrames]),
       [
         [0, 30, 1, 30],
-        [31, 31, 31, 0],
-        [60, 90, 31, 30],
+        [30, 30, 31, 0],
+        [60, 90, 31, 29],
       ],
-      "a keep holding no frame gets no frame from outside it"
+      "a keep holding no frame gets no frame"
     );
-    const audioOnly = planBlendStrips([{ start: 1.001, end: 2.004 }], { num: 1000, den: 1 }, 5000, true);
+    const audioOnly = planBlendStrips([{ start: 1.001, end: 2.004 }], { num: 1000, den: 1 }, 5, true);
     eq(
       audioOnly.clips.map((c) => [c.sourceIn, c.sourceOut, c.timelineStart, c.holdFrames, c.soundFrames]),
       [[1001, 2004, 1, 0, 1003]],
       "audio-only cuts land exactly on the 1 ms grid"
     );
-    eq(
-      planBlendStrips([{ start: 9.9, end: 10.5 }], { num: 30, den: 1 }, 300, false).clips[0].sourceOut,
-      300,
-      "never past the source's last frame"
-    );
+    // A range running on past the media's end holds its last frame there, as the render does.
+    const past = planBlendStrips([{ start: 9.9, end: 10.5 }], { num: 30, den: 1 }, 10, false).clips[0];
+    eq([past.sourceIn, past.sourceOut, past.holdFrames], [297, 300, 15], "never past the source's last frame");
     // A pause opening the edit holds the first frame through it, as the render does.
-    const opened = planBlendStrips([{ start: 2, end: 3, holdBefore: { seconds: 0.5 } }], { num: 30, den: 1 }, 300, true);
+    const opened = planBlendStrips([{ start: 2, end: 3, holdBefore: { seconds: 0.5 } }], { num: 30, den: 1 }, 10, true);
     eq(
       opened.clips.map((c) => [c.sourceIn, c.timelineStart, c.leadFrames]),
       [[60, 16, 15]],
       "the first frame held for the 15 frames ahead of the clip"
     );
-    eq(planBlendStrips(base.keepRanges, base.frameRate, 1406, true).clips[0].leadFrames, 0, "no lead without one");
-    // Speed: Blender has none. A range at half speed late in a 60 s source keeps
+    eq(planBlendStrips(base.keepRanges, base.frameRate, base.duration, true).clips[0].leadFrames, 0, "no lead without one");
+    // Speed: Blender has none here. A range at half speed late in a 60 s source keeps
     // its 20 s place in the render, its source at 1× from the cut: 15 s of it
     // before the media ends, the last frame held for the rest. The clip after
     // it starts where the render starts it, with sound or without.
     const late = [{ start: 0, end: 45 }, { start: 45, end: 55, rate: 0.5 }, { start: 55, end: 60 }];
     for (const withAudio of [false, true]) {
-      const plan = planBlendStrips(late, { num: 30, den: 1 }, 1800, withAudio);
+      const plan = planBlendStrips(late, { num: 30, den: 1 }, 60, withAudio);
       eq(
         plan.clips.map((c) => [c.sourceIn, c.sourceOut, c.timelineStart, c.holdFrames]),
         [
@@ -226,7 +220,7 @@ async function main() {
       if (withAudio) eq(plan.clips[1].soundFrames, 450, "its sound stops at the media's end");
     }
     // Sped up: half the place, the source at 1× for it.
-    const fast = planBlendStrips([{ start: 0, end: 10, rate: 2 }, { start: 10, end: 12 }], { num: 30, den: 1 }, 600, false);
+    const fast = planBlendStrips([{ start: 0, end: 10, rate: 2 }, { start: 10, end: 12 }], { num: 30, den: 1 }, 20, false);
     eq(fast.clips.map((c) => [c.sourceIn, c.sourceOut, c.timelineStart]), [[0, 150, 1], [300, 360, 151]], "2×: 5 s of place, 5 s of source");
     eq(blenderFps({ num: 30000, den: 1001 }), { fps: 30, base: 1.001 }, "NTSC fps");
     eq(blenderFps({ num: 25, den: 1 }), { fps: 25, base: 1 }, "integer fps");
@@ -269,20 +263,19 @@ async function main() {
     eq(
       list.map(span),
       [
-        ["movie", 2, 1, 104],
+        ["movie", 2, 1, 103],
         ["sound", 1, 1, 103],
-        ["movie", 2, 104, 276],
-        ["sound", 1, 104, 275],
-        ["movie", 2, 276, 541],
-        ["sound", 1, 276, 540],
-        ["movie", 2, 541, 1270],
-        ["movie", 2, 1270, 1271],
-        ["sound", 1, 541, 1270],
+        ["movie", 2, 103, 275],
+        ["sound", 1, 104, 274],
+        ["movie", 2, 275, 539],
+        ["sound", 1, 275, 539],
+        ["movie", 2, 539, 1269],
+        ["sound", 1, 540, 1269],
       ],
       "strips on the timeline"
     );
     const byAddress = file.byAddress();
-    const { clips } = planBlendStrips(base.keepRanges, base.frameRate, 1406, true);
+    const { clips } = planBlendStrips(base.keepRanges, base.frameRate, base.duration, true);
     const sounds = list.filter((s) => s.getInt("type") === 4);
     sounds.forEach((s, i) => {
       // Integer handles (Blender cuts audio on whole frames); the cut lands on the strip's start.
@@ -298,9 +291,6 @@ async function main() {
       const elem = new StructView(file.sdna, "StripElem", byAddress.get(strip.getPointer("stripdata"))!);
       eq(elem.getString("name"), "interview.mp4", "movie file name");
     });
-    // The hold strip's content ends on the clip's last frame, so Blender holds it.
-    const hold = list[7];
-    eq([hold.getInt("len"), hold.getFloat("startofs"), hold.getFloat("endofs")], [1406, 1405, 0], "hold strip");
     const sound = file.blocks.filter((b) => b.code === "SO");
     eq(sound.length, 1, "one shared sound");
     const so = new StructView(file.sdna, "bSound", sound[0]);
@@ -309,7 +299,7 @@ async function main() {
     const sc = new StructView(file.sdna, "Scene", file.blocks.find((b) => b.code === "SC")!);
     eq([sc.getShort("r.frs_sec"), sc.getFloat("r.frs_sec_base")], [30, 1], "scene fps");
     eq([sc.getInt("r.xsch"), sc.getInt("r.ysch")], [1080, 1920], "resolution");
-    eq([sc.getInt("r.sfra"), sc.getInt("r.efra")], [1, 1270], "scene range");
+    eq([sc.getInt("r.sfra"), sc.getInt("r.efra")], [1, 1268], "scene range: the render's 1268 frames");
     assertNoDanglingPointers(
       file,
       file.blocks.filter((b) => b.code === "DATA" && file.typeOf(b).startsWith("Strip"))
@@ -345,7 +335,11 @@ async function main() {
       })
     );
     const shown = (s: StructView) => [s.getFloat("start") + s.getFloat("startofs"), s.getFloat("start") + s.getInt("len") - s.getFloat("endofs")];
-    eq(strips(slowed).map(shown), [[1, 1351], [1351, 1801], [1801, 1951], [1951, 2101]], "the slowed clip, its held frame, the clip after it");
+    const slowedStrips = strips(slowed);
+    eq(slowedStrips.map(shown), [[1, 1351], [1351, 1801], [1801, 1951], [1951, 2101]], "the slowed clip, its held frame, the clip after it");
+    // The hold strip's content ends on the clip's last frame, so Blender holds it.
+    const hold = slowedStrips[2];
+    eq([hold.getInt("len"), hold.getFloat("startofs"), hold.getFloat("endofs")], [1800, 1799, -149], "hold strip");
     console.log("audio-only / silent video: ok");
   }
 
@@ -437,10 +431,9 @@ import bpy, sys
 sc = bpy.context.scene
 ss = sorted(sc.sequence_editor.strips_all, key=lambda s: (s.frame_final_start, s.channel))
 got = [(s.type, s.frame_final_start, s.frame_final_end) for s in ss]
-want = [("SOUND", 1, 103), ("MOVIE", 1, 104), ("SOUND", 104, 275), ("MOVIE", 104, 276),
-        ("SOUND", 276, 540), ("MOVIE", 276, 541), ("SOUND", 541, 1270), ("MOVIE", 541, 1270),
-        ("MOVIE", 1270, 1271)]
-ok = (got == want and sc.render.fps == 30 and sc.frame_end == 1270
+want = [("SOUND", 1, 103), ("MOVIE", 1, 103), ("MOVIE", 103, 275), ("SOUND", 104, 274),
+        ("SOUND", 275, 539), ("MOVIE", 275, 539), ("MOVIE", 539, 1269), ("SOUND", 540, 1269)]
+ok = (got == want and sc.render.fps == 30 and sc.frame_end == 1268
       and all(s.filepath == "//interview.mp4" for s in ss if s.type == "MOVIE")
       and [w.workspace.name for w in bpy.data.window_managers[0].windows] == ["Video Editing"])
 print("BLENDER_CHECK", "ok" if ok else got)

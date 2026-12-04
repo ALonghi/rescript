@@ -7,18 +7,17 @@
  * gets a clone of those strips, linked to the original media by name relative
  * to the .blend (`//<file name>`), so the project must sit next to the source.
  *
- * The timeline mirrors the rendered export: video keeps exactly the frames
- * ffmpeg's `trim` keeps, and each clip starts where ffmpeg's `concat` starts
- * it — once the longer of its video and audio has ended — rounded to a whole
- * frame. Where the audio outlasts the frames, the render holds the last frame;
- * so does a hold strip here. Blender cuts audio on whole frames only, so each
- * sound strip starts exactly on the cut (shifted by a sub-frame sound offset)
- * and stops on the last frame boundary before its cut-out: deleted audio is
- * never played, at the cost of under a frame of kept audio at each cut-out.
+ * The timeline is the rendered export's (lib/frameGrid.ts, {@link planBlendStrips}):
+ * every clip on the frames the render puts it on, from the source frame the
+ * render starts it on, a pause holding the frame next to it (a strip run past
+ * its one frame of content, which Blender holds), and the scene exactly as
+ * long as the render. Sound strips play the render's sound where the render
+ * plays it, trimmed to whole frames.
  */
 
 import { BlendFile, StructView, truncateUtf8, type BlendBlock } from "./blendFile";
 import type { FrameRate, HeldRange } from "../exportArgs";
+import { floorDiv, frameGrid, mediaFrames, sourceFrameAt, TICKS_PER_SECOND } from "../frameGrid";
 
 const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
 const SCAFFOLD_URL = `${BASE_PATH}/vendor/blend/scaffold.blend`;
@@ -54,94 +53,81 @@ export interface BlendExportInput {
 }
 
 export interface BlendStripPlan {
-  /** First source frame kept. */
+  /** First source frame its video shows. */
   sourceIn: number;
-  /** One past the last source frame kept (equal to sourceIn for a keep holding no frame). */
+  /** One past the last source frame it shows, at 1× from `sourceIn` (fewer than its frames where the media ends first). */
   sourceOut: number;
-  /** Timeline frame the clip's video starts on (the scene starts at frame 1). */
+  /** Timeline frame the clip's own frames start on (the scene starts at frame 1). */
   timelineStart: number;
-  /** Frames the clip's last frame is held until the next clip's video. */
+  /** Its frames on the timeline. */
+  frames: number;
+  /** Frames its last frame is held after it: its pause, and any of its frames past the media's end. */
   holdFrames: number;
-  /** Frames its first frame is held ahead of it: a pause opening the edit, on the first clip with video. */
+  /** Frames its first frame is held ahead of it: a pause opening the edit. */
   leadFrames: number;
-  /** Source position (fractional frame) of the cut the audio starts on. */
+  /** Timeline frame its sound starts on: the first whole frame at or after where the render's does. */
+  soundStart: number;
+  /** Source position (fractional frame) its sound plays from there. */
   soundIn: number;
-  /** Whole frames of audio, starting with the clip. */
+  /** Whole frames of its sound, ending on the last frame boundary before the render's does. */
   soundFrames: number;
 }
 
 export interface BlendTimelinePlan {
   clips: BlendStripPlan[];
-  /** Timeline length in frames. */
+  /** Timeline length in frames: the render's. */
   frames: number;
 }
 
 /**
- * Frame-accurate placement of each range, mirroring buildVideoExport. The
- * cut times are rounded to milliseconds as ffmpeg receives them; `trim` keeps
- * the frames whose timestamp t satisfies start ≤ t < end, never past the
- * source's last frame; a range at another speed plays them over 1/rate as
- * many frames, and its audio over (end − start)/rate seconds; `concat` starts
- * each segment when the longer of its streams ends, and the encoder rounds
- * that onto the output frame grid.
+ * Each range where the render plays it (lib/frameGrid.ts): its frames from
+ * the source frame the render starts on, its pauses holding the frame next to
+ * them, the timeline exactly as long as the render.
  *
- * Blender has no speed: a range at another speed keeps that place, its
- * source playing at 1× from its cut for as long as the place lasts and the
- * media goes. Where the media ends first, the last frame is held to the next
- * clip (as through a pause) and the sound stops.
+ * Its sound plays exactly where the render's does. Blender starts and stops
+ * sound strips on whole frames, so each one starts on the first frame
+ * boundary at or after the render's (a sub-frame sound offset lines its
+ * source up) and stops on the last one before the render's ends: deleted
+ * audio is never played, at the cost of under a frame of kept audio at each
+ * end, and the sound stays as close to the picture as the render's is.
+ *
+ * Blender has no speed here: a range at another speed keeps its place, its
+ * source playing at 1× from its first frame for as long as the place lasts
+ * and the media goes; where the media ends first, the last frame is held.
  */
 export function planBlendStrips(
   keepRanges: HeldRange[],
   rate: FrameRate,
-  sourceFrames: number,
+  mediaSeconds: number,
   withAudio: boolean
 ): BlendTimelinePlan {
-  const fps = rate.num / rate.den;
-  const firstFrameAtOrAfter = (seconds: number) => Math.ceil(seconds * fps - 1e-6);
-  const clips: BlendStripPlan[] = [];
-  let elapsed = 0; // concat's output position, in fractional frames
-  for (const r of keepRanges) {
-    // A pause opening the edit: the first clip's first frame is held through it (`leadFrames`, below).
-    elapsed += (r.holdBefore?.seconds ?? 0) * fps;
-    const speed = r.rate ?? 1;
-    const start = Number(r.start.toFixed(3));
-    const end = Number(r.end.toFixed(3));
-    const sourceIn = Math.max(0, firstFrameAtOrAfter(start));
-    // What the render plays: the frames its trim keeps and its audio, at the range's speed.
-    const trimmed = Math.max(sourceIn, Math.min(sourceFrames, firstFrameAtOrAfter(end))) - sourceIn;
-    const audioFrames = withAudio ? ((end - start) / speed) * fps : 0;
-    const place = Math.max(trimmed / speed, audioFrames);
-    // At 1×, those frames; at another speed, the source at 1× for as much of the place as the media has.
-    const frames = speed === 1 ? trimmed : Math.min(Math.floor(place + 1e-6), Math.max(0, sourceFrames - sourceIn));
-    if (frames === 0 && audioFrames <= 0) continue;
-    // The media's end, which a range's own end never passes.
-    const mediaEnd = Math.max(end, sourceFrames / fps);
-    clips.push({
+  const grid = frameGrid(keepRanges, rate, mediaSeconds);
+  const unit = rate.den * TICKS_PER_SECOND;
+  const clips: BlendStripPlan[] = grid.segments.map((s) => {
+    const { timing } = s;
+    const sourceIn = sourceFrameAt(grid, s, 0);
+    const shown = Math.min(s.frames, grid.mediaFrames - sourceIn);
+    // The render's sound: from edited tick `s.at`, for `timing.ticks`, its source from the cut-in at its speed.
+    const soundFrom = -floorDiv(-s.at * rate.num, unit);
+    const soundTo = floorDiv((s.at + timing.ticks) * rate.num, unit);
+    const speed = timing.speed.p / timing.speed.q;
+    const head = (soundFrom - (s.at * rate.num) / unit) * speed;
+    const soundIn = (timing.startMs * rate.num) / (1000 * rate.den) + head;
+    // At another speed its sound plays at 1× here, as its frames do: never past the media's end.
+    const soundLeft = speed === 1 ? Infinity : Math.floor(grid.mediaFrames - soundIn + 1e-6);
+    return {
       sourceIn,
-      sourceOut: sourceIn + frames,
-      timelineStart: 1 + Math.round(elapsed + 1e-6),
-      holdFrames: 0,
-      leadFrames: 0,
-      soundIn: start * fps,
-      soundFrames: Math.floor(Math.min(audioFrames, (mediaEnd - start) * fps) + 1e-6),
-    });
-    // A pause after it: the clip's last frame stays up through it (`holdFrames`, below).
-    elapsed += place + (r.holdAfter?.seconds ?? 0) * fps;
-  }
-  const length = Math.ceil(elapsed - 1e-6);
-  // Each clip's last frame stays up until the next clip with video starts.
-  let nextVideo = 1 + length;
-  for (let i = clips.length - 1; i >= 0; i--) {
-    const c = clips[i];
-    if (c.sourceOut === c.sourceIn) continue;
-    const videoEnd = c.timelineStart + c.sourceOut - c.sourceIn;
-    c.holdFrames = Math.max(0, nextVideo - videoEnd);
-    nextVideo = c.timelineStart;
-  }
-  // Frames ahead of the first clip are a pause opening the edit (without one it starts on frame 1).
-  const first = clips[0];
-  if (first && first.sourceOut > first.sourceIn) first.leadFrames = first.timelineStart - 1;
-  return { clips, frames: length };
+      sourceOut: sourceIn + shown,
+      timelineStart: 1 + s.frame + s.lead,
+      frames: s.frames,
+      holdFrames: s.hold + (s.frames - shown),
+      leadFrames: s.lead,
+      soundStart: 1 + soundFrom,
+      soundIn,
+      soundFrames: withAudio ? Math.max(0, Math.min(soundTo - soundFrom, soundLeft)) : 0,
+    };
+  });
+  return { clips, frames: grid.frames };
 }
 
 /** Blender stores fps as an integer rate over a float base. */
@@ -281,13 +267,8 @@ export async function writeBlendProject(input: BlendExportInput): Promise<Blob> 
 
   const rate = withVideo ? input.frameRate : AUDIO_ONLY_FRAME_RATE;
   const fps = rate.num / rate.den;
-  const sourceFrames = Math.max(1, Math.round(duration * fps));
-  const { clips, frames: timelineFrames } = planBlendStrips(
-    keepRanges,
-    rate,
-    sourceFrames,
-    withAudio
-  );
+  const sourceFrames = mediaFrames(duration, rate);
+  const { clips, frames: timelineFrames } = planBlendStrips(keepRanges, rate, duration, withAudio);
   const linkedPath = `//${mediaFileName}`;
 
   const created: BlendBlock[] = [];
@@ -359,7 +340,7 @@ export async function writeBlendProject(input: BlendExportInput): Promise<Blob> 
     if (withAudio && clip.soundFrames > 0) {
       addStrip("audio", index, {
         len: sourceFrames,
-        start: clip.timelineStart,
+        start: clip.soundStart,
         sourceIn: clip.soundIn,
         frames: clip.soundFrames,
       });

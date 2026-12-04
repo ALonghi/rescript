@@ -390,7 +390,7 @@ async function renderTests() {
       assPath: "/captions.ass", fontsDir: "/caption-fonts", displaySize: burnIn.track.frame,
     });
     const code = core.exec("-i", "input_video", "-filter_complex", wasmPlan.filter,
-      ...wasmPlan.streamArgs, ...wasmPlan.codecArgs, "-y", "/out.mp4");
+      ...wasmPlan.streamArgs, ...wasmPlan.codecArgs, "-y", "/out.mp4", ...(wasmPlan.extraOutputs ?? []));
     eq(code, 0, "wasm CJK export exits 0");
     const wasmOut = join(dir, "wasm.mp4");
     writeFileSync(wasmOut, core.FS.readFile("/out.mp4"));

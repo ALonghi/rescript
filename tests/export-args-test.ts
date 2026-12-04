@@ -35,32 +35,50 @@ const ranges = [
 ];
 
 function main() {
-  // Video, with audio, original resolution — the default export.
+  // Video, with audio, original resolution — the default export (lib/videoGraph.ts): the
+  // frames routed to their ranges and put on the frame grid (30 fps for an unknown rate),
+  // joined by silence each range's frames long; each range's sound exactly its length.
   {
     const plan = buildVideoExport(ranges, {});
     eq(
       plan.filter,
-      "[0:v]trim=start=0.000:end=1.500,setpts=PTS-STARTPTS[v0];" +
-        "[0:v]trim=start=2.250:end=4.000,setpts=PTS-STARTPTS[v1];" +
-        // Every cut fades its audio over 5 ms, inside the segment: no clicks,
-        // and no change to the segment's length.
-        "[0:a]atrim=start=0.000:end=1.500,asetpts=PTS-STARTPTS," +
+      // Each frame to the range whose window it is in.
+      "[0:v]segment=timestamps=1.950000[gr0][gr1];" +
+        "[gr0]select='between(t,-0.016667,1.483333)'," +
+        "setpts='st(0,0+ceil((2*round((T+0.000)*30/1)-1)/2));(if(lte(ld(0),0),0,ld(0))-45)*1/(30*TB)'[gv0];" +
+        // The last range runs on past the edit's end, its last frame cloned where the media ends first.
+        "[gr1]trim=start=1.950000:end=4.083333,tpad=stop_mode=clone:stop_duration=2.200000," +
+        "setpts='st(0,0+ceil((2*round((T+0.000)*30/1)-135)/2));(if(lte(ld(0),0),0,if(gte(ld(0),53),ld(0)+0,ld(0)))-53)*1/(30*TB)'," +
+        "trim=end=0.016667[gv1];" +
+        "[gv0]split=2[gv0a][gv0b];[gv0b]trim=end_frame=1,setpts=PTS-10/TB[glead];" +
+        // Each range's frames with silence as long as the next one's: the silence sets where each segment starts.
+        "anullsrc=r=100000:cl=mono:n=65535:d=1.500000[gs0];anullsrc=r=100000:cl=mono:n=65535:d=1.766670[gs1];" +
+        "anullsrc=r=100000:cl=mono:n=65535:d=0.000000[gs2];" +
+        "[glead][gs0][gv0a][gs1][gv1][gs2]concat=n=3:v=1:a=1[gvcat][gpace];" +
+        "[gvcat]fps=30/1:start_time=0,tpad=stop_mode=clone:stop=98,trim=end_frame=98[outv];" +
+        // Each reader's sound shared by its ranges' trims in second-long chunks.
+        "[0:a]asetnsamples=n=48000:p=0,asplit=2[seg0][seg1];" +
+        // Every cut fades its audio over 5 ms, inside the segment: no clicks, and no change
+        // to the segment's length, which is padded to exactly its own.
+        "[seg0]atrim=start=0.000:end=1.500,apad=whole_dur=1.5000,asetpts=N/SR/TB," +
         "afade=t=in:d=0.0050,afade=t=out:st=1.4950:d=0.0050[a0];" +
-        "[0:a]atrim=start=2.250:end=4.000,asetpts=PTS-STARTPTS," +
+        "[seg1]atrim=start=2.250:end=4.000,apad=whole_dur=1.7500,asetpts=N/SR/TB," +
         "afade=t=in:d=0.0050,afade=t=out:st=1.7450:d=0.0050[a1];" +
-        "[v0][a0][v1][a1]concat=n=2:v=1:a=1[outv][outa]",
+        "[a0][a1]concat=n=2:v=0:a=1[outa]",
       "video filtergraph"
     );
+    eq(plan.extraOutputs, ["-map", "[gpace]", "-f", "null", "-"], "the joining silence to a null output");
     // The source's own chapters would sit at the wrong times once it's cut.
     eq(plan.streamArgs, ["-map", "[outv]", "-map", "[outa]", "-map_chapters", "-1"], "video maps");
     eq(
       plan.codecArgs,
       [
+        "-r", "30/1",
         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "22",
         "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
       ],
-      "mp4 codec args (wasm keeps ultrafast)"
+      "mp4 codec args (wasm keeps ultrafast), at the grid's rate"
     );
     eq([plan.ext, plan.mime], ["mp4", "video/mp4"], "mp4 container");
   }
@@ -81,6 +99,7 @@ function main() {
     eq(
       vt.codecArgs,
       [
+        "-r", "30/1",
         "-c:v", "h264_videotoolbox", "-q:v", "65",
         "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
@@ -92,25 +111,25 @@ function main() {
     assert(webm.codecArgs.includes("libvpx-vp9"), "WebM stays on libvpx");
   }
 
-  // Silent source, scaled, WebM.
+  // Silent source, scaled, WebM: the same frames, no sound, scaled at the end.
   {
     const plan = buildVideoExport(ranges, {
       withAudio: false,
       format: "webm",
       resolution: "1080",
     });
+    const video = buildVideoExport(ranges, {}).filter.split(";[0:a]")[0];
     eq(
       plan.filter,
-      "[0:v]trim=start=0.000:end=1.500,setpts=PTS-STARTPTS[v0];" +
-        "[0:v]trim=start=2.250:end=4.000,setpts=PTS-STARTPTS[v1];" +
-        "[v0][v1]concat=n=2:v=1:a=0[outv];" +
-        "[outv]scale=w='trunc(iw*min(1,1080/min(iw,ih))/2)*2':h='trunc(ih*min(1,1080/min(iw,ih))/2)*2'[vout]",
+      `${video};[outv]scale=w='trunc(iw*min(1,1080/min(iw,ih))/2)*2':h='trunc(ih*min(1,1080/min(iw,ih))/2)*2'[vout]`,
       "silent scaled filtergraph"
     );
+    eq(plan.extraOutputs, ["-map", "[gpace]", "-f", "null", "-"], "the joining silence to a null output");
     eq(plan.streamArgs, ["-map", "[vout]", "-an", "-map_chapters", "-1"], "silent maps");
     eq(
       plan.codecArgs,
       [
+        "-r", "30/1",
         "-c:v", "libvpx-vp9", "-crf", "35", "-b:v", "0", "-row-mt", "1",
         "-cpu-used", "8", "-pix_fmt", "yuv420p",
       ],
@@ -119,24 +138,24 @@ function main() {
     eq([plan.ext, plan.mime], ["webm", "video/webm"], "webm container");
   }
 
-  // Source frame rate: an output -r (native ffmpeg 6.1+ loses the rate at
-  // setpts and falls back to 25 fps). The filtergraph never changes, and an
-  // unknown rate leaves the command exactly as it was.
+  // Source frame rate: the grid's, and an output -r to match (native ffmpeg 6.1+ loses the
+  // rate at setpts and falls back to 25 fps). Unknown or implausible: 30 fps.
   {
-    eq(buildVideoExport(ranges, { frameRate: null }), buildVideoExport(ranges, {}), "unknown rate changes nothing");
+    eq(buildVideoExport(ranges, { frameRate: null }), buildVideoExport(ranges, {}), "unknown rate: the default");
+    eq(buildVideoExport(ranges, { frameRate: { num: 1000, den: 1 } }), buildVideoExport(ranges, {}), "a 1k tbr timebase: the default");
     const plan = buildVideoExport(ranges, { frameRate: { num: 30000, den: 1001 } });
-    eq(plan.filter, buildVideoExport(ranges, {}).filter, "frame rate leaves the filtergraph alone");
+    assert(plan.filter.includes("*30000/1001)") && plan.filter.includes("fps=30000/1001:start_time=0"), `the grid at the source rate:\n${plan.filter}`);
     eq(plan.codecArgs.slice(0, 4), ["-r", "30000/1001", "-c:v", "libx264"], "mp4 keeps the source rate");
     const webm = buildVideoExport(ranges, { format: "webm", frameRate: { num: 25, den: 1 } });
     eq(webm.codecArgs.slice(0, 4), ["-r", "25/1", "-c:v", "libvpx-vp9"], "webm keeps the source rate");
     const vt = buildVideoExport(ranges, { frameRate: { num: 60, den: 1 } }, { h264Encoder: "h264_videotoolbox" });
     eq(vt.codecArgs.slice(0, 3), ["-r", "60/1", "-c:v"], "VideoToolbox keeps the source rate");
     eq(frameRateArgs({ num: 240, den: 1 }), ["-r", "240/1"], "240 fps slow motion is kept");
-    eq(frameRateArgs({ num: 1000, den: 1 }), [], "a 1k tbr timebase is not a frame rate");
-    eq(frameRateArgs({ num: 0, den: 1 }), [], "zero rate is unknown");
-    eq(frameRateArgs({ num: 30, den: 0 }), [], "zero denominator is unknown");
-    eq(frameRateArgs({ num: 29.97, den: 1 }), [], "non-integer ratio is unknown");
-    eq(frameRateArgs(null), [], "no rate");
+    eq(frameRateArgs({ num: 1000, den: 1 }), ["-r", "30/1"], "a 1k tbr timebase is not a frame rate: 30");
+    eq(frameRateArgs({ num: 0, den: 1 }), ["-r", "30/1"], "zero rate is unknown");
+    eq(frameRateArgs({ num: 30, den: 0 }), ["-r", "30/1"], "zero denominator is unknown");
+    eq(frameRateArgs({ num: 29.97, den: 1 }), ["-r", "30/1"], "non-integer ratio is unknown");
+    eq(frameRateArgs(null), ["-r", "30/1"], "no rate");
     // A still image held for minutes: ffmpeg prints four decimals. Unknown,
     // never a zero rate that parseExportRequest would reject outright.
     const still = "  Stream #0:0: Video: h264, yuv420p, 640x360, 1 kb/s, 0.0033 fps, 0.0033 tbr, 16k tbn";
@@ -145,7 +164,7 @@ function main() {
       kind: "video",
       keepRanges: ranges,
       editedDuration: 3.25,
-      options: { withAudio: true, format: "mp4", resolution: "original", frameRate: parseVideoFrameRate(still) },
+      options: { withAudio: true, format: "mp4", resolution: "original", frameRate: parseVideoFrameRate(still), duration: 4 },
     });
     assert(stillRequest?.kind === "video", "a still-image video still exports natively");
     eq(stillRequest.options.frameRate, null, "a still-image video exports with an unknown rate");
@@ -164,6 +183,7 @@ function main() {
     eq(
       vp9.codecArgs,
       [
+        "-r", "30/1",
         "-c:v", "libvpx-vp9", "-crf", "35", "-b:v", "0", "-row-mt", "1", "-cpu-used", "8",
         "-pix_fmt", "yuv420p",
         "-c:a", "libopus", "-b:a", "128k",
@@ -173,6 +193,7 @@ function main() {
     eq(
       vp8.codecArgs,
       [
+        "-r", "30/1",
         "-c:v", "libvpx", "-crf", "30", "-qmin", "20", "-b:v", "12M",
         "-deadline", "good", "-cpu-used", "5",
         "-pix_fmt", "yuv420p",
@@ -203,9 +224,10 @@ function main() {
     const m4a = buildAudioExport(ranges, {});
     eq(
       m4a.filter,
-      "[0:a]atrim=start=0.000:end=1.500,asetpts=PTS-STARTPTS," +
+      "[0:a]asetnsamples=n=48000:p=0,asplit=2[seg0][seg1];" +
+        "[seg0]atrim=start=0.000:end=1.500,apad=whole_dur=1.5000,asetpts=N/SR/TB," +
         "afade=t=in:d=0.0050,afade=t=out:st=1.4950:d=0.0050[a0];" +
-        "[0:a]atrim=start=2.250:end=4.000,asetpts=PTS-STARTPTS," +
+        "[seg1]atrim=start=2.250:end=4.000,apad=whole_dur=1.7500,asetpts=N/SR/TB," +
         "afade=t=in:d=0.0050,afade=t=out:st=1.7450:d=0.0050[a1];" +
         "[a0][a1]concat=n=2:v=0:a=1[outa]",
       "audio filtergraph"
@@ -236,12 +258,13 @@ function main() {
         format: "mp4",
         resolution: "720",
         frameRate: { num: 30000, den: 1001 },
+        duration: 4,
       },
     };
     eq(parseExportRequest(video), video, "valid video request round-trips");
     const unknownRate = { ...video, options: { ...video.options, frameRate: null } };
     eq(parseExportRequest(unknownRate), unknownRate, "an unknown frame rate round-trips");
-    const withoutRate = { withAudio: true, format: "mp4", resolution: "720" };
+    const withoutRate = { withAudio: true, format: "mp4", resolution: "720", duration: 4 };
     eq(
       parseExportRequest({ ...video, options: withoutRate })?.options,
       unknownRate.options,
@@ -275,6 +298,12 @@ function main() {
       { ...video, options: { ...video.options, frameRate: { num: 30, den: 0 } } },
       { ...video, options: { ...video.options, frameRate: { num: 29.97, den: 1 } } },
       { ...video, options: { ...video.options, frameRate: { num: "30,scale=1:1", den: 1 } } },
+      // The source's duration, which the frame grid holds the last frame at: needed, and sane.
+      { ...video, options: { ...video.options, duration: undefined } },
+      { ...video, options: { ...video.options, duration: 0 } },
+      { ...video, options: { ...video.options, duration: Number.POSITIVE_INFINITY } },
+      { ...video, options: { ...video.options, duration: 24 * 3600 + 1 } },
+      { ...video, options: { ...video.options, duration: "4" } },
       { ...audio, options: { format: "flac" } },
       { ...video, keepRanges: Array.from({ length: 20_001 }, (_, i) => ({ start: i, end: i + 0.5 })) },
     ];
@@ -346,8 +375,16 @@ function main() {
     const paths = layers.map((_, k) => `/cap${k}.ass`);
     const captions = { assPath: paths[0], layerAssPaths: paths.slice(1), fontsDir: "/fonts", displaySize: { width: 1920, height: 1080 } };
     const filter = buildVideoExport(played, { withAudio: false }, {}, captions, undefined, { sourcePath: "/src" }).filter;
-    assert(filter.includes("[0:v]ass=filename=/cap0.ass:fontsdir=/fonts:original_size=1920x1080,split=3[cap0][cap24][cap25]"), `the copies' layer:\n${filter}`);
-    assert(filter.includes("[0:v]ass=filename=/cap1.ass:fontsdir=/fonts:original_size=1920x1080[cap26]") && filter.includes("[cap26]trim=start=0.000:end=400.000"), "the recording through its own");
+    // The copies' layer's frames go to its three ranges, in the source's order; the recording's through its own script.
+    assert(
+      filter.includes("[0:v]ass=filename=/cap0.ass:fontsdir=/fonts:original_size=1920x1080[cap0]") &&
+        filter.includes("[cap0]segment=timestamps=59.716667|299.716667[gr25][gr24][gr0]"),
+      `the copies' layer:\n${filter}`
+    );
+    assert(
+      filter.includes("[0:v]ass=filename=/cap1.ass:fontsdir=/fonts:original_size=1920x1080[cap1]") && filter.includes("[cap1]trim=start=-0.016667:end=400.083333"),
+      "the recording through its own"
+    );
     // In order (every reader under the cap), a script per reader, as before.
     const dup = [{ start: 0, end: 3 }, { start: 2, end: 3 }, { start: 3, end: 8 }];
     eq(captionLayers(dup, assignReaders(dup)), [{ reader: 0, ranges: [0, 2] }, { reader: 1, ranges: [1] }], "a duplicate: one layer per reader");

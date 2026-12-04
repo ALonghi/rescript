@@ -195,7 +195,7 @@ export default function ExportDialog() {
         setProgress,
         activeTab === "audio"
           ? { kind: "audio", format: audioFormat, audio, chapters: mediaChapters }
-          : { kind: "video", withAudio: hasAudioTrack, format: videoFormat, resolution, captions, audio, chapters: mediaChapters }
+          : { kind: "video", withAudio: hasAudioTrack, format: videoFormat, resolution, duration, captions, audio, chapters: mediaChapters }
       );
       setRenderEngine(result.engine);
       if (!stillCurrent()) {
@@ -223,6 +223,7 @@ export default function ExportDialog() {
     activeTab,
     isAudioProject,
     hasAudioTrack,
+    duration,
     cuts,
     keeps,
     editedDuration,

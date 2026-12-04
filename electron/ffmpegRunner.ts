@@ -52,8 +52,11 @@ export const REQUIRED_ENCODERS = [
 ];
 export const REQUIRED_FILTERS = [
   "trim", "atrim", "concat", "scale", "split", "ass",
+  // The frame grid (lib/videoGraph.ts): routing, timing and pacing.
+  "segment", "select", "setpts", "tpad", "fps", "anullsrc",
   // Audio tools (lib/audio/exportGraph.ts).
   "amultiply", "aresample", "pan", "asplit", "afade", "volume", "alimiter", "ebur128", "join",
+  "asetnsamples", "apad", "asetpts", "atempo", "adelay",
 ];
 
 const STDERR_TAIL_BYTES = 64 * 1024;
@@ -371,6 +374,7 @@ export function nativeExportArgs(
     // a long multi-cut graph runs ahead of the other.
     "-max_muxing_queue_size", "1024",
     "-y", out,
+    ...(plan.extraOutputs ?? []),
   ];
 }
 

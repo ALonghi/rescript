@@ -453,6 +453,7 @@ export async function exportVideo(
     format = "mp4",
     resolution = "original",
     frameRate = null,
+    duration,
   }: VideoExportOptions = {},
   captions: CaptionBurnIn | null = null,
   audio?: AudioRequest,
@@ -476,7 +477,7 @@ export async function exportVideo(
       : { graph: UNPROCESSED_AUDIO, progressStart: 0 };
     const plan = buildVideoExport(
       keepRanges,
-      { withAudio, format, resolution, frameRate },
+      { withAudio, format, resolution, frameRate, duration },
       WASM_ENCODER_TUNING,
       captionJob?.files ?? null,
       prepared.graph,
@@ -620,6 +621,7 @@ async function renderPlan(
       ...plan.streamArgs,
       ...plan.codecArgs,
       "-y", out,
+      ...(plan.extraOutputs ?? []),
     ]);
     if (code !== 0) throw new Error(en[failureKey]);
     const data = (await ffmpeg.readFile(out)) as Uint8Array;

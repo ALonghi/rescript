@@ -78,7 +78,9 @@ const FPS = { num: 25, den: 1 };
   const clips = [...xml.matchAll(/<asset-clip [^>]*>/g)].map((m) => m[0]);
   eq(clips.length, 3, "three clips");
   assert(/offset="3s" duration="1s" start="1s"/.test(clips[1]), `the copy plays its source from 1 s at 3 s:\n${clips[1]}`);
-  assert(/offset="4s" duration="2s" start="1s"/.test(clips[2]), `the 2× clip: 2 s long, starting at 2 s of source = 1 s on its own clock:\n${clips[2]}`);
+  // The 2× clip starts where the render does (lib/frameGrid.ts): its first frame shows the source frame its sound
+  // reaches in the middle of it — 2.04 s, where frame 50 ends and 51 starts: the earlier — 1 s on its own clock.
+  assert(/offset="4s" duration="2s" start="1s"/.test(clips[2]), `the 2× clip: 2 s long, from the render's first frame on its own clock:\n${clips[2]}`);
   assert(/<sequence duration="6s"/.test(xml), "the sequence: everything on it");
   assert(
     xml.includes('<timept time="0s" value="0s" interp="linear"/>') && xml.includes('<timept time="5s" value="10s" interp="linear"/>'),
@@ -107,7 +109,7 @@ const FPS = { num: 25, den: 1 };
     const copy = items[1][2];
     eq([field(copy, "start"), field(copy, "end"), field(copy, "in"), field(copy, "out")], [75, 100, 25, 50], `${format}: the copy, from source 1 s at 3 s`);
     const fast = items[2][2];
-    eq([field(fast, "start"), field(fast, "end"), field(fast, "in"), field(fast, "out")], [100, 150, 50, 150], `${format}: 2×: 2 s of timeline, 4 s of source`);
+    eq([field(fast, "start"), field(fast, "end"), field(fast, "in"), field(fast, "out")], [100, 150, 50, 150], `${format}: 2×: 2 s of timeline, 4 s of source from the render's first frame`);
     assert(fast.includes("<effectid>timeremap</effectid>") && /<parameterid>speed<\/parameterid>\s*<name>speed<\/name>\s*<value>200<\/value>/.test(fast), `${format}: Time Remap at 200 %`);
     assert(!copy.includes("timeremap"), `${format}: none on a 1× clip`);
     const markers = [...xml.matchAll(/<marker>\s*<comment\/>\s*<name>([^<]*)<\/name>\s*<in>(\d+)<\/in>/g)].map((m) => [m[1], Number(m[2])]);
@@ -173,12 +175,12 @@ const FPS = { num: 25, den: 1 };
   const edl = serializeSamplitudeEdl({ ...options, audioRate: 1000 });
   const rows = edl.split("\n").filter((l) => /^\s+1\s+1\s/.test(l)).map((l) => l.trim().split(/\s+/).map(Number));
   eq(rows.map((r) => [r[2], r[3], r[4], r[5]]), [[0, 2000, 0, 2000], [3000, 4000, 1000, 2000], [4000, 6000, 2000, 4000]], "Samplitude: no speed, the clip keeps its place and length");
-  eq(aafItems(RANGES, options.duration), [
-    { kind: "clip", start: 0, length: 2 },
-    { kind: "filler", length: 1 },
-    { kind: "clip", start: 1, length: 1 },
-    { kind: "clip", start: 2, length: 2 },
-  ], "AAF: Filler for the pause; the 2× clip keeps its place and length");
+  eq(aafItems(RANGES, options.duration, options.frameRate), [
+    { kind: "clip", start: 0, length: 50 },
+    { kind: "filler", length: 25 },
+    { kind: "clip", start: 25, length: 25 },
+    { kind: "clip", start: 50, length: 50 },
+  ], "AAF, in frames: Filler for the pause; the 2× clip keeps its place and length, from the render's first frame");
   console.log("daw formats: ok");
 }
 

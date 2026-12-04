@@ -281,8 +281,9 @@ async function main() {
     const parts = audioSegmentParts([{ start: 0, end: 1 }, { start: 2, end: 3.5 }], graph);
     assert(parts[0] === "[1:a]aresample=44100,pan=2c|c0=c0|c1=c0[env]", parts[0]);
     assert(parts[1] === "[0:a][env]amultiply[lev]", parts[1]);
-    assert(parts[2] === "[lev]asplit=2[seg0][seg1]", parts[2]);
-    assert(parts[3].startsWith("[seg0]atrim=start=0.000:end=1.000,asetpts=PTS-STARTPTS,afade=t=in"), parts[3]);
+    // Shared by the ranges' trims in second-long chunks; each range held to its own length.
+    assert(parts[2] === "[lev]asetnsamples=n=48000:p=0,asplit=2[seg0][seg1]", parts[2]);
+    assert(parts[3].startsWith("[seg0]atrim=start=0.000:end=1.000,apad=whole_dur=1.0000,asetpts=N/SR/TB,afade=t=in"), parts[3]);
     assert(parts[4].includes("afade=t=out:st=1.4950:d=0.0050[a1]"), parts[4]);
     const single = audioSegmentParts([{ start: 0, end: 1 }], graph);
     assert(single[1] === "[0:a][env]amultiply[lev]" && single[2].startsWith("[lev]atrim"), "one range needs no split");

@@ -270,7 +270,7 @@ const pause = (id: number, at: number, duration: number): Insertion => ({ id, at
   const rpp = (o: TimelineExportOptions) => serializeReaperRpp(o).replace(/\{[0-9A-F-]{36}\}/g, "{GUID}");
   exact(rpp(optionsAfter), rpp(optionsBefore), "the Reaper project");
   exact(serializeSamplitudeEdl(optionsAfter), serializeSamplitudeEdl(optionsBefore), "the Samplitude EDL");
-  same(aafItems(rangesAfter, DURATION), aafItems(rangesBefore, DURATION), "the AAF's items");
+  same(aafItems(rangesAfter, DURATION, "25"), aafItems(rangesBefore, DURATION, "25"), "the AAF's items");
   same(planBlendStrips(rangesAfter, { num: 25, den: 1 }, 500, true), planBlendStrips(rangesBefore, { num: 25, den: 1 }, 500, true), "the Blender strips");
   console.log("a split changes nothing that plays: ok");
 }

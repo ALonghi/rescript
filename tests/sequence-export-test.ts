@@ -15,7 +15,13 @@
  *   in its copy too, speed keeping the pitch, chapters in MP4, WebM and M4A,
  *   a section slowed late in the source placed in the NLE files and Blender
  *   where the render plays it — and memory: a section moved to the start of
- *   a long 720p recording takes no more than playing it in order does.
+ *   a long 720p recording takes no more than playing it in order does, and
+ *   neither holds more than a few frames;
+ * - the frame grid (lib/frameGrid.ts) on both engines: cuts mid-frame and on
+ *   exact half frames, pauses, copies, 1.5× and 0.5×, at 30 and 29.97 fps —
+ *   every output frame the grid's source frame (read from a stripe that
+ *   numbers each source frame), stored on its own frame, the same on both
+ *   engines, and the sound within half a frame of the picture.
  * The render part skips when native ffmpeg hasn't been fetched.
  * Run: bun tests/sequence-export-test.ts
  */
@@ -26,10 +32,11 @@ import type { AudioRequest } from "../lib/audio/exportGraph";
 import { planBlendStrips } from "../lib/blend/writeBlend";
 import { chaptersFromStart, ffmetadata, tidyChapters, webvttChapters, youtubeChapters, youtubeChaptersValid } from "../lib/chapters";
 import { getKeepRanges } from "../lib/edits";
-import { buildAudioExport, buildVideoExport, type HeldRange } from "../lib/exportArgs";
+import { buildAudioExport, buildVideoExport, frameRateArgs, type FrameRate, type HeldRange } from "../lib/exportArgs";
 import { assignReaders, READER_PREROLL_S } from "../lib/exportReaders";
 import { parseExportRequest } from "../lib/exportRequest";
 import { WASM_ENCODER_TUNING } from "../lib/ffmpeg";
+import { frameGrid, gridSourceFrames, TICKS_PER_SECOND } from "../lib/frameGrid";
 import { copyInsertion, placeInsertions } from "../lib/insertions";
 import { editSequence, exportRanges } from "../lib/sequence";
 import { serializeTimelineXml } from "../lib/serializeTimeline";
@@ -50,6 +57,7 @@ import {
   type PlanFor,
   type Render,
 } from "./renderHarness";
+import { heardSourceTimes, makeStripeClip, shownFrames } from "./stripeClip";
 
 function eq(actual: unknown, expected: unknown, message: string) {
   const a = JSON.stringify(actual);
@@ -112,18 +120,28 @@ const FAST = ranges([{ start: 0, end: 8 }], [], [], rateMap([{ id: 1, start: 2, 
 {
   const plan = buildVideoExport(DUP.ranges, { withAudio: true }, {}, null, undefined, { sourcePath: "/src.mp4" });
   eq(plan.inputArgs, ["-ss", "1.500", "-t", "2.500", "-i", "/src.mp4"], "the copy's reader: the source again, seeked");
-  assert(plan.filter.includes("[1:v]trim=start=0.500:end=1.500,setpts=PTS-STARTPTS[v1]"), `the copy trimmed on its reader's clock:\n${plan.filter}`);
+  // Its window (source 1.717–2.983 s, a quarter second ahead to its last frame) on its reader's clock, and each
+  // frame's number from that clock plus the reader's seek (lib/videoGraph.ts).
+  assert(
+    plan.filter.includes("[1:v]trim=start=0.216667:end=1.483333,setpts='st(0,0+ceil((2*round((T+1.500)*30/1)-121)/2))"),
+    `the copy's frames on its reader's clock:\n${plan.filter}`
+  );
   assert(plan.filter.includes("[1:a]atrim=start=0.500:end=1.500"), "its audio too");
-  assert(plan.filter.includes("[0:v]trim=start=3.000:end=8.000"), "the rest from the first reader");
-  // Speed: frames retimed, audio tempo with its pitch.
+  assert(plan.filter.includes("trim=start=2.716667:end=8.083333"), "the rest from the first reader");
+  // Speed: each frame to the grid frame whose sound reaches it, audio tempo with its pitch.
   const fast = buildVideoExport(FAST.ranges, { withAudio: true });
-  assert(fast.filter.includes("[0:v]trim=start=2.000:end=4.000,setpts=(PTS-STARTPTS)/2[v1]"), `video at 2×:\n${fast.filter}`);
+  assert(fast.filter.includes("setpts='st(0,0+ceil((2*round((T+0.000)*30/1)-121)/4))"), `video at 2×, two source frames a frame, from its first:\n${fast.filter}`);
   assert(fast.filter.includes("atempo=2,apad=whole_dur=1.0000,asetpts=N/SR/TB,atrim=duration=1.0000"), "audio at 2×, held to its length");
-  // Video at the output's rate, cut to that length too: ffmpeg 5.1 (the wasm core) ran it a frame or two long.
+  // The output's rate is the grid's: every frame on it, the edit's own length.
   const regridded = buildVideoExport(FAST.ranges, { withAudio: true, frameRate: { num: 25, den: 1 } });
-  assert(regridded.filter.includes("trim=start=2.000:end=4.000,setpts=(PTS-STARTPTS)/2,fps=25/1,trim=end=1.000000[v1]"), `2× on the frame grid, cut to 1 s:\n${regridded.filter}`);
+  assert(regridded.filter.includes("[gvcat]fps=25/1:start_time=0,tpad=stop_mode=clone:stop=175,trim=end_frame=175[outv]"), `on the 25 fps grid, 7 s:\n${regridded.filter}`);
+  // A held, slowed range: 2 s of frames at half speed, its 0.5 s pause none of its own (the last fps holds
+  // its last frame through it): 50 + 13 frames (62.5 rounded up), timed that many frames early (lib/videoGraph.ts).
   const slowHeld = buildVideoExport([{ start: 1, end: 2, rate: 0.5, holdAfter: { seconds: 0.5 } }], { withAudio: false, frameRate: { num: 25, den: 1 } });
-  assert(slowHeld.filter.includes("tpad=stop_mode=clone:stop_duration=0.250,setpts=(PTS-STARTPTS)/0.5,fps=25/1,trim=end=2.500000[v0]"), `a held, slowed range cut to its length and its hold:\n${slowHeld.filter}`);
+  assert(
+    slowHeld.filter.includes("setpts='st(0,0+ceil((4*round((T+0.000)*25/1)-101)/2));(if(lte(ld(0),0),0,if(gte(ld(0),50),ld(0)+13,ld(0)))-63)*1/(25*TB)'"),
+    `a held, slowed range on the grid:\n${slowHeld.filter}`
+  );
   // A sped range too short for atempo to give any sound (or past the audio's end) is padded with
   // silence that has no timestamps of its own: stamped from its samples, or concat pads without end.
   const sliver = buildVideoExport([{ start: 0, end: 1 }, { start: 1.01, end: 1.03, rate: 2 }, { start: 2, end: 3 }], { withAudio: true });
@@ -131,9 +149,9 @@ const FAST = ranges([{ start: 0, end: 8 }], [], [], rateMap([{ id: 1, start: 2, 
   eq(atempoChain(0.25), ["atempo=0.5", "atempo=0.5"], "below atempo's range: chained");
   eq(atempoChain(3), ["atempo=2", "atempo=1.5"], "above 2: chained");
   eq(atempoChain(1), [], "1×: nothing");
-  // A held, sped range pads that much longer before setpts divides.
+  // A held, sped range: 30 frames at 2×, and its 1 s pause after it, 30 more.
   const held = buildVideoExport([{ start: 0, end: 2, rate: 2, holdAfter: { seconds: 1 } }], { withAudio: false });
-  assert(held.filter.includes("tpad=stop_mode=clone:stop_duration=2.000,setpts=(PTS-STARTPTS)/2"), `held at 2×:\n${held.filter}`);
+  assert(held.filter.includes("if(gte(ld(0),30),ld(0)+30,ld(0)))-60)"), `held at 2×:\n${held.filter}`);
   // Audio processing per reader: each has its own envelope (seeked with it) and its own labels.
   const graph = {
     sampleRate: 48000,
@@ -181,7 +199,7 @@ const FAST = ranges([{ start: 0, end: 8 }], [], [], rateMap([{ id: 1, start: 2, 
     kind: "video",
     keepRanges: [{ start: 5, end: 6, rate: 1.5 }, { start: 0, end: 5 }],
     editedDuration: 5.67,
-    options: { withAudio: true, format: "mp4", resolution: "original", frameRate: null },
+    options: { withAudio: true, format: "mp4", resolution: "original", frameRate: null, duration: 8 },
     chapters: [{ start: 0, title: "Teaser" }, { start: 0.67, title: "Intro" }],
   };
   eq(parseExportRequest(request), request, "out of order, at a speed, with chapters: through as sent");
@@ -298,7 +316,7 @@ async function slowedLate(bin: string, render: Render, src: string, source: stri
         assert(plays(at, from), what(`FCPXML: frame ${at} is source frame ${from}`));
       });
       // Blender (no speed: the source at 1× from each clip's cut).
-      const blend = planBlendStrips(keeps, { num: FPS, den: 1 }, 8 * FPS, withAudio);
+      const blend = planBlendStrips(keeps, { num: FPS, den: 1 }, 8, withAudio);
       for (const clip of blend.clips) {
         const at = clip.timelineStart - 1;
         assert(plays(at, clip.sourceIn), what(`Blender: frame ${at} is source frame ${clip.sourceIn}`));
@@ -457,6 +475,7 @@ async function renders() {
       console.log(`${name}: duplicate, move, mute in the copy, speed, slowed late (placed as rendered) and chapters rendered`);
     }
 
+    await onTheGrid(bin, [["native", nativeRender(bin, dir)], ["wasm", await wasmRender(dir)]], dir);
     await memory(bin, dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -486,16 +505,88 @@ async function memory(bin: string, dir: string) {
   const move = await native(src, { request: undefined, plan: plan(moved), ranges: moved, editedDuration: 40 });
   const mb = (b: number) => `${Math.round(b / 1e6)} MB`;
   assert(base.peakBytes > 0, "native peak measured");
+  // Joined frames wait for nothing: a render holds a few frames at a time, never a stretch of the source.
+  assert(base.peakBytes < 600e6, `native: in order ${mb(base.peakBytes)}`);
   assert(move.peakBytes < base.peakBytes + 250e6, `native: moved ${mb(move.peakBytes)} vs in order ${mb(base.peakBytes)}`);
   const wasm = await wasmRender(dir);
   const wBase = await wasm(src, { request: undefined, plan: plan(inOrder), ranges: inOrder, editedDuration: 40 });
   const wMove = await wasm(src, { request: undefined, plan: plan(moved), ranges: moved, editedDuration: 40 });
   assert(wMove.peakBytes < wBase.peakBytes + 250e6, `wasm: moved heap ${mb(wMove.peakBytes)} vs in order ${mb(wBase.peakBytes)}`);
+  assert(wBase.peakBytes < 600e6, `wasm: in order, heap ${mb(wBase.peakBytes)}`);
   near(audioSeconds(bin, wMove.file), 40, "wasm: the moved export is the whole recording", 0.1);
   console.log(
     `memory: native peak ${mb(move.peakBytes)} moved vs ${mb(base.peakBytes)} in order; ` +
       `wasm heap ${mb(wMove.peakBytes)} vs ${mb(wBase.peakBytes)}`
   );
+}
+
+/** Edits whose cuts fall anywhere in a frame, on an 8 s source. */
+const GRID_EDITS: Array<[string, HeldRange[]]> = [
+  ["two cuts on exact half frames", [{ start: 0.25, end: 1.1 }, { start: 2.25, end: 3.1 }, { start: 4, end: 5 }]],
+  ["a pause, then cuts on half frames", [{ start: 0, end: 1, holdAfter: { seconds: 0.75 } }, { start: 1.25, end: 2.1 }, { start: 3.25, end: 4.1 }, { start: 5, end: 6 }]],
+  ["1.5× and 0.5× mid-frame, a pause after the slowed one", [{ start: 0.2, end: 1.15, rate: 1.5 }, { start: 1.3, end: 2.05, rate: 0.5, holdAfter: { seconds: 0.5 } }, { start: 2.5, end: 3.0167 }]],
+  ["copies out of order, one at 1.5×", [{ start: 5.25, end: 6.1 }, { start: 0.1, end: 2.05 }, { start: 1.0167, end: 1.55, rate: 1.5 }, { start: 6.5, end: 7.9 }]],
+  ["a pause opening the edit, and the media's end", [{ start: 3.05, end: 3.6, holdBefore: { seconds: 0.4 } }, { start: 7.25, end: 8, holdAfter: { seconds: 0.3 } }]],
+];
+
+/**
+ * Every edit of {@link GRID_EDITS} rendered by each engine from a stripe clip
+ * (tests/stripeClip.ts): what a player shows at each frame is the grid's
+ * source frame, every frame is stored on its own frame (none moved a frame
+ * early, none left for the player to hold), both engines alike — and the
+ * sound heard in the middle of each frame is from that frame (within half a
+ * frame of its middle, and a little for `atempo`'s own timing at a speed).
+ */
+async function onTheGrid(bin: string, engines: Array<[string, Render]>, dir: string) {
+  const grids: Array<[string, FrameRate, Array<[string, HeldRange[]]>]> = [
+    ["30", { num: 30, den: 1 }, GRID_EDITS],
+    ["30000/1001", { num: 30000, den: 1001 }, GRID_EDITS.slice(1, 3)],
+  ];
+  for (const [text, rate, edits] of grids) {
+    const fps = rate.num / rate.den;
+    const src = join(dir, `stripe-${rate.num}.mov`);
+    makeStripeClip(bin, src, 8, text);
+    for (const [name, keeps] of edits) {
+      const grid = frameGrid(keeps, rate, 8);
+      const want = gridSourceFrames(grid);
+      const edited = grid.segments.reduce((sum, g) => sum + g.timing.ticks / TICKS_PER_SECOND + (g.timing.beforeMs + g.timing.afterMs) / 1000, 0);
+      const seen: string[] = [];
+      for (const [engine, render] of engines) {
+        const what = (s: string) => `${engine}, ${text} fps, ${name}: ${s}`;
+        const out = await render(src, {
+          request: undefined,
+          plan: (g, sources) => ({
+            ...buildVideoExport(keeps, { withAudio: true, format: "mp4", frameRate: rate, duration: 8 }, WASM_ENCODER_TUNING, null, g, sources),
+            codecArgs: [...frameRateArgs(rate), "-c:v", "ffv1", "-c:a", "pcm_s16le"],
+            ext: "mkv",
+          }),
+          ranges: keeps,
+          editedDuration: edited,
+        });
+        const shown = shownFrames(bin, out.file, fps);
+        eq(shown.frames, want, what("the grid's source frame at every frame"));
+        assert(shown.stored === want.length && shown.gaps.length === 0 && shown.offGrid === 0, what(`every frame stored on its own (${shown.stored} stored, gaps ${shown.gaps}, ${shown.offGrid} off the grid)`));
+        // The sound in the middle of each frame, against the frame shown there.
+        const heard = heardSourceTimes(bin, out.file, want.map((_, k) => (k + 0.5) / fps));
+        let checked = 0;
+        heard.forEach((t, k) => {
+          if (t === null) return;
+          checked++;
+          const off = t * fps - (shown.frames[k] + 0.5);
+          const slack = keeps.some((r) => r.rate) ? 0.1 : 0.02;
+          assert(Math.abs(off) <= 0.5 + slack, what(`frame ${k}: the sound ${off.toFixed(3)} frames from the picture`));
+        });
+        assert(checked > want.length / 2, what(`the sound read at ${checked} of ${want.length} frames`));
+        seen.push(JSON.stringify(shown.frames));
+      }
+      assert(seen.every((s) => s === seen[0]), `${text} fps, ${name}: both engines show the same frames`);
+    }
+  }
+  // The edit that found it: ffmpeg 7.0 started its later clips a frame early (t26, t51) where 5.1 and Blender
+  // had them (t27, t52), and ran a frame short; on the grid they start at t27 and t52, 81 frames in all.
+  const repro = frameGrid(GRID_EDITS[0][1], { num: 30, den: 1 }, 8);
+  eq([repro.frames, ...repro.segments.map((g) => g.frame + 1)], [81, 1, 27, 52], "the half-frame cuts: 81 frames, clips at t1, t27, t52");
+  console.log("frame grid: both engines frame for frame, sound in sync");
 }
 
 renders()

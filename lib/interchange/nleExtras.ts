@@ -25,7 +25,9 @@
  * plain matching (and the tests pin the shapes this relies on).
  */
 import type { HeldRange } from "../exportArgs";
-import { gridLengths } from "./recordGrid";
+import { frameGrid, sourceFrameAt, TICKS_PER_SECOND } from "../frameGrid";
+
+export { mediaFrames } from "../frameGrid";
 
 /** A marker on the edited timeline. */
 export interface NleMarker {
@@ -61,49 +63,57 @@ export type FrameItem =
   | (Extract<SpineItem, { kind: "clip" }> & {
       at: number;
       frames: number;
-      /** First source frame it plays. */
+      /** First source frame it plays: the render's (lib/frameGrid.ts). */
       sourceIn: number;
-      /** Source frames it plays: as many as it takes on the timeline at 1×, its own length at another speed. */
+      /** Source frames it plays: as many as it takes on the timeline at 1×, that many times its speed at another. */
       sourceFrames: number;
     });
 
 /**
- * Frames of media `seconds` long: the last one counts, however little of it
- * there is — beyond a thousandth of a frame, which is a duration's own
- * rounding (46.866667 s is 1406 frames at 30 fps, not 1407).
- */
-export function mediaFrames(seconds: number, fps: Fps): number {
-  return Math.max(1, Math.ceil(seconds * (fps.num / fps.den) - 1e-3));
-}
-
-/**
- * The spine of `ranges` on the frame grid at `fps`: every element starting on
- * the frame its edited time rounds to (lib/interchange/recordGrid.ts), a clip
- * at least one frame long; and each clip's source, in source frames, never
- * past the media's last frame (`mediaSeconds`). The writers are given these
- * source spans; the extras put each element where `at`/`frames` say.
+ * The spine of `ranges` on the frame grid at `fps` (lib/frameGrid.ts, the
+ * render's): every element where the render plays it, each clip from the
+ * source frame the render starts it on — so an editor opening the file shows
+ * the render's frames there — and never past the media's last frame
+ * (`mediaSeconds`). The writers are given these source spans; the extras put
+ * each element where `at`/`frames` say. A pause is a gap, as long as the
+ * render holds its frame. An element that rounds to no frames (a clip under
+ * half a frame long, which the render shows no frame of) is left out.
  */
 export function frameSpine(ranges: readonly HeldRange[], fps: Fps, mediaSeconds: number): FrameItem[] {
-  const perSecond = fps.num / fps.den;
-  const spine = spineOf(ranges);
-  const lengths = gridLengths(
-    spine.map((item) => ({ seconds: item.length, min: item.kind === "clip" ? 1 : 0 })),
-    perSecond
-  );
-  const media = mediaFrames(mediaSeconds, fps);
-  let at = 0;
-  return spine.map((item, i) => {
-    const placed = { at, frames: lengths[i] };
-    at += lengths[i];
-    if (item.kind === "gap") return { ...item, ...placed };
-    const { start, end, rate = 1 } = item.range;
-    const first = Math.round(start * perSecond);
-    // At 1× the source plays frame for frame; at another speed, its own length (the extras retime it).
-    const wanted = rate === 1 ? placed.frames : Math.max(1, Math.round(end * perSecond) - first);
-    const sourceFrames = Math.min(wanted, media);
-    // A rounded edge can reach a frame past the media's end: start that much earlier.
-    return { ...item, ...placed, sourceIn: Math.max(0, Math.min(first, media - sourceFrames)), sourceFrames };
-  });
+  const grid = frameGrid(ranges, fps, mediaSeconds);
+  const out: FrameItem[] = [];
+  const seconds = (ticks: number) => ticks / TICKS_PER_SECOND;
+  const gap = (offset: number, length: number, at: number, frames: number) => {
+    if (frames > 0) out.push({ kind: "gap", offset, length, at, frames });
+  };
+  for (const s of grid.segments) {
+    const range = ranges[s.range];
+    const { timing } = s;
+    const at = seconds(s.at);
+    if (range.holdBefore) gap(at - timing.beforeMs / 1000, timing.beforeMs / 1000, s.frame, s.lead);
+    if (s.frames > 0) {
+      const sourceIn = sourceFrameAt(grid, s, 0);
+      const span = timing.speed.p === timing.speed.q ? s.frames : Math.max(1, Math.round((s.frames * timing.speed.p) / timing.speed.q));
+      out.push({
+        kind: "clip",
+        range,
+        offset: at,
+        length: seconds(timing.ticks),
+        at: s.frame + s.lead,
+        frames: s.frames,
+        sourceIn,
+        sourceFrames: Math.max(1, Math.min(span, grid.mediaFrames - sourceIn)),
+      });
+    }
+    if (range.holdAfter) gap(at + seconds(timing.ticks), timing.afterMs / 1000, s.frame + s.lead + s.frames, s.hold);
+  }
+  return out;
+}
+
+/** The spine element frame `frame` is in (past the end: the last), and its index. */
+function itemAt(spine: readonly FrameItem[], frame: number): number {
+  const i = spine.findIndex((item) => frame < item.at + item.frames);
+  return i < 0 ? spine.length - 1 : i;
 }
 
 /** Frames everything in `spine` plays for. */
@@ -168,12 +178,12 @@ export function addFcpxmlExtras(xml: string, spine: readonly FrameItem[], marker
     const indent = /\n([ \t]*)$/.exec(xml.slice(0, m.index))?.[1] ?? "";
     const children: string[] = [];
     let open = withAttribute(withAttribute(tag.slice(0, -2), "offset", fcpFrames(item.at, fps)), "duration", fcpFrames(item.frames, fps));
-    // Where the element's own clock starts: a clip's `start`, a gap's 0.
+    // Where the element's own clock starts, in frames: a clip's `start` (its first source frame at its speed), a gap's 0.
     let local = 0;
     if (item.kind === "clip") {
       const rate = item.range.rate ?? 1;
-      local = item.sourceIn / (fps.num / fps.den) / rate;
-      open = withAttribute(open, "start", fcpTime(local, fps));
+      local = Math.round(item.sourceIn / rate);
+      open = withAttribute(open, "start", fcpFrames(local, fps));
       if (rate !== 1) {
         children.push(
           "<timeMap>",
@@ -183,11 +193,12 @@ export function addFcpxmlExtras(xml: string, spine: readonly FrameItem[], marker
         );
       }
     }
+    // Each marker on the frame its time rounds to, in the element that frame is in, on that element's own clock.
     for (const marker of markers) {
-      const into = marker.start - item.offset;
-      if (into < -1e-6 || into >= item.length - 1e-6) continue;
+      const frame = Math.round((marker.start * fps.num) / fps.den);
+      if (itemAt(spine, frame) !== i) continue;
       children.push(
-        `<chapter-marker start="${fcpTime(local + Math.max(0, into), fps)}" duration="${fcpTime(fps.den / fps.num, fps)}" value="${escapeXml(marker.name)}" posterOffset="0s"/>`
+        `<chapter-marker start="${fcpFrames(local + Math.max(0, frame - item.at), fps)}" duration="${fcpFrames(1, fps)}" value="${escapeXml(marker.name)}" posterOffset="0s"/>`
       );
     }
     out += xml.slice(last, m.index);

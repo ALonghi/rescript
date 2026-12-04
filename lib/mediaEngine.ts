@@ -43,6 +43,8 @@ export type MediaExportOptions = (
       withAudio: boolean;
       format: VideoExportFormat;
       resolution: VideoExportResolution;
+      /** The source's duration, in seconds: no frame past its last is shown (lib/frameGrid.ts). */
+      duration: number;
       /** Captions to burn in (`captionBurnIn` in lib/captionTrack.ts); null for none. */
       captions?: CaptionBurnIn | null;
     }
@@ -117,6 +119,7 @@ export async function exportMedia(
               format: options.format,
               resolution: options.resolution,
               frameRate,
+              duration: options.duration,
             },
             ...(options.captions ? { captions: options.captions } : {}),
             ...(options.audio ? { audio: options.audio } : {}),
@@ -161,6 +164,7 @@ export async function exportMedia(
             format: options.format,
             resolution: options.resolution,
             frameRate,
+            duration: options.duration,
           },
           options.captions ?? null,
           options.audio,

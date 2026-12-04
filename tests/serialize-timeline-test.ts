@@ -23,7 +23,6 @@ import {
   AAF_MAX_FILLERS,
   aafComponents,
   aafMediaFileUrl,
-  aafPlacement,
   fitAafMediaName,
   secondsToFrames,
   writeAafComposition,
@@ -143,17 +142,18 @@ async function main() {
   const fast = spine.filter((item) => item.kind === "clip")[4];
   assert(fast.kind === "clip" && fast.frames === 12 && fast.sourceFrames === 24, "the 2× clip: 12 frames on the timeline, 24 of source");
 
-  // AAF: the same, its Fillers and clips on the grid, at least a frame each.
-  const placed = aafPlacement(aafItems(ranges, 25), "25", secondsToFrames(25, "25"));
+  // AAF: the same grid (lib/frameGrid.ts), in frames: every clip and Filler where the spine has it.
   let at = 0;
-  let edited = 0;
-  aafItems(ranges, 25).forEach((item, i) => {
-    if (item.kind === "clip") assert(at === Math.round(edited * fps), `AAF clip at frame ${at}, not ${Math.round(edited * fps)}`);
-    if (item.kind === "clip") assert(placed[i].length >= 1, "an AAF clip at least a frame");
-    at += placed[i].length;
-    edited += item.length;
+  const gridItems = spine.filter((item) => item.frames > 0);
+  const aaf = aafItems(ranges, 25, "25");
+  assert(aaf.length === gridItems.length, "AAF: a component per spine element");
+  aaf.forEach((item, i) => {
+    const placed = gridItems[i];
+    assert(item.kind === (placed.kind === "clip" ? "clip" : "filler") && at === placed.at, `AAF component ${i + 1} at frame ${placed.at}, not ${at}`);
+    if (item.kind === "clip" && placed.kind === "clip") assert(item.start === placed.sourceIn, `AAF clip ${i + 1} from the render's first frame`);
+    at += item.length;
   });
-  assert(at === Math.round(edited * fps), "AAF sequence length on the grid");
+  assert(at === frames, "AAF sequence length on the grid");
   console.log("record positions on the frame grid: ok");
 }
 
@@ -384,28 +384,23 @@ async function main() {
 {
   // A slowed clip at the media's end: at 1× its source would run 2 s past it (10 s, [8, 10] at 0.5×).
   const slowedEnd: HeldRange[] = [{ start: 0, end: 8 }, { start: 8, end: 10, rate: 0.5 }];
-  const items = aafItems(slowedEnd, 10);
+  const items = aafItems(slowedEnd, 10, "30");
   assert(
-    JSON.stringify(items) === JSON.stringify([{ kind: "clip", start: 0, length: 8 }, { kind: "clip", start: 8, length: 2 }, { kind: "filler", length: 2 }]),
-    `AAF: the slowed clip's source to the media's end, the rest of its place Filler: ${JSON.stringify(items)}`
-  );
-  const placed = aafPlacement(items, "30", secondsToFrames(10, "30"));
-  assert(
-    JSON.stringify(placed) === JSON.stringify([{ kind: "clip", start: 0, length: 240 }, { kind: "clip", start: 240, length: 60 }, { kind: "filler", length: 60 }]),
-    `AAF: source frames 240–300 of 300, then 60 frames of Filler: ${JSON.stringify(placed)}`
+    JSON.stringify(items) === JSON.stringify([{ kind: "clip", start: 0, length: 240 }, { kind: "clip", start: 240, length: 60 }, { kind: "filler", length: 60 }]),
+    `AAF: source frames 240–300 of 300, then 60 frames of Filler: ${JSON.stringify(items)}`
   );
   // With a pause after it, the two are one Filler, counted once against the cap.
-  const paused = aafItems([slowedEnd[0], { ...slowedEnd[1], holdAfter: { seconds: 1 } }], 10);
-  assert(JSON.stringify(paused[2]) === JSON.stringify({ kind: "filler", length: 3 }) && aafComponents(paused).fillers === 1, `AAF: one Filler: ${JSON.stringify(paused)}`);
-  // A 1× clip whose start rounds a frame late: 10 s at 30 fps, the last clip 0.48 s from 9.52 s
-  // (frame 285.6, rounded to 286) is 15 frames on the grid, which would end on frame 301 of 300.
-  const late = aafPlacement(aafItems([{ start: 0, end: 1, holdAfter: { seconds: 1.0066667 } }, { start: 9.52, end: 10 }], 10), "30", 300);
-  assert(JSON.stringify(late.at(-1)) === JSON.stringify({ kind: "clip", start: 285, length: 15 }), `AAF: starts a frame earlier, ends on the media's last: ${JSON.stringify(late)}`);
-  // Filler that rounds to no frames is left out, not made a frame long (which pushed what follows late).
-  const sliver = aafPlacement(aafItems([{ start: 5, end: 10, rate: 0.9995 }], 10), "30", 300);
-  assert(JSON.stringify(sliver) === JSON.stringify([{ kind: "clip", start: 150, length: 150 }, { kind: "filler", length: 0 }]), `AAF: 2.5 ms past the end, no frame: ${JSON.stringify(sliver)}`);
+  const paused = aafItems([slowedEnd[0], { ...slowedEnd[1], holdAfter: { seconds: 1 } }], 10, "30");
+  assert(JSON.stringify(paused[2]) === JSON.stringify({ kind: "filler", length: 90 }) && aafComponents(paused).fillers === 1, `AAF: one Filler: ${JSON.stringify(paused)}`);
+  // A 1× clip at the media's end, its start after a pause that isn't a whole number of frames: 10 s
+  // at 30 fps, the last clip 0.48 s from 9.52 s, 15 frames on the grid, ends on the media's last.
+  const late = aafItems([{ start: 0, end: 1, holdAfter: { seconds: 1.0066667 } }, { start: 9.52, end: 10 }], 10, "30");
+  assert(JSON.stringify(late.at(-1)) === JSON.stringify({ kind: "clip", start: 285, length: 15 }), `AAF: ends on the media's last frame: ${JSON.stringify(late)}`);
+  // A speed that plays at 1× (under a thousandth off) has no Filler after it.
+  const sliver = aafItems([{ start: 5, end: 10, rate: 0.9995 }], 10, "30");
+  assert(JSON.stringify(sliver) === JSON.stringify([{ kind: "clip", start: 150, length: 150 }]), `AAF: 0.9995× plays at 1×: ${JSON.stringify(sliver)}`);
   for (const [path, ranges] of [["/tmp/rescript-test-slowed-end.aaf", slowedEnd], ["/tmp/rescript-test-late-start.aaf", [{ start: 0, end: 1, holdAfter: { seconds: 1.0066667 } }, { start: 9.52, end: 10 }]], ["/tmp/rescript-test-sliver.aaf", [{ start: 5, end: 10, rate: 0.9995 }]]] as const) {
-    const blob = await writeAafComposition({ items: aafItems(ranges, 10), duration: 10, mediaFileName: "talk.mp4", frameRate: "30", withVideo: true, withAudio: true });
+    const blob = await writeAafComposition({ items: aafItems(ranges, 10, "30"), duration: 10, mediaFileName: "talk.mp4", frameRate: "30", withVideo: true, withAudio: true });
     writeFileSync(path, Buffer.from(await blob.arrayBuffer()));
   }
 
@@ -436,7 +431,7 @@ async function main() {
     { start: 0.5, end: 1 },
   ];
   const blob = await writeAafComposition({
-    items: aafItems(held, 5),
+    items: aafItems(held, 5, "30"),
     duration: 5,
     mediaFileName: "interview.mp4",
     frameRate: "30",
@@ -458,7 +453,7 @@ async function main() {
 
 {
   const spaced = await writeAafComposition({
-    items: aafItems(keeps, 5),
+    items: aafItems(keeps, 5, "24"),
     duration: 5,
     mediaFileName: "my clip.mp4",
     frameRate: "24",
@@ -481,7 +476,7 @@ async function main() {
   let threw = false;
   try {
     await writeAafComposition({
-      items: aafItems(tooMany, AAF_MAX_CLIPS + 2),
+      items: aafItems(tooMany, AAF_MAX_CLIPS + 2, "30"),
       duration: AAF_MAX_CLIPS + 2,
       mediaFileName: "interview.mp4",
       frameRate: "30",
@@ -502,12 +497,12 @@ async function main() {
     const pauses = Array.from({ length: n }, (_, i) => ({ id: i + 1, at: 1 + i, duration: 0.5, fill: { kind: "pause" as const } }));
     return exportRanges(editSequence([{ start: 0, end: 100 }], placeInsertions(pauses, [], 100), NORMAL_SPEED));
   };
-  const counts = (ranges: HeldRange[]) => JSON.stringify(aafComponents(aafItems(ranges, 100)));
+  const counts = (ranges: HeldRange[]) => JSON.stringify(aafComponents(aafItems(ranges, 100, "30")));
   assert(
     counts(pausesIn(40)) === JSON.stringify({ clips: 41, fillers: 40, overClips: false, overFillers: false }),
     `forty pauses in one kept range: 41 clips and 40 Fillers (${counts(pausesIn(40))})`
   );
-  assert(aafComponents(aafItems(pausesIn(AAF_MAX_CLIPS), 100)).overClips, "sixty-four pauses in one range: a clip too many");
+  assert(aafComponents(aafItems(pausesIn(AAF_MAX_CLIPS), 100, "30")).overClips, "sixty-four pauses in one range: a clip too many");
   // A pause after each of 64 clips, and one opening the edit: one Filler too many.
   const fillers = Array.from({ length: AAF_MAX_CLIPS }, (_, i) => ({
     start: i,
@@ -515,11 +510,11 @@ async function main() {
     holdAfter: { seconds: 0.5 },
     ...(i === 0 ? { holdBefore: { seconds: 0.5 } } : {}),
   }));
-  const over = aafComponents(aafItems(fillers, 70));
+  const over = aafComponents(aafItems(fillers, 70, "30"));
   assert(!over.overClips && over.overFillers && over.fillers === AAF_MAX_FILLERS + 1, `Fillers over the cap (${JSON.stringify(over)})`);
   let message = "";
   try {
-    await writeAafComposition({ items: aafItems(fillers, 70), duration: 70, mediaFileName: "a.mp4", frameRate: "30", withVideo: true, withAudio: true });
+    await writeAafComposition({ items: aafItems(fillers, 70, "30"), duration: 70, mediaFileName: "a.mp4", frameRate: "30", withVideo: true, withAudio: true });
   } catch (err) {
     message = err instanceof Error ? err.message : "";
   }

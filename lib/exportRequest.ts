@@ -10,7 +10,7 @@
 import { parseCaptionBurnIn, type CaptionBurnIn } from "./captionAss";
 import { parseChapters, type Chapter } from "./chapters";
 import { MAX_RATE, MIN_RATE } from "./speed";
-import { holdLongEnough, MAX_CURVE_GAIN, parseAudioRequest, type AudioRequest } from "./audio/exportGraph";
+import { holdLongEnough, MAX_AUDIO_DURATION_S, MAX_CURVE_GAIN, parseAudioRequest, type AudioRequest } from "./audio/exportGraph";
 import {
   AUDIO_FORMATS,
   MAX_HOLD_S,
@@ -131,8 +131,10 @@ export function parseExportRequest(value: unknown): ExportRequest | null {
   if (chapters === null) return null;
   const audioField = { ...(audio ? { audio } : {}), ...(chapters && chapters.length > 0 ? { chapters } : {}) };
   if (kind === "video") {
-    const { withAudio, format, resolution } = opts;
+    const { withAudio, format, resolution, duration } = opts;
     if (typeof withAudio !== "boolean") return null;
+    // The source's duration, which the frame grid holds its last frame at (lib/frameGrid.ts).
+    if (!isFiniteNonNegative(duration) || duration <= 0 || duration > MAX_AUDIO_DURATION_S) return null;
     const frameRate = parseFrameRate(opts.frameRate);
     if (frameRate === undefined) return null;
     if (!VIDEO_FORMATS.includes(format as VideoExportFormat)) return null;
@@ -149,6 +151,7 @@ export function parseExportRequest(value: unknown): ExportRequest | null {
         format: format as VideoExportFormat,
         resolution: resolution as VideoExportResolution,
         frameRate,
+        duration,
       },
       ...(captions ? { captions } : {}),
       ...audioField,

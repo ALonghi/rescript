@@ -35,6 +35,7 @@ import {
   wantsHardwareDecode,
 } from "../electron/ffmpegRunner";
 import * as fetchScript from "../scripts/fetch-ffmpeg.mjs";
+import { frameGrid } from "../lib/frameGrid";
 
 function assert(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
@@ -301,10 +302,10 @@ async function main() {
       await render(bin, dir, input, plan, "many-cuts");
     }
 
-    // Frame rate: a cut export keeps the source's rate and every frame of the
-    // kept ranges. setpts clears the rate in ffmpeg 6.1+, and without
-    // frameRate the encoder falls back to 25 fps, dropping every sixth frame
-    // of a 30 fps source.
+    // Frame rate: a cut export keeps the source's rate, a frame for every frame of
+    // the grid (lib/frameGrid.ts). setpts clears the rate in ffmpeg 6.1+, and
+    // without frameRate the encoder fell back to 25 fps, dropping every sixth
+    // frame of a 30 fps source.
     {
       const source = (name: string, video: string, extra: string[] = []) => {
         const file = join(dir, `${name}.mp4`);
@@ -319,9 +320,6 @@ async function main() {
         assert(made.status === 0, `${name} fixture: ${made.stderr}`);
         return file;
       };
-      // Source frames whose timestamps fall in the kept ranges.
-      const keptFrames = (times: number[]) =>
-        times.filter((t) => ranges.some((r) => t >= r.start - 1e-6 && t < r.end - 1e-6)).length;
 
       const cfr: Array<[string, string, FrameRate, string]> = [
         ["30fps", "testsrc=size=320x240:rate=30:duration=6", { num: 30, den: 1 }, "mp4"],
@@ -336,7 +334,9 @@ async function main() {
         const { out } = await render(bin, dir, src, plan, `${name}-cut`);
         const got = videoFrames(bin, out);
         eq(got.rate, expected, `${name}: export keeps the source frame rate`);
-        const want = keptFrames(times);
+        // The kept 4.25 s, to the frame: 128 at 30 fps (127.5 rounded up), 127 at 29.97.
+        const want = frameGrid(ranges, expected, 6).frames;
+        assert(times.length === 180 || times.length === 179, `${name}: the source's frames (${times.length})`);
         assert(got.times.length === want, `${name}: expected ${want} frames, got ${got.times.length}`);
         assert(Math.abs(probeDuration(bin, out) - kept) < 0.05, `${name}: duration unchanged`);
       }
@@ -359,25 +359,14 @@ async function main() {
         assert(Math.abs(frames - kept * 30) <= ranges.length, `VFR export: ~${kept * 30} frames, got ${frames}`);
       }
 
-      // Unknown rate: the graph ffmpeg always ran, and ffmpeg's own choice.
-      // From 6.1 `setpts` clears the rate and the encoder falls back to 25 fps
-      // (the Windows, Intel Mac and Linux builds); 6.0 (Apple Silicon) keeps
-      // the source's 30.
+      // Unknown rate: the grid at 30 fps, on every version (ffmpeg's own choice was
+      // 25 fps from 6.1, where `setpts` clears the rate, and the source's 30 on 6.0).
       {
         const plan = buildVideoExport(ranges, { frameRate: null }, { x264Preset: "veryfast" });
         const src = join(dir, "30fps.mp4");
         const got = videoFrames(bin, (await render(bin, dir, src, plan, "unknown-rate")).out);
-        const version = /version n?(\d+)\.(\d+)/.exec(
-          spawnSync(bin, ["-hide_banner", "-version"], { encoding: "utf8" }).stdout
-        );
-        assert(version, "ffmpeg -version names a version");
-        const [major, minor] = [Number(version[1]), Number(version[2])];
-        const clearsRate = major > 6 || (major === 6 && minor >= 1);
-        eq(
-          got.rate,
-          clearsRate ? { num: 25, den: 1 } : { num: 30, den: 1 },
-          `unknown rate keeps ffmpeg ${major}.${minor}'s own choice`
-        );
+        eq(got.rate, { num: 30, den: 1 }, "an unknown rate: 30 fps");
+        eq(got.times.length, frameGrid(ranges, { num: 30, den: 1 }, 6).frames, "a frame for every frame of the 30 fps grid");
       }
     }
 

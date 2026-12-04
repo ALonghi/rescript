@@ -67,7 +67,7 @@ export default function TimelineTab({
   const meta = TIMELINE_FORMATS.find((f) => f.value === format);
   // What the AAF writer would make of the edit (the same `aafItems`): a clip per range, a Filler per run of
   // pauses, and one where a slowed clip's source runs out before its place does.
-  const aaf = useMemo(() => (format === "aaf" ? aafComponents(aafItems(keeps, duration)) : null), [format, keeps, duration]);
+  const aaf = useMemo(() => (format === "aaf" ? aafComponents(aafItems(keeps, duration, frameRate)) : null), [format, keeps, duration, frameRate]);
   const aafOverCap = !!aaf && (aaf.overClips || aaf.overFillers);
   const showFrameRate = (meta?.needsFrameRate ?? true) || (format === "blender" && !isAudioProject && !sourceFrameRate);
 

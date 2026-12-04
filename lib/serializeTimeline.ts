@@ -498,7 +498,7 @@ export async function serializeTimelineAaf(
   options: TimelineExportOptions
 ): Promise<Blob> {
   return writeAafComposition({
-    items: aafItems(options.keepRanges, options.duration),
+    items: aafItems(options.keepRanges, options.duration, options.frameRate),
     duration: options.duration,
     mediaFileName: options.mediaFileName,
     frameRate: options.frameRate,
@@ -508,27 +508,32 @@ export async function serializeTimelineAaf(
 }
 
 /**
- * What an AAF composition plays, in order: each range as a clip at its
- * timeline length (AAF carries no speed here), its source at 1× from its
- * start, and each pause as Filler. A slowed clip's source can run out before
- * its place does: it plays to the media's end (`mediaSeconds`), and the rest
- * of its place is Filler — one with the pause after it, if there is one.
+ * What an AAF composition plays, in order, in frames of `frameRate`: each
+ * range as a clip where the render plays it (lib/frameGrid.ts), from the
+ * source frame the render starts it on, and each pause as Filler, as long as
+ * the render holds it. AAF carries no speed here: a clip keeps its place and
+ * length, its source at 1× from there, and where a slowed clip's source runs
+ * out before its place does, the rest of its place is Filler (one with the
+ * pause after it, if there is one).
  */
-export function aafItems(ranges: readonly HeldRange[], mediaSeconds: number): AafItem[] {
+export function aafItems(ranges: readonly HeldRange[], mediaSeconds: number, frameRate: TimelineFrameRate): AafItem[] {
+  const fps = frameRateRational(frameRate);
+  const media = mediaFrames(mediaSeconds, fps);
   const out: AafItem[] = [];
   const filler = (length: number) => {
+    if (length <= 0) return;
     const last = out[out.length - 1];
     if (last?.kind === "filler") last.length += length;
     else out.push({ kind: "filler", length });
   };
-  for (const r of ranges) {
-    if (r.holdBefore) filler(r.holdBefore.seconds);
-    const length = timelineLength(r);
-    const played = Math.min(length, Math.max(0, mediaSeconds - r.start));
-    out.push({ kind: "clip", start: r.start, length: played });
-    // Past the media's end by more than a rounding error.
-    if (length - played > 1e-6) filler(length - played);
-    if (r.holdAfter) filler(r.holdAfter.seconds);
+  for (const item of frameSpine(ranges, fps, mediaSeconds)) {
+    if (item.kind === "gap") {
+      filler(item.frames);
+      continue;
+    }
+    const played = Math.min(item.frames, media - item.sourceIn);
+    out.push({ kind: "clip", start: item.sourceIn, length: played });
+    filler(item.frames - played);
   }
   return out;
 }

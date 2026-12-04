@@ -1,7 +1,8 @@
 /**
  * Pauses through every export path:
- * - the filtergraph (held frame by `tpad` ahead of `setpts`; silence, or
- *   room tone looped from the noise sample) and the request the desktop's
+ * - the filtergraph (a held frame is the frame grid's: a pause has no frames
+ *   of its own, and the last `fps` repeats the one before through it; silence,
+ *   or room tone looped from the noise sample) and the request the desktop's
  *   main process validates;
  * - interchange: a gap in FCPXML / XML / Reaper / Samplitude, a held frame in
  *   Blender, left out (back-to-back clips) in AAF;
@@ -79,7 +80,7 @@ function graphProblems(plan: ExportPlan): string[] {
       rest = rest.slice(m[0].length);
     }
   }
-  const mapped = plan.streamArgs.filter((a) => /^\[\w+\]$/.test(a)).map((a) => a.slice(1, -1));
+  const mapped = [...plan.streamArgs, ...(plan.extraOutputs ?? [])].filter((a) => /^\[\w+\]$/.test(a)).map((a) => a.slice(1, -1));
   const times = (list: string[], label: string) => list.filter((l) => l === label).length;
   const inputs = 1 + plan.inputArgs.filter((a) => a === "-i").length;
   return [
@@ -117,17 +118,20 @@ const HOLD = { start: 1.5, end: 3 };
   assert(RANGES[1].holdAfter?.seconds === 1 && RANGES[1].holdAfter.tone === TONE, "held after the range before the cut");
 
   const plan = buildVideoExport(SILENT_RANGES, { withAudio: true });
+  // The first range's frames (1.5 s, to its last at 1.967 s) on the grid, timed 90 frames — its own 45 and its
+  // pause's 45 — early (lib/videoGraph.ts): the pause has no frames, and the last fps holds its last through it.
   assert(
-    plan.filter.includes("[0:v]trim=start=0.500:end=2.000,tpad=stop_mode=clone:stop_duration=1.500,setpts=PTS-STARTPTS[v0]"),
-    `held frame ahead of setpts:\n${plan.filter}`
+    plan.filter.includes("select='between(t,0.216667,1.983333)',setpts='st(0,0+ceil((2*round((T+0.000)*30/1)-31)/2));(if(lte(ld(0),0),0,ld(0))-90)*1/(30*TB)'[gv0]"),
+    `the frame held through the pause:\n${plan.filter}`
   );
-  assert(plan.filter.includes("asetpts=PTS-STARTPTS,afade=t=in:d=0.0050,afade=t=out:st=1.4950:d=0.0050,apad=pad_dur=1.500,asetpts=N/SR/TB[a0]"), "silence after, stamped from its samples");
-  assert(plan.filter.includes("concat=n=3:v=1:a=1"), "three segments");
+  assert(plan.filter.includes("apad=whole_dur=1.5000,asetpts=N/SR/TB,afade=t=in:d=0.0050,afade=t=out:st=1.4950:d=0.0050,apad=pad_dur=1.500,asetpts=N/SR/TB[a0]"), "silence after, stamped from its samples");
+  assert(plan.filter.includes("concat=n=4:v=1:a=1") && plan.filter.includes("[a0][a1][a2]concat=n=3:v=0:a=1"), "three segments (and a lead frame), their sound joined apart");
 
-  // A pause opening the edit holds the first frame; the range's source time comes off what follows.
+  // A pause opening the edit holds the first frame: 22.5 frames at 30 fps, 23 on the grid, every frame up to
+  // the range's own first on the first of them.
   const lead = buildVideoExport([{ start: 2, end: 3, holdBefore: { seconds: 0.75 } }], { withAudio: true });
   assert(
-    lead.filter.includes("trim=start=2.000:end=3.000,tpad=start_mode=clone:start_duration=0.750,setpts='if(gte(T,0.750),PTS-2.000/TB,PTS)'[v0]"),
+    lead.filter.includes("setpts='st(0,23+ceil((2*round((T+0.000)*30/1)-121)/2));(if(lte(ld(0),23),0,if(gte(ld(0),53),ld(0)+0,ld(0)))-53)*1/(30*TB)'"),
     `leading hold:\n${lead.filter}`
   );
   assert(lead.filter.includes("adelay=delays=750:all=1,asetpts=N/SR/TB[a0]"), "silence before, stamped from its samples");
@@ -250,9 +254,9 @@ const HOLD = { start: 1.5, end: 3 };
   const edl = serializeSamplitudeEdl({ ...options, audioRate: 1000 });
   const rows = edl.split("\n").filter((l) => /^\s+1\s+1\s/.test(l)).map((l) => l.trim().split(/\s+/).map(Number));
   assert(rows.length === 3 && rows[1][2] === 3000 && rows[2][2] === 5500, `Samplitude play-in ${rows.map((r) => r[2])}`);
-  const aaf = aafItems(SILENT_RANGES, options.duration);
+  const aaf = aafItems(SILENT_RANGES, options.duration, options.frameRate);
   assert(aaf.map((i) => i.kind).join(" ") === "clip filler clip filler clip", `AAF: pauses as Filler between the clips (${aaf.map((i) => i.kind)})`);
-  const blend = planBlendStrips(SILENT_RANGES, { num: 25, den: 1 }, 200, true);
+  const blend = planBlendStrips(SILENT_RANGES, { num: 25, den: 1 }, 8, true);
   // The first piece (1.5 s) holds its last frame through the 1.5 s pause: 37.5 frames.
   assert(blend.clips[0].holdFrames >= 37 && blend.clips[0].holdFrames <= 38, `Blender holds ${blend.clips[0].holdFrames}`);
   assert(blend.clips[1].timelineStart === 1 + 75, `second clip after the pause: ${blend.clips[1].timelineStart}`);

@@ -34,7 +34,10 @@ export const READER_PREROLL_S = 0.5;
 
 /** One input reading the source forward. */
 export interface Reader {
-  /** Original seconds it's opened at (0 for the first, which isn't seeked). */
+  /**
+   * Original seconds it's opened at (0 for the first, which isn't seeked), to
+   * the millisecond: what `-ss` is given, so trims on its clock are exact.
+   */
   seek: number;
   /** Original seconds it reads up to: its last range's end. */
   until: number;
@@ -64,7 +67,8 @@ export function assignReaders(ranges: ReadonlyArray<{ start: number; end: number
       if (readers[i].until <= r.start + EPS && (best < 0 || readers[i].until > readers[best].until)) best = i;
     }
     if (best < 0 && readers.length < MAX_READERS) {
-      readers.push({ seek: readers.length === 0 ? 0 : Math.max(0, r.start - READER_PREROLL_S), until: r.end });
+      const seek = readers.length === 0 ? 0 : Number(Math.max(0, r.start - READER_PREROLL_S).toFixed(3));
+      readers.push({ seek, until: r.end });
       best = readers.length - 1;
     } else {
       if (best < 0) best = 0;

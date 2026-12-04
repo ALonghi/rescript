@@ -157,7 +157,7 @@ export async function wasmRender(dir: string): Promise<Render> {
     }
     const plan = job.plan(graph, { sourcePath: "/input_video", chaptersPath });
     const out = `/output.${plan.ext}`;
-    const r = exec(["-i", "/input_video", ...plan.inputArgs, "-filter_complex", plan.filter, ...plan.streamArgs, ...plan.codecArgs, "-y", out]);
+    const r = exec(["-i", "/input_video", ...plan.inputArgs, "-filter_complex", plan.filter, ...plan.streamArgs, ...plan.codecArgs, "-y", out, ...(plan.extraOutputs ?? [])]);
     assert(r.code === 0, `wasm render failed:\n${r.log.slice(-3000)}`);
     const file = join(dir, `wasm-${++n}.${plan.ext}`);
     writeFileSync(file, core.FS.readFile(out));

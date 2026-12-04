@@ -11,7 +11,7 @@
  */
 
 import * as CFB from "cfb";
-import { gridLengths } from "../interchange/recordGrid";
+import { mediaFrames } from "../frameGrid";
 
 const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
 const SCAFFOLD_URL = `${BASE_PATH}/vendor/aaf/scaffold.aaf`;
@@ -44,7 +44,11 @@ const FRAME_RATE_RATIONAL: Record<AafFrameRate, { num: number; den: number }> = 
   "60": { num: 60, den: 1 },
 };
 
-/** What the composition plays, in order: media (original seconds) or a pause (Filler). */
+/**
+ * What the composition plays, in order, in frames: media (its first source
+ * frame and its length) or a pause (Filler), where the render plays them
+ * (lib/serializeTimeline.ts `aafItems`).
+ */
 export type AafItem = { kind: "clip"; start: number; length: number } | { kind: "filler"; length: number };
 
 export interface AafExportInput {
@@ -116,30 +120,6 @@ export function aafMediaFileUrl(fileName: string): string {
 export function secondsToFrames(seconds: number, frameRate: AafFrameRate): number {
   const { num, den } = FRAME_RATE_RATIONAL[frameRate];
   return Math.max(0, Math.round((seconds * num) / den));
-}
-
-/**
- * The composition's components in frames, one for each item: every
- * component's length on the frame grid where it plays
- * (lib/interchange/recordGrid.ts) — a clip at least one frame, a Filler none
- * when it rounds to nothing (the writer leaves it out) — and each clip's
- * source start, inside the media's `sourceFrames`: where a rounded edge would
- * reach past its last frame, the clip starts that much earlier (as
- * lib/interchange/nleExtras.ts `frameSpine` does), and no clip is longer
- * than the media.
- */
-export function aafPlacement(
-  items: readonly AafItem[],
-  frameRate: AafFrameRate,
-  sourceFrames: number
-): Array<{ kind: "clip"; start: number; length: number } | { kind: "filler"; length: number }> {
-  const { num, den } = FRAME_RATE_RATIONAL[frameRate];
-  const lengths = gridLengths(items.map((item) => ({ seconds: item.length, min: item.kind === "clip" ? 1 : 0 })), num / den);
-  return items.map((item, i) => {
-    if (item.kind === "filler") return { kind: "filler", length: lengths[i] };
-    const length = Math.min(lengths[i], sourceFrames);
-    return { kind: "clip", start: Math.max(0, Math.min(secondsToFrames(item.start, frameRate), sourceFrames - length)), length };
-  });
 }
 
 function replaceUtf16InPlace(buf: Uint8Array, from: string, to: string): number {
@@ -345,12 +325,12 @@ export async function writeAafComposition(input: AafExportInput): Promise<Blob> 
   }
 
   const rate = FRAME_RATE_RATIONAL[frameRate];
-  const sourceFrames = Math.max(1, secondsToFrames(duration, frameRate));
+  const sourceFrames = mediaFrames(duration, rate);
   // Storage keys in play order: clips from 0, fillers from AAF_MAX_CLIPS; and what each is patched to.
   const keys: number[] = [];
   const clipAt = new Map<number, { start: number; length: number }>();
   const fillerAt = new Map<number, number>();
-  for (const placed of aafPlacement(items, frameRate, sourceFrames)) {
+  for (const placed of items) {
     if (placed.kind === "clip") {
       const key = clipAt.size;
       clipAt.set(key, { start: placed.start, length: placed.length });
