@@ -7,6 +7,12 @@ import { paintHeardWaveform } from "./heardWaveform";
 
 const TICK_STEPS = [0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
 
+/** The decimals a tick every `step` seconds needs to read its own time: 0:09.25, not 0:09.3. */
+export function tickDecimals(step: number): number {
+  for (let d = 0; d < 3; d++) if (Math.abs(Math.round(step * 10 ** d) - step * 10 ** d) < 1e-9) return d;
+  return 3;
+}
+
 /** Everything the canvas shows, as plain data. */
 export type TimelineScene = {
   /** Canvas size in CSS pixels. */
@@ -98,7 +104,7 @@ export function paintTimeline(ctx: CanvasRenderingContext2D, scene: TimelineScen
     ctx.fillStyle = dark ? "#3f3f46" : "#e4e4e7";
     ctx.fillRect(x, RULER_H - 6, 1, 6);
     ctx.fillStyle = dark ? "#71717a" : "#a1a1aa";
-    ctx.fillText(formatTime(t), x + 4, 3);
+    ctx.fillText(formatTime(t, tickDecimals(step)), x + 4, 3);
   }
   ctx.strokeStyle = dark ? "#27272a" : "#f0f0f2";
   ctx.beginPath();

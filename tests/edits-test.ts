@@ -4,6 +4,7 @@
  */
 
 import {
+  formatTime,
   applyWordBounds,
   canSplitAt,
   carrySceneBoundaries,
@@ -403,6 +404,17 @@ function nearly(a: number, b: number, eps = 1e-3) {
   const clips = getClipSegments(keeps, splits);
   assert(getClipSegments(keeps, splits) === clips && clips.length === 3, "the same keeps and splits: the same clips");
   assert(getClipSegments(keeps, [{ id: 1, time: 6 }])[1].end === 6, "a split moved: worked out again");
+}
+
+// Times as the readout and the ruler write them: rounded before they're split, so 9.97 doesn't read 0:010.0.
+{
+  const cases: Array<[number, number, string]> = [
+    [9.97, 1, "0:10.0"], [9.94, 1, "0:09.9"], [59.96, 1, "1:00.0"], [0, 1, "0:00.0"], [65.25, 2, "1:05.25"],
+    [9.25, 2, "0:09.25"], [12, 0, "0:12"], [3599.96, 1, "1:00:00"], [3725.4, 1, "1:02:05"], [-1, 1, "0:00.0"],
+  ];
+  for (const [t, d, want] of cases) assert(formatTime(t, d) === want, `formatTime(${t}, ${d}): ${formatTime(t, d)}, not ${want}`);
+  const { tickDecimals } = await import("../components/timeline/paintTimeline");
+  assert(tickDecimals(0.1) === 1 && tickDecimals(0.25) === 2 && tickDecimals(0.5) === 1 && tickDecimals(1) === 0 && tickDecimals(15) === 0, "tick decimals");
 }
 
 console.log("edits-test: all passed");

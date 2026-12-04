@@ -584,14 +584,23 @@ export function trimEdgeResult(
   };
 }
 
-/** Format seconds as m:ss.d (or h:mm:ss for long media). */
-export function formatTime(seconds: number): string {
+/**
+ * Format seconds as m:ss.d (or h:mm:ss for long media), with `decimals`
+ * places under an hour (1 by default; the ruler asks for what its ticks
+ * need). Rounded first, so 9.97 reads 0:10.0, not 0:010.0.
+ */
+export function formatTime(seconds: number, decimals = 1): string {
   if (!isFinite(seconds) || seconds < 0) seconds = 0;
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  const s = seconds % 60;
-  if (h > 0) {
-    return `${h}:${String(m).padStart(2, "0")}:${String(Math.floor(s)).padStart(2, "0")}`;
+  const unit = 10 ** decimals;
+  const rounded = Math.round(seconds * unit) / unit;
+  if (rounded >= 3600) {
+    const whole = Math.floor(rounded);
+    const h = Math.floor(whole / 3600);
+    const m = Math.floor((whole % 3600) / 60);
+    return `${h}:${String(m).padStart(2, "0")}:${String(whole % 60).padStart(2, "0")}`;
   }
-  return `${m}:${s < 10 ? "0" : ""}${s.toFixed(1)}`;
+  const units = Math.round(seconds * unit);
+  const m = Math.floor(units / (60 * unit));
+  const s = (units - m * 60 * unit) / unit;
+  return `${m}:${s < 10 ? "0" : ""}${s.toFixed(decimals)}`;
 }

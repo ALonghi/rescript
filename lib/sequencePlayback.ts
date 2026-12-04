@@ -404,7 +404,11 @@ export function aroundSpanWindow(start: number, end: number, length: number, rea
   return { from: Math.max(0, start - reach), to: Math.min(length, end + reach), loop: false, back: start };
 }
 
-/** Play Range: edited [start, end] round and round, back to its start when stopped. */
+/**
+ * Play Range: edited [start, end] round and round until stopped, where the
+ * playhead then stays (it never reaches an end to go back from; `back` only
+ * matters should the edit end first).
+ */
 export function rangeWindow(start: number, end: number): PlayWindow {
   return { from: start, to: end, loop: true, back: start };
 }
