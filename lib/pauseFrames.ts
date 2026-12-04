@@ -26,7 +26,7 @@ import { exportGrid, type FrameRate, type VideoExportOptions } from "./exportArg
 import { firstSourceFrame, lastSourceFrame } from "./frameGrid";
 import { pictureEndFor, videoFrameRateFor, type MediaKind } from "./media";
 import { exportLayout, type EditSequence } from "./sequence";
-import { holdTimes, shownTime, type HeldAt, type Playhead } from "./sequencePlayback";
+import { atEditEnd, holdTimes, shownTime, type HeldAt, type Playhead } from "./sequencePlayback";
 
 /** The frame a pause holds. */
 export interface HeldFrame {
@@ -44,7 +44,10 @@ export type GridSource = Pick<VideoExportOptions, "frameRate" | "duration" | "pi
 /**
  * The frame each hold of `seq` holds in a video export of it from `source`,
  * by piece index: what the export renders through that pause, the grid's
- * own frame, its middle, and the moment its caption is from.
+ * own frame, its middle, and the moment its caption is from. At the
+ * sequence's length (one past its last piece), the frame the export ends
+ * on: the last range's last, where the preview's element waits once the edit
+ * is over (lib/sequencePlayback.ts `HeldAt`).
  */
 export function heldFrames(seq: EditSequence, source: GridSource): Map<number, HeldFrame> {
   const held = new Map<number, HeldFrame>();
@@ -53,14 +56,17 @@ export function heldFrames(seq: EditSequence, source: GridSource): Map<number, H
   const grid = exportGrid(ranges, source);
   const moment = ownMoments(grid, ranges);
   const { num, den } = grid.rate;
+  const at = (frame: number, range: number, j: number): HeldFrame => ({ frame, time: ((2 * frame + 1) * den) / (2 * num), moment: moment(range, j) });
   seq.pieces.forEach((piece, i) => {
     const place = places[i];
     if (piece.kind !== "hold" || !place.held) return;
     const s = grid.segments[place.range];
     const first = place.held === "first";
-    const frame = first ? firstSourceFrame(grid, s) : lastSourceFrame(grid, s);
-    held.set(i, { frame, time: ((2 * frame + 1) * den) / (2 * num), moment: moment(place.range, first ? 0 : s.frames - 1) });
+    held.set(i, at(first ? firstSourceFrame(grid, s) : lastSourceFrame(grid, s), place.range, first ? 0 : s.frames - 1));
   });
+  const last = grid.segments.length - 1;
+  const s = grid.segments[last];
+  held.set(seq.pieces.length, at(lastSourceFrame(grid, s), last, s.frames - 1));
   return held;
 }
 
@@ -73,7 +79,11 @@ const framesOf = memoLast(
     video ? heldFrames(seq, { frameRate, duration: duration > 0 ? duration : Infinity, pictureEnd }) : null
 );
 
-/** The frames the edit's pauses hold, by piece of its sequence, as its video export renders them; null for sound alone. */
+/**
+ * The frames the edit's pauses hold, by piece of its sequence, and the one it
+ * ends on (at the sequence's length), as its video export renders them; null
+ * for sound alone.
+ */
 export function selectHeldFrames(s: PauseFramesView): ReadonlyMap<number, HeldFrame> | null {
   const file = s.videoFile;
   return framesOf(selectSequence(s), s.mediaKind === "video", file ? videoFrameRateFor(file) : null, s.duration, file ? pictureEndFor(file) : null);
@@ -86,7 +96,7 @@ export function selectHoldTimes(s: PauseFramesView): HeldAt {
   return holdTimesOf(selectSequence(s), selectHeldFrames(s));
 }
 
-/** The media time the element shows for playhead `head` (the store's own by default): inside a pause, the frame it holds. */
+/** The media time the element shows for playhead `head` (the store's own by default): inside a pause, the frame it holds; at the edit's end, its last. */
 export function selectShownTime(s: PauseFramesView & PlayheadView, head: Playhead = s): number {
   return shownTime(selectSequence(s), head, selectHoldTimes(s));
 }
@@ -97,13 +107,18 @@ export function selectShownTime(s: PauseFramesView & PlayheadView, head: Playhea
  * own place. Through a pause, the frame it holds, caption and all, as the
  * export burns it: the moment that frame's middle plays in the range it's
  * from, the same for each pause of a run (they play back to back on that one
- * frame). Sound alone, which has no frame, the playhead's own place.
+ * frame). At the edit's end, its last frame's, as the export's last frame
+ * burns it. Sound alone, which has no frame, the playhead's own place.
  */
 export function selectFrameEdited(s: PauseFramesView & PlayheadView): number {
   const clock = selectEditClock(s);
   const at = s.insertPlayhead;
+  // At the edit's end, its last frame (lib/sequencePlayback.ts `shownTime`), and that frame's caption.
+  const seq = selectSequence(s);
+  const end = atEditEnd(seq, s) ? selectHeldFrames(s)?.get(seq.pieces.length) : undefined;
+  if (end) return end.moment;
   if (!at) return clock.toEdited(s.currentTime, "after");
-  const index = selectSequence(s).pieces.findIndex((p) => p.kind === "hold" && p.insertion.id === at.id);
+  const index = seq.pieces.findIndex((p) => p.kind === "hold" && p.insertion.id === at.id);
   const held = index >= 0 ? selectHeldFrames(s)?.get(index) : undefined;
   return held ? held.moment : (clock.atInsertion(at.id, at.offset) ?? clock.toEdited(s.currentTime, "after"));
 }

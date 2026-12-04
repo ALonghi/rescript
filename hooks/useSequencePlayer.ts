@@ -129,9 +129,10 @@ function prefetch(p: PlayerState, c: Pick<Tick, "seq" | "heldAt">, spot: Sequenc
 }
 
 /**
- * Hold the frame at media time `at` (a pause's): on the standby element when
- * it waits there, ready — it takes over, with nothing to seek — else on the
- * one showing, seeked there. Paused either way: the pause's clock runs it.
+ * Hold the frame at media time `at` (a pause's, the edit's last): on the
+ * standby element when it waits there, ready — it takes over, with nothing
+ * to seek — else on the one showing, seeked there. Paused either way: a
+ * pause's clock runs it.
  */
 function holdOn(p: PlayerState, at: number): void {
   const slot = other(p.active);
@@ -190,6 +191,18 @@ function stop(p: PlayerState): void {
 }
 
 /**
+ * The edit is over: stopped on its last frame (the standby waits on it), not
+ * the one past its end the element playing got to, with the playhead at the
+ * end.
+ */
+function finish(p: PlayerState, c: Tick): void {
+  const last = c.seq.pieces.length - 1;
+  holdOn(p, c.heldAt(c.seq.pieces.length));
+  stop(p);
+  if (last >= 0) write(p, playheadAt(c.seq, { index: last, offset: c.seq.pieces[last].length }));
+}
+
+/**
  * The piece at `index` is over: on to what follows it. `spill` is how far
  * (edited seconds) a pause had already held past its end; a pause that
  * follows starts that far in, so pauses back to back (a split pause) hold
@@ -199,7 +212,7 @@ function advance(p: PlayerState, c: Tick, index: number, spill = 0): void {
   const { seq, rate } = c;
   const step = stepAfter(seq, index, c.heldAt);
   if (step.kind === "end") {
-    stop(p);
+    finish(p, c);
     return;
   }
   const next = seq.pieces[step.index];
@@ -389,10 +402,12 @@ export type TickFollower = (now: number, at: PlayerSpot | null) => void;
  * Hides:
  * - two media elements: while one plays, the other waits seeked to the next
  *   jump (a copy, a move, a cut skip, a pause's frame, the media after a
- *   pause), and takes over at it — a jump plays without the stall of seeking;
+ *   pause, the edit's last frame), and takes over at it — a jump plays
+ *   without the stall of seeking;
  * - following the store: a seek, a pause, the speed control or an edit
  *   moves playback to wherever the store says the playhead is, and an
  *   element mounted again starts out there (paused, playing or holding);
+ *   the edit played to its end stops on its last frame, not past it;
  * - the pauses it makes itself (holding a pause, the element it hands over
  *   from) and the one the media makes when its last piece runs to the end
  *   of the file, so only a pause the viewer makes stops playback;

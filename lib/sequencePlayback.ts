@@ -195,30 +195,54 @@ export function holdFrame(seq: EditSequence, index: number): number {
     if (p.kind === "media") return p.start;
   }
   const hold = pieces[index];
-  return hold.kind === "hold" ? hold.insertion.point : 0;
+  return hold?.kind === "hold" ? hold.insertion.point : 0;
 }
 
-/** Where the media element waits through the hold at piece `index`: the media time that shows the frame it holds. */
+/**
+ * Where the media element waits through the hold at piece `index`: the media
+ * time that shows the frame it holds. At the sequence's length (one past its
+ * last piece), where it waits once the edit is over: on its last frame.
+ */
 export type HeldAt = (index: number) => number;
 
 /**
  * Where the element waits through each hold of `seq`: on the frame the
- * export holds there (`frames`, by piece index: lib/pauseFrames.ts), or —
- * sound alone, which has no frame — where the media before it ends (or,
- * opening the edit, the first after it starts: {@link holdFrame}), which is
- * where the media after it usually plays on from.
+ * export holds there (`frames`, by piece index: lib/pauseFrames.ts; the
+ * edit's last frame at the sequence's length), or — sound alone, which has
+ * no frame — where the media before it ends (or, opening the edit, the first
+ * after it starts: {@link holdFrame}), which is where the media after it
+ * usually plays on from.
  */
 export function holdTimes(seq: EditSequence, frames: ReadonlyMap<number, { time: number }> | null): HeldAt {
   return (index) => frames?.get(index)?.time ?? holdFrame(seq, index);
 }
 
-/** The media time the element shows for playhead `head`: inside a pause, where it waits through it (`heldAt`); else the playhead's own. */
+/**
+ * Whether `head` is where the edit ends: at the end of its last piece, when
+ * that's media (a pause ending the edit holds its own frame). The frame
+ * there is the edit's last, not the one after its end.
+ */
+export function atEditEnd(seq: EditSequence, head: Playhead): boolean {
+  const last = seq.pieces[seq.pieces.length - 1];
+  if (!last || last.kind !== "media") return false;
+  const inside = head.insertPlayhead;
+  if (last.insertion) return !!inside && inside.id === last.insertion.id && inside.offset >= last.length - EPS;
+  return !inside && Math.abs(head.currentTime - last.end) < EPS;
+}
+
+/**
+ * The media time the element shows for playhead `head`: inside a pause,
+ * where it waits through it (`heldAt`); at the edit's end, on its last frame
+ * (`heldAt` past the last piece) — the frame at the end itself is the first
+ * one after it, cut; else the playhead's own.
+ */
 export function shownTime(seq: EditSequence, head: Playhead, heldAt: HeldAt): number {
   const inside = head.insertPlayhead;
   if (inside) {
     const index = seq.pieces.findIndex((p) => p.kind === "hold" && p.insertion.id === inside.id);
     if (index >= 0) return heldAt(index);
   }
+  if (atEditEnd(seq, head)) return heldAt(seq.pieces.length);
   return head.currentTime;
 }
 
@@ -242,7 +266,9 @@ export function frameSeekTime(t: number): number {
  * the recording, or a pause whose frame (`heldAt`) isn't where the element
  * got to — after a pause, the frame it waited on. What a second element
  * should be seeked to ahead of time, to take over there without a seek's
- * stall. Null when the rest plays straight on.
+ * stall. Past the last piece (`index` the sequence's length), the edit's end,
+ * when the frame it ends on (`heldAt`) isn't where the element stops: the
+ * element playing would stop past it. Null when the rest plays straight on.
  */
 export function nextJump(seq: EditSequence, index: number, heldAt: HeldAt = holdTimes(seq, null)): { index: number; start: number } | null {
   const { pieces } = seq;
@@ -250,10 +276,11 @@ export function nextJump(seq: EditSequence, index: number, heldAt: HeldAt = hold
   if (!here) return null;
   // Where the element is once the piece at `index` is over: a media piece's end, the frame a pause waits on.
   let at = here.kind === "media" ? here.end : heldAt(index);
-  for (let i = index + 1; i < pieces.length; i++) {
+  for (let i = index + 1; i <= pieces.length; i++) {
     const p = pieces[i];
-    const start = p.kind === "media" ? p.start : heldAt(i);
+    const start = !p || p.kind === "hold" ? heldAt(i) : p.start;
     if (Math.abs(start - at) >= 1e-3) return { index: i, start };
+    if (!p) return null;
     at = p.kind === "media" ? p.end : start;
   }
   return null;

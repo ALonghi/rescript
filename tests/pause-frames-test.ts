@@ -8,7 +8,9 @@
  * (the frame's middle), and the caption moment burned on it. Then the
  * player's decisions around it (lib/sequencePlayback.ts): where the element
  * waits, the standby taking the pause's frame and the media after it, and
- * sound alone, which has no frame and plays straight on.
+ * sound alone, which has no frame and plays straight on. And the edit's end:
+ * the frame it ends on is the export's last, the element shows it there and
+ * the standby waits on it.
  * Run: bun tests/pause-frames-test.ts
  */
 import { captionMoments } from "../lib/captionFrames";
@@ -20,7 +22,7 @@ import { copyInsertion, placeInsertions } from "../lib/insertions";
 import { setPictureEnd, setVideoFrameRate } from "../lib/media";
 import { heldFrames, selectFrameEdited, selectHeldFrames, selectShownTime, type GridSource, type HeldFrame } from "../lib/pauseFrames";
 import { editSequence, exportLayout, type EditSequence } from "../lib/sequence";
-import { holdFrame, holdTimes, nextJump, shownTime, stepAfter } from "../lib/sequencePlayback";
+import { atEditEnd, holdFrame, holdTimes, nextJump, shownTime, spotAtEdited, stepAfter } from "../lib/sequencePlayback";
 import { rateMap } from "../lib/speed";
 import type { Insertion, SpeedRegion, TimeRange, Word } from "../lib/types";
 
@@ -244,6 +246,56 @@ function checkAgainstGrid(seq: EditSequence, source: GridSource, what: string): 
   const withCopy = edit(20, [], [copyInsertion(2, 12, { start: 6, end: 7 })]);
   near(shownTime(withCopy, { currentTime: 6.4, insertPlayhead: { id: 2, offset: 0.4 } }, holdTimes(withCopy, null)), 6.4, "in a copy: its frame");
   console.log("player decisions: ok");
+}
+
+// --- the edit's end: the export's last frame, where the element waits and shows it -----------------
+{
+  for (const rate of [FPS30, NTSC]) {
+    const name = `${rate.num}/${rate.den}`;
+    // A tail cut partway through a frame, a pause in the middle, a copy before the end.
+    const seq = edit(30, [{ start: 27.4999, end: 30 }], [pause(1, 9.405, 0.5), copyInsertion(2, 20, { start: 3, end: 3.5 })]);
+    const frames = heldFrames(seq, { frameRate: rate, duration: 30 });
+    const last = frames.get(seq.pieces.length);
+    assert(last, `${name}: a frame for the edit's end`);
+    const grid = exportGrid(exportLayout(seq).ranges, { frameRate: rate, duration: 30 });
+    const rendered = gridSourceFrames(grid);
+    eq(last.frame, rendered[rendered.length - 1], `${name}: the export's last frame`);
+    near(last.time, ((last.frame + 0.5) * rate.den) / rate.num, `${name}: the element waits on its middle`);
+    const heldAt = holdTimes(seq, frames);
+    near(heldAt(seq.pieces.length), last.time, `${name}: where the element waits once the edit's over`);
+    // The playhead at the end shows it, not the frame at 27.4999 (the first cut).
+    const lastPiece = seq.pieces[seq.pieces.length - 1];
+    assert(lastPiece.kind === "media" && !lastPiece.insertion, `${name}: ends on the recording`);
+    const end = { currentTime: lastPiece.end, insertPlayhead: null };
+    assert(atEditEnd(seq, end), `${name}: the playhead at the end is at the end`);
+    near(shownTime(seq, end, heldAt), last.time, `${name}: the edit's end shows its last frame`);
+    assert(!atEditEnd(seq, { currentTime: 28, insertPlayhead: null }), `${name}: a playhead put inside the cut isn't at the end`);
+    near(shownTime(seq, { currentTime: 28, insertPlayhead: null }, heldAt), 28, `${name}: and shows its own frame`);
+    // The standby waits on it while the last piece plays.
+    const lastIndex = seq.pieces.length - 1;
+    eq(nextJump(seq, lastIndex, heldAt), { index: seq.pieces.length, start: last.time }, `${name}: the standby waits on the edit's last frame`);
+  }
+  // An edit ending in a copy: the copy's own last frame.
+  const copyEnd = edit(10, [{ start: 6, end: 10 }], [copyInsertion(1, 6, { start: 2, end: 2.4567 })]);
+  const copyAt = holdTimes(copyEnd, heldFrames(copyEnd, { frameRate: FPS30, duration: 10 }));
+  const copy = copyEnd.pieces[copyEnd.pieces.length - 1];
+  assert(copy.kind === "media" && copy.insertion, "ends in the copy");
+  const inCopy = { currentTime: copy.end, insertPlayhead: { id: copy.insertion.id, offset: copy.length } };
+  assert(atEditEnd(copyEnd, inCopy), "at the copy's end, the edit's");
+  near(shownTime(copyEnd, inCopy, copyAt), 73.5 / 30, "the copy's last frame (73: 2.4567 is 20 ms into it)");
+  // An edit ending in a pause: its own frame, nothing past it to wait on.
+  const pauseEnd = edit(10, [], [pause(1, 10, 1)]);
+  const pauseAt = holdTimes(pauseEnd, heldFrames(pauseEnd, { frameRate: FPS30, duration: 10 }));
+  near(pauseAt(pauseEnd.pieces.length), pauseAt(1), "an edit ending in a pause ends on its frame");
+  eq(nextJump(pauseEnd, 1, pauseAt), null, "nothing to wait on after it");
+  // Sound alone: no frame. The element ends where its media does, as ever.
+  const sound = holdTimes(copyEnd, null);
+  near(shownTime(copyEnd, inCopy, sound), copy.end, "sound alone: the copy's end");
+  eq(nextJump(copyEnd, copyEnd.pieces.length - 1, sound), null, "sound alone: nothing to wait on");
+  const endSpot = spotAtEdited(copyEnd, copyEnd.length)!;
+  eq(endSpot.index, copyEnd.pieces.length - 1, "(the end's spot: the copy)");
+  near(endSpot.offset, copy.length, "(at its end)", 1e-9);
+  console.log("the edit's end: ok");
 }
 
 console.log("ALL PAUSE FRAME TESTS PASSED");
