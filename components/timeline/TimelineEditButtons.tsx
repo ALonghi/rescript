@@ -1,14 +1,13 @@
 "use client";
 
-import { useMemo, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { RotateCcw, SquareSplitHorizontal, Trash2, type LucideIcon } from "lucide-react";
-import { isWordCutOut } from "@/lib/edits";
 import { selectCuts, selectPlacedInsertions } from "@/lib/editPlan";
 import type { MessageKey } from "@/lib/i18n/messages/en";
 import { useEditorStore, type EditorState } from "@/lib/store";
-import type { ClipSegment, TimeRange } from "@/lib/types";
 import { useI18n } from "../I18nProvider";
-import { deleteSelection, runClipAction } from "./clipActions";
+import { clipMenuActs } from "../clipMenuState";
+import { deleteSelection, runClipAction, selectionDeleteKind } from "./clipActions";
 import { splitCommand } from "./timelineCommands";
 
 /** What S splits now (`splitCommand`): a clip, the copy or pause the playhead is in, or nothing. */
@@ -33,52 +32,30 @@ const SPLIT_TITLES: Record<NonNullable<ReturnType<typeof splitKind>>, MessageKey
 
 /**
  * The timeline header's edit buttons: Split at the playhead (S: the clip,
- * or the pause or copy it's in), Delete the selected marker, pause or clip
- * (⌫, and what ⌫ does to it) and Restore the selected cut or cut words (⌫),
- * each disabled until there's something for it to act on.
+ * or the pause or copy it's in), Delete what's selected (⌫: a marker, a
+ * pause or copy, a range, words, a clip) and Restore what's selected and all
+ * cut (⌫ there: a cut, a range, words), each on exactly when the key would
+ * act (`selectionDeleteKind`).
  */
-export default function TimelineEditButtons({
-  ready,
-  cuts,
-  clips,
-}: {
-  ready: boolean;
-  cuts: TimeRange[];
-  clips: ClipSegment[];
-}) {
-  const words = useEditorStore((s) => s.words);
+export default function TimelineEditButtons({ ready }: { ready: boolean }) {
   const split = useEditorStore(splitKind);
-  const selectedClipIndex = useEditorStore((s) => s.selectedClipIndex);
-  const selectedCutIndex = useEditorStore((s) => s.selectedCutIndex);
-  const selectedWordIds = useEditorStore((s) => s.selectedWordIds);
   const selectedPause = useEditorStore((s) => s.selectedInsertionId);
   const selectedMarker = useEditorStore((s) => s.selectedMarkerId);
-
-  // A clip clicked on the track (words selected are a range, which ⌫ cuts or restores as words).
-  const deleteOk =
-    selectedMarker !== null ||
-    selectedPause !== null ||
-    (selectedClipIndex != null && selectedWordIds.length === 0 && clips.some((c) => c.index === selectedClipIndex));
-  const deleteTitle: MessageKey =
-    selectedMarker !== null
+  // What ⌫ would do to the selection, if it would do anything: the buttons
+  // are on exactly when the key and Clip › Delete Selection act.
+  const action = useEditorStore((s) => {
+    const kind = selectionDeleteKind(s);
+    return kind && clipMenuActs("delete", s) ? kind : null;
+  });
+  const deleteOk = action === "delete";
+  const restoreOk = action === "restore";
+  const deleteTitle: MessageKey = !deleteOk
+    ? "timeline.deleteDisabled"
+    : selectedMarker !== null
       ? "timeline.menu.deleteMarker"
       : selectedPause !== null
         ? "timeline.deletePauseTitle"
-        : deleteOk
-          ? "timeline.deleteTitle"
-          : "timeline.deleteDisabled";
-  const wordsAllCutOut = useMemo(() => {
-    if (selectedWordIds.length === 0) return false;
-    const idSet = new Set(selectedWordIds);
-    let count = 0;
-    for (const w of words) {
-      if (!idSet.has(w.id)) continue;
-      count++;
-      if (!isWordCutOut(w, cuts)) return false;
-    }
-    return count > 0;
-  }, [selectedWordIds, words, cuts]);
-  const restoreOk = (selectedCutIndex != null && cuts[selectedCutIndex] != null) || wordsAllCutOut;
+        : "timeline.deleteTitle";
 
   return (
     <>
@@ -106,15 +83,8 @@ export default function TimelineEditButtons({
         title={restoreOk ? "timeline.restoreTitle" : "timeline.restoreDisabled"}
         kbd="⌫"
         enabled={ready && restoreOk}
-        onPress={() => {
-          const store = useEditorStore.getState();
-          if (store.selectedCutIndex != null) {
-            store.restoreSelectedCut();
-          } else if (wordsAllCutOut) {
-            store.restoreWords(store.selectedWordIds);
-            store.setSelectedWords([]);
-          }
-        }}
+        // As ⌫ on what's all cut: a cut, a range or words.
+        onPress={() => deleteSelection(useEditorStore.getState())}
       />
     </>
   );

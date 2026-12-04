@@ -230,7 +230,7 @@ export function pausePointNear(t: number, words: readonly Word[]): number {
 /**
  * The gap a pause can be opened in nearest `t`, within `reach` seconds: the
  * middle of the gap between two words (their shared edge when they touch),
- * or a split. One on a cut's edge is the junction the cut leaves, where a
+ * or a split (a split in reach first). One on a cut's edge is the junction the cut leaves, where a
  * pause there plays (`placePoint`): its start, which is what's returned and
  * what has to be within reach — a grip on a cut's far edge would open a pause
  * the cut's width away from it. Null when nothing is that close, or the point
@@ -243,25 +243,30 @@ export function pauseGapNear(
   cuts: readonly TimeRange[],
   reach: number
 ): number | null {
-  const candidates: number[] = [];
+  const gaps: number[] = [];
   const i = wordIndexAt(words, t);
   for (const j of [i - 1, i, i + 1]) {
     const a = words[j - 1];
     const b = words[j];
     if (!a || !b) continue;
-    candidates.push(b.start > a.end ? (a.end + b.start) / 2 : b.start);
+    gaps.push(b.start > a.end ? (a.end + b.start) / 2 : b.start);
   }
-  for (const s of splits) if (Math.abs(s - t) <= reach) candidates.push(s);
-  let best: number | null = null;
-  for (const raw of candidates) {
-    const k = lastStartingBy(cuts, raw + EPS);
-    const cut = k >= 0 && raw <= cuts[k].end + EPS ? cuts[k] : null;
-    if (cut && raw > cut.start + EPS && raw < cut.end - EPS) continue;
-    const c = cut ? cut.start : raw;
-    if (Math.abs(c - t) > reach) continue;
-    if (best === null || Math.abs(c - t) < Math.abs(best - t)) best = c;
-  }
-  return best;
+  const nearest = (candidates: readonly number[]): number | null => {
+    let best: number | null = null;
+    for (const raw of candidates) {
+      const k = lastStartingBy(cuts, raw + EPS);
+      const cut = k >= 0 && raw <= cuts[k].end + EPS ? cuts[k] : null;
+      if (cut && raw > cut.start + EPS && raw < cut.end - EPS) continue;
+      const c = cut ? cut.start : raw;
+      if (Math.abs(c - t) > reach) continue;
+      if (best === null || Math.abs(c - t) < Math.abs(best - t)) best = c;
+    }
+    return best;
+  };
+  // A split in reach wins over a gap's middle, however near that is: it's
+  // the point the timeline marks, where the grip shows, and a pause a hair
+  // beside it would play a sliver of what follows first.
+  return nearest(splits) ?? nearest(gaps);
 }
 
 /**

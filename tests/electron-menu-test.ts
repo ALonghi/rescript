@@ -36,6 +36,7 @@ import {
   type ClipMenuAction,
   type MenuCommand,
   type PageMenuState,
+  DEVTOOLS_PAGE,
   withKeysWhere,
 } from "../electron/menu";
 
@@ -114,6 +115,8 @@ function pressOf(accelerator: string): KeyPress {
   const press = { shiftKey, ctrlKey: parts.includes("CmdOrCtrl"), metaKey: false, altKey: false };
   if (name === "Backspace" || name === "Delete") return { ...press, key: name, code: name };
   if (name === "/") return { ...press, key: shiftKey ? "?" : "/", code: "Slash" };
+  // macOS's key equivalent for ⇧/ is the character it types (electron/menu.ts MAC_KEY_EQUIVALENTS).
+  if (name === "?") return { ...press, key: "?", code: "Slash", shiftKey: true };
   if (/^[0-9]$/.test(name)) return { ...press, key: name, code: `Digit${name}` };
   assert(/^[A-Z]$/.test(name), `a key the test knows: ${accelerator}`);
   return { ...press, key: shiftKey ? name : name.toLowerCase(), code: `Key${name}` };
@@ -153,13 +156,15 @@ const reported = (review: boolean) => parseClipShortcuts(clipMenuKeys(review))!;
 // --- Edit › Undo / Redo -----------------------------------------------------------------------
 for (const platform of PLATFORMS) {
   // No page to act on: no window focused, the last one closed (macOS keeps the menu bar), or a
-  // page that hasn't said yet. The built-in roles, which act on what has focus (a native panel's
-  // field) and which macOS turns off with nothing to act on: never on for a window that's gone.
+  // page that hasn't said yet. Off, plainly named: macOS 27 leaves the built-in roles on there.
   rebuild({ platform, page: null });
-  for (const [label, role] of [["Undo", "undo"], ["Redo", "redo"]] as const) {
+  for (const [label, accelerator] of [["Undo", "CmdOrCtrl+Z"], ["Redo", "Shift+CmdOrCtrl+Z"]] as const) {
     const entry = item("Edit", label);
-    assert(entry.role === role && entry.click === undefined && entry.enabled === undefined, `${platform}, no page: ${label} is the role`);
+    assert(entry.role === undefined && entry.enabled === false && entry.accelerator === accelerator, `${platform}, no page: ${label} off`);
   }
+  // Only the app's DevTools (undocked) have the keys: the roles, for their console.
+  rebuild({ platform, page: DEVTOOLS_PAGE });
+  assert(item("Edit", "Undo").role === "undo" && item("Edit", "Redo").role === "redo", `${platform}, DevTools: the roles`);
   // A text field has the keys: its own undo, as the roles do it.
   rebuild({ page: { ...PAGE, focus: "typing", undo: "Add Pause", redo: "Split Clip" } });
   assert(item("Edit", "Undo").role === "undo" && item("Edit", "Redo").role === "redo", `${platform}, typing: the roles, plainly named`);
@@ -253,7 +258,7 @@ for (const platform of PLATFORMS) {
   }
   eq(
     shown,
-    { split: "S", "add-pause": "P", "add-marker": "M", "mark-in": "I", "mark-out": "O", "select-clip": "X", "trim-start": "Q", "trim-end": "W", duplicate: "D", "play-range": "/", "play-around": "Shift+/", delete: "Backspace" },
+    { split: "S", "add-pause": "P", "add-marker": "M", "mark-in": "I", "mark-out": "O", "select-clip": "X", "trim-start": "Q", "trim-end": "W", duplicate: "D", "play-range": "/", "play-around": mac ? "?" : "Shift+/", delete: "Backspace" },
     `${platform}: the keys Clip shows`
   );
 
@@ -355,6 +360,9 @@ console.log("clip keys: ok");
   }
   eq(shownShortcut("S", "darwin", true), { accelerator: "S" }, "macOS, the editor's body has the keys: a key equivalent");
   eq(shownShortcut("S", "darwin", false), {}, "macOS, anywhere else: none");
+  // AppKit drops "/" + ⇧ when the menu first shows (macOS 27, Electron 45.5): "?" shows and fires on ⇧/ alone.
+  eq(shownShortcut("Shift+/", "darwin", true), { accelerator: "?" }, "macOS: ⇧/ as ?");
+  eq(shownShortcut("/", "darwin", true), { accelerator: "/" }, "macOS: / as itself");
   console.log("shown keys: ok");
 }
 
@@ -398,7 +406,7 @@ console.log("clip keys: ok");
   const live = good as PageMenuState;
   eq(withKeysWhere(live, at(true, false)), live, "the page has the keys: as it said");
   eq(withKeysWhere(live, at(false, true)).focus, "typing", "its DevTools have them: typing, so no Clip key is live and ⌘Z is theirs");
-  eq(withKeysWhere(live, at(false, false)).focus, "other", "neither: no Clip key is live");
+  eq(withKeysWhere(live, at(false, false)).focus, "typing", "neither (a sheet's field has them): typing, so the roles act on it");
   eq(withKeysWhere({ ...live, focus: "typing" }, at(false, false)).focus, "typing", "typing stays typing");
   eq(withKeysWhere(live, at(false, true)).undo, "Add Pause", "the rest as it said");
   console.log("page states at the IPC boundary: ok");

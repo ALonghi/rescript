@@ -241,6 +241,14 @@ async function main() {
     menu = clipMenuState(s());
     assert(menu.speed === null && ["speed-0.5", "speed-0.75", "speed-1", "speed-1.25", "speed-1.5", "speed-2"].every((a) => menu.enabled.includes(a as never)), "mixed: no tick, every speed on");
     assert(menu.enabled.includes("delete"), "a range selected: Delete Selection on");
+    // The toolbar's Delete and Restore follow the same answer (selectionDeleteKind).
+    const { selectionDeleteKind } = await import("../components/timeline/clipActions");
+    eq(selectionDeleteKind(s()), "delete", "a range with media in it: Delete");
+    s().deleteTimeRange();
+    s().setTimeRange(baseRange({ start: 2, end: 7.5 }));
+    eq(selectionDeleteKind(s()), "restore", "the same range, all cut now: Restore");
+    useEditorStore.setState({ timeRange: null, selectedWordIds: [] });
+    eq(selectionDeleteKind(s()), null, "nothing selected: neither");
     console.log("reported cases: ok");
   }
 

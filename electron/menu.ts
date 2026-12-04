@@ -142,16 +142,18 @@ export function parsePageMenuState(value: unknown): PageMenuState | null | undef
 }
 
 /**
- * What the page said, as the keys are now: typing while its DevTools have
- * them (their console takes letters, and ⌘Z there is its own: the built-in
- * roles), elsewhere while the page itself hasn't them. Its Clip keys are
- * live only while the page has the keys.
+ * What the page said, as the keys are now. In its window, but not in the
+ * page — its DevTools (their console takes letters), a sheet or native
+ * panel's field: typing there, so Edit's history is the built-in roles,
+ * which act on that field, and no Clip key is live.
  */
 export function withKeysWhere(page: PageMenuState, contents: { isFocused(): boolean; isDevToolsFocused(): boolean }): PageMenuState {
-  if (contents.isDevToolsFocused()) return page.focus === "typing" ? page : { ...page, focus: "typing" };
-  if (!contents.isFocused() && page.focus === "editor") return { ...page, focus: "other" };
-  return page;
+  if (page.focus === "typing" || (contents.isFocused() && !contents.isDevToolsFocused())) return page;
+  return { ...page, focus: "typing" };
 }
+
+/** The menus' view where only DevTools of the app's (undocked, in their own window) have the keys: typing. */
+export const DEVTOOLS_PAGE: PageMenuState = { focus: "typing", undo: null, redo: null, clip: [], speed: null, keys: {} };
 
 /**
  * How a Clip item shows the key that does it in the editor (`key`).
@@ -181,8 +183,16 @@ export function shownShortcut(
 ): Pick<MenuItemConstructorOptions, "accelerator" | "registerAccelerator"> {
   if (!key) return {};
   if (platform !== "darwin") return { accelerator: key, registerAccelerator: false };
-  return live ? { accelerator: key } : {};
+  return live ? { accelerator: MAC_KEY_EQUIVALENTS[key] ?? key } : {};
 }
+
+/**
+ * Keys macOS's menus take only by the character they type: AppKit drops a
+ * "/" + ⇧ key equivalent the first time the menu shows it (no key shown,
+ * none fired; macOS 27, also in a plain AppKit app), while "?" shows as ?
+ * and fires on ⇧/ alone (Electron builds it as "?" with no modifier).
+ */
+const MAC_KEY_EQUIVALENTS: Readonly<Record<string, string>> = { "Shift+/": "?" };
 
 /** What the menu needs from the main process. */
 export interface MenuHandlers {
@@ -331,13 +341,20 @@ function clipMenu(page: PageMenuState | null, platform: NodeJS.Platform): MenuIt
  * (or a modal dialog has the editor): the built-in roles only reach text
  * fields, so they did nothing for the editor. Wherever else the keys go
  * they're the built-in roles, which act on what has focus: a text field in
- * the page (typing), a native panel's field, and with no window of the app
- * focused macOS turns them off itself (its menu bar outlives the last
- * window). A ⌘Z that reaches both the page and the menu is one step
+ * the page (typing), a native panel's field, DevTools. With no page of the
+ * app focused (macOS's menu bar outlives the last window) they're off. A ⌘Z that reaches both the page and the menu is one step
  * (lib/editMenu.ts).
  */
 function historyItems(page: PageMenuState | null): MenuItemConstructorOptions[] {
-  if (!page || page.focus === "typing") {
+  // No page of the app has the keys (no window, or none focused): nothing to
+  // undo. Off, as roles there aren't on every macOS (27 leaves them on).
+  if (!page) {
+    return [
+      { label: t("undo"), accelerator: "CmdOrCtrl+Z", enabled: false },
+      { label: t("redo"), accelerator: "Shift+CmdOrCtrl+Z", enabled: false },
+    ];
+  }
+  if (page.focus === "typing") {
     return [
       { role: "undo", label: t("undo") },
       { role: "redo", label: t("redo") },

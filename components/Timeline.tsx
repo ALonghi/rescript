@@ -244,7 +244,7 @@ export default function Timeline() {
         </div>
 
         <div className="order-2 flex h-9 items-center justify-end gap-1 sm:order-3 sm:h-auto sm:flex-1">
-          <TimelineEditButtons ready={ready} cuts={cuts} clips={clips} />
+          <TimelineEditButtons ready={ready} />
           <TimelineZoom zoom={zoom} setZoom={setZoom} />
         </div>
       </div>

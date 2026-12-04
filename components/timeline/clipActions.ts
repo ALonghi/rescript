@@ -120,14 +120,40 @@ export function playAroundWindow(s: EditorState): PlayWindow | null {
 }
 
 /**
- * Delete what's selected: a marker; a pause or copy; a cut (restore it —
- * also how cut words clicked on the timeline come back); a range (cut it,
- * or restore it when all of it is cut already); words (likewise); or a clip
- * clicked with no words. Returns whether it did something: nothing
- * selected, or a delete or restore that would change nothing (part of a
- * deleted word), isn't, and leaves the key to whatever else wants it.
+ * What ⌫ does to the selection: removes it ("delete": a marker, a pause or
+ * copy, a range or words not all cut, a clip clicked with no words) or
+ * brings it back ("restore": a cut, or a range or words all cut already);
+ * null with nothing selected.
+ */
+export function selectionDeleteKind(s: EditorState): "delete" | "restore" | null {
+  if (s.selectedMarkerId != null || s.selectedInsertionId != null) return "delete";
+  if (s.selectedCutIndex != null) return "restore";
+  if (s.timeRange && !s.timeRange.words) {
+    const clock = selectTrackClock(s);
+    const span = rangeTrack(clock, s.timeRange);
+    const parts = span ? rangeParts(clock, span.start, span.end) : null;
+    const base = parts?.base;
+    const allCut =
+      !!base && parts.inserts.length === 0 && selectCuts(s).some((c) => c.start <= base.start + 1e-4 && c.end >= base.end - 1e-4);
+    return allCut ? "restore" : "delete";
+  }
+  if (s.selectedWordIds.length > 0) {
+    const cuts = getCutRanges(s.words, s.duration, s.manualCuts);
+    const selected = s.words.filter((w) => s.selectedWordIds.includes(w.id));
+    return selected.length > 0 && selected.every((w) => isWordCutOut(w, cuts)) ? "restore" : "delete";
+  }
+  return s.selectedClipIndex != null ? "delete" : null;
+}
+
+/**
+ * Delete what's selected, or bring it back ({@link selectionDeleteKind}).
+ * Returns whether it did something: nothing selected, or a delete or
+ * restore that would change nothing (part of a deleted word), isn't, and
+ * leaves the key to whatever else wants it.
  */
 export function deleteSelection(s: EditorState): boolean {
+  const kind = selectionDeleteKind(s);
+  if (kind === null) return false;
   if (s.selectedMarkerId != null) {
     s.removeMarker(s.selectedMarkerId);
     return true;
@@ -137,26 +163,14 @@ export function deleteSelection(s: EditorState): boolean {
     return true;
   }
   if (s.selectedCutIndex != null) return s.restoreSelectedCut();
-  if (s.timeRange && !s.timeRange.words) {
-    const clock = selectTrackClock(s);
-    const span = rangeTrack(clock, s.timeRange);
-    const parts = span ? rangeParts(clock, span.start, span.end) : null;
-    const base = parts?.base;
-    const allCut =
-      !!base && parts.inserts.length === 0 && selectCuts(s).some((c) => c.start <= base.start + 1e-4 && c.end >= base.end - 1e-4);
-    return allCut ? s.restoreTimeRange() : s.deleteTimeRange();
-  }
+  if (s.timeRange && !s.timeRange.words) return kind === "restore" ? s.restoreTimeRange() : s.deleteTimeRange();
   if (s.selectedWordIds.length > 0) {
-    const cuts = getCutRanges(s.words, s.duration, s.manualCuts);
-    const selected = s.words.filter((w) => s.selectedWordIds.includes(w.id));
-    const allCutOut = selected.length > 0 && selected.every((w) => isWordCutOut(w, cuts));
-    if (allCutOut) s.restoreWords(s.selectedWordIds);
+    if (kind === "restore") s.restoreWords(s.selectedWordIds);
     else s.deleteWords(s.selectedWordIds);
     s.setSelectedWords([]);
     return true;
   }
-  if (s.selectedClipIndex != null) return s.deleteSelectedClip();
-  return false;
+  return s.deleteSelectedClip();
 }
 
 /** Esc: let go of whatever's selected. Returns whether anything was. */

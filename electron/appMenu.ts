@@ -13,7 +13,7 @@
  *   focus moves between windows or leaves them, when a window closes, and
  *   when the recent projects change.
  */
-import { app, BrowserWindow, ipcMain, Menu, type WebContents } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, webContents, type WebContents } from "electron";
 import {
   buildAppMenu,
   parsePageMenuState,
@@ -21,6 +21,7 @@ import {
   type MenuCommand,
   type PageMenuState,
   type RecentProject,
+  DEVTOOLS_PAGE,
   withKeysWhere,
 } from "./menu";
 
@@ -98,8 +99,9 @@ export function installAppMenu(deps: AppMenuDeps): void {
     canExportProject: deps.canExportProject,
     page: () => {
       const win = menuWindow();
-      const page = (win && pages.get(win.webContents)) ?? null;
-      return win && page ? withKeysWhere(page, win.webContents) : page;
+      if (!win) return webContents.getAllWebContents().some((c) => !c.isDestroyed() && c.isDevToolsFocused()) ? DEVTOOLS_PAGE : null;
+      const page = pages.get(win.webContents) ?? null;
+      return page ? withKeysWhere(page, win.webContents) : null;
     },
   });
   app.on("browser-window-focus", refreshAppMenu);

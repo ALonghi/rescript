@@ -226,6 +226,10 @@ const word = (id: number, start: number, end: number, deleted = false): Word => 
   near(pauseGapNear(2.45, words, [], [], 0.1)!, 2.5, "touching words: their shared edge");
   assert(pauseGapNear(0.4, words, [], [], 0.1) === null, "nothing close");
   near(pauseGapNear(0.55, words, [0.5], [], 0.1)!, 0.5, "a split");
+  // A split a hair from the gap's middle (1.24 vs 1.25), the pointer nearer the middle: the split,
+  // where the grip shows; a pause beside it would play a sliver of the next clip first.
+  near(pauseGapNear(1.249, words, [1.24], [], 0.3)!, 1.24, "a split in reach wins over the gap's middle");
+  near(pauseGapNear(1.2, words, [1.6], [], 0.3)!, 1.25, "one out of reach doesn't");
   assert(pauseGapNear(1.25, words, [], [{ start: 1.1, end: 1.4 }], 0.3) === null, "not inside a cut");
 
   // On a cut's edge: the junction it leaves, which is where a pause there
