@@ -249,9 +249,9 @@ async function main() {
     eq(selectionDeleteKind(s()), "restore", "the same range, all cut now: Restore");
     useEditorStore.setState({ timeRange: null, selectedWordIds: [] });
     eq(selectionDeleteKind(s()), null, "nothing selected: neither");
-    // The toolbar's answer (TimelineEditButtons' deleteAction) follows every selection and edit change, and
+    // The toolbar's answer (clipMenuState's deleteAction) follows every selection and edit change, and
     // costs next to nothing as the playhead moves (every frame while playing).
-    const { deleteAction } = await import("../components/timeline/TimelineEditButtons");
+    const { deleteAction } = await import("../components/clipMenuState");
     eq(deleteAction(s()), null, "toolbar: nothing selected");
     s().setTimeRange(baseRange({ start: 8, end: 9.5 }));
     eq(deleteAction(s()), "delete", "toolbar: a range selected");

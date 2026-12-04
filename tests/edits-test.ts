@@ -4,6 +4,7 @@
  */
 
 import {
+  formatTickTime,
   formatTime,
   applyWordBounds,
   canSplitAt,
@@ -413,6 +414,12 @@ function nearly(a: number, b: number, eps = 1e-3) {
     [9.25, 2, "0:09.25"], [12, 0, "0:12"], [3599.96, 1, "1:00:00"], [3725.4, 1, "1:02:05"], [-1, 1, "0:00.0"],
   ];
   for (const [t, d, want] of cases) assert(formatTime(t, d) === want, `formatTime(${t}, ${d}): ${formatTime(t, d)}, not ${want}`);
+  // A ruler tick keeps its decimals past the hour, so half-second ticks there don't repeat a label.
+  const ticks: Array<[number, number, string]> = [
+    [3600, 1, "1:00:00.0"], [3600.5, 1, "1:00:00.5"], [3601, 1, "1:00:01.0"], [3601.5, 1, "1:00:01.5"], [3609.25, 2, "1:00:09.25"],
+    [3725, 0, "1:02:05"], [3599.95, 1, "1:00:00.0"], [3599.94, 1, "59:59.9"], [9.25, 2, "0:09.25"], [-0.01, 1, "0:00.0"],
+  ];
+  for (const [t, d, want] of ticks) assert(formatTickTime(t, d) === want, `formatTickTime(${t}, ${d}): ${formatTickTime(t, d)}, not ${want}`);
   const { tickDecimals } = await import("../components/timeline/paintTimeline");
   assert(tickDecimals(0.1) === 1 && tickDecimals(0.25) === 2 && tickDecimals(0.5) === 1 && tickDecimals(1) === 0 && tickDecimals(15) === 0, "tick decimals");
 }

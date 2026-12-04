@@ -2,18 +2,19 @@
  * The application menu (./menu.ts draws it), kept in step with the windows.
  * Hides:
  * - which window it's drawn for: on macOS the focused one only, as its menu
- *   bar outlives every window and a sheet, the About panel or another
- *   app's window can have the keys (then there's no page: Edit's history is
- *   the built-in roles, which macOS turns off with nothing to act on, and
- *   Clip is off); elsewhere the window whose menu bar it is, the preferred
- *   one;
+ *   bar outlives every window. With none focused, the keys are in one of
+ *   the app's Save panels (sheet or free-standing: `showSavePanel` counts
+ *   them) or its DevTools, where Edit's history is the built-in roles and
+ *   Clip is off, or nowhere of the app's (windows minimized, the About
+ *   panel): Undo and Redo off, as macOS 27 leaves the roles on with nothing
+ *   to act on. Elsewhere the window whose menu bar it is, the preferred one;
  * - what each window's page last said about its menus (menu:state, checked
  *   by `parsePageMenuState`), kept until it navigates or goes;
  * - when to redraw: when the page it's drawn for says something new, when
  *   focus moves between windows or leaves them, when a window closes, and
  *   when the recent projects change.
  */
-import { app, BrowserWindow, ipcMain, Menu, webContents, type WebContents } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, webContents, type WebContents } from "electron";
 import {
   buildAppMenu,
   parsePageMenuState,
@@ -39,6 +40,27 @@ export interface AppMenuDeps {
 }
 
 let preferredWindow: () => BrowserWindow | undefined = () => undefined;
+
+/** Save panels of the app open now (each has the keys while no window does). */
+let openPanels = 0;
+
+/**
+ * The Save panel, as a sheet on `win` when there is one: counted while it's
+ * open, so the menu's Undo and Redo act on its filename field.
+ */
+export async function showSavePanel(
+  win: BrowserWindow | null,
+  options: Electron.SaveDialogOptions
+): Promise<Electron.SaveDialogReturnValue> {
+  openPanels++;
+  refreshSoon();
+  try {
+    return win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options);
+  } finally {
+    openPanels--;
+    refreshSoon();
+  }
+}
 
 /** The window the menu is drawn for (see the module's note). */
 function menuWindow(): BrowserWindow | undefined {
@@ -100,9 +122,8 @@ export function installAppMenu(deps: AppMenuDeps): void {
     page: () => {
       const win = menuWindow();
       if (!win) {
-        const windowsLeft = BrowserWindow.getAllWindows().some((w) => !w.isDestroyed());
         const devTools = webContents.getAllWebContents().some((c) => !c.isDestroyed() && c.isDevToolsFocused());
-        return unfocusedPage(windowsLeft, devTools);
+        return unfocusedPage(openPanels > 0, devTools);
       }
       const page = pages.get(win.webContents) ?? null;
       return page ? withKeysWhere(page, win.webContents, process.platform) : null;

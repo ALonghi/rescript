@@ -586,20 +586,38 @@ export function trimEdgeResult(
 
 /**
  * Format seconds as m:ss.d (or h:mm:ss for long media), with `decimals`
- * places under an hour (1 by default; the ruler asks for what its ticks
- * need). Rounded first, so 9.97 reads 0:10.0, not 0:010.0.
+ * places under an hour (1 by default). Rounded first, so 9.97 reads 0:10.0,
+ * not 0:010.0.
  */
 export function formatTime(seconds: number, decimals = 1): string {
+  return clockText(seconds, decimals, false);
+}
+
+/**
+ * A ruler tick's time: as {@link formatTime}, but its `decimals` kept past
+ * the hour too (1:00:00.5), so ticks finer than a second read their own time.
+ */
+export function formatTickTime(seconds: number, decimals: number): string {
+  return clockText(seconds, decimals, true);
+}
+
+function clockText(seconds: number, decimals: number, hourDecimals: boolean): string {
   if (!isFinite(seconds) || seconds < 0) seconds = 0;
   const unit = 10 ** decimals;
-  const rounded = Math.round(seconds * unit) / unit;
-  if (rounded >= 3600) {
-    const whole = Math.floor(rounded);
-    const h = Math.floor(whole / 3600);
-    const m = Math.floor((whole % 3600) / 60);
-    return `${h}:${String(m).padStart(2, "0")}:${String(whole % 60).padStart(2, "0")}`;
-  }
   const units = Math.round(seconds * unit);
+  const hour = 3600 * unit;
+  if (units >= hour) {
+    const h = Math.floor(units / hour);
+    if (!hourDecimals) {
+      const whole = Math.floor(units / unit);
+      const m = Math.floor((whole % 3600) / 60);
+      return `${h}:${String(m).padStart(2, "0")}:${String(whole % 60).padStart(2, "0")}`;
+    }
+    const rest = units - h * hour;
+    const m = Math.floor(rest / (60 * unit));
+    const s = (rest - m * 60 * unit) / unit;
+    return `${h}:${String(m).padStart(2, "0")}:${s < 10 ? "0" : ""}${s.toFixed(decimals)}`;
+  }
   const m = Math.floor(units / (60 * unit));
   const s = (units - m * 60 * unit) / unit;
   return `${m}:${s < 10 ? "0" : ""}${s.toFixed(decimals)}`;

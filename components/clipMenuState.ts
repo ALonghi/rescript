@@ -36,7 +36,7 @@ import type { TrackRange } from "@/lib/trackRange";
 import type { ClipMenuAction, ClipShortcuts } from "@/types/rescript-desktop";
 import { contextMenuState } from "./contextMenuState";
 import { clipShortcuts } from "./menuShortcuts";
-import { actionRange, runClipAction } from "./timeline/clipActions";
+import { actionRange, runClipAction, selectionDeleteKind } from "./timeline/clipActions";
 import { timelineMenu } from "./timeline/timelineMenu";
 
 /** Every Clip menu item, by its action, in the menu's order (a record, so one left out doesn't compile). */
@@ -217,4 +217,25 @@ export function clipMenuKeys(review: boolean): ClipShortcuts {
     if (key !== undefined) keys[action] = key;
   }
   return keys;
+}
+
+/** What `deleteAction` last answered, and the state it answered for. */
+let lastDelete: { inputs: readonly unknown[]; action: "delete" | "restore" | null } | null = null;
+
+/**
+ * What ⌫ would do to the selection, if anything (`selectionDeleteKind`, and
+ * whether it would act: `clipMenuActs`). Worked out again only when the
+ * selection or the edit changes, not as the playhead moves: this runs on
+ * every store update, every frame while playing.
+ */
+export function deleteAction(s: EditorState): "delete" | "restore" | null {
+  const inputs = [
+    s.status, s.selectedMarkerId, s.selectedInsertionId, s.selectedCutIndex, s.selectedClipIndex, s.selectedWordIds,
+    s.timeRange, s.words, s.manualCuts, s.insertions, s.speedRegions, s.sceneBoundaries, s.duration,
+  ];
+  if (lastDelete && lastDelete.inputs.every((v, i) => v === inputs[i])) return lastDelete.action;
+  const kind = selectionDeleteKind(s);
+  const action = kind && clipMenuActs("delete", s) ? kind : null;
+  lastDelete = { inputs, action };
+  return action;
 }

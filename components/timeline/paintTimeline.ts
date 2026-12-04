@@ -1,5 +1,5 @@
 import type { GainCurve } from "@/lib/audio/envelope";
-import { formatTime } from "@/lib/edits";
+import { formatTickTime } from "@/lib/edits";
 import type { ClipSegment, TimeRange } from "@/lib/types";
 import type { WaveformPeaks } from "@/lib/waveform";
 import { RULER_H, SELECTION_INSET, SELECTION_RADIUS, WORDBAR_H, type TrackScale } from "./geometry";
@@ -104,7 +104,7 @@ export function paintTimeline(ctx: CanvasRenderingContext2D, scene: TimelineScen
     ctx.fillStyle = dark ? "#3f3f46" : "#e4e4e7";
     ctx.fillRect(x, RULER_H - 6, 1, 6);
     ctx.fillStyle = dark ? "#71717a" : "#a1a1aa";
-    ctx.fillText(formatTime(t, tickDecimals(step)), x + 4, 3);
+    ctx.fillText(formatTickTime(t, tickDecimals(step)), x + 4, 3);
   }
   ctx.strokeStyle = dark ? "#27272a" : "#f0f0f2";
   ctx.beginPath();

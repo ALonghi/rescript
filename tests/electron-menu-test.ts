@@ -416,10 +416,12 @@ console.log("clip keys: ok");
   eq(withKeysWhere(live, at(false, false), "darwin").focus, "typing", "macOS, neither: typing");
   eq(withKeysWhere(live, at(false, false), "linux"), live, "Linux, the menu bar has them: as the page said");
   eq(withKeysWhere(live, at(false, false), "win32"), live, "Windows: the same");
-  // macOS with no window of the app focused: a sheet or panel, or DevTools, has the keys while a window is left; none once the last closed.
-  eq(unfocusedPage(true, false), ELSEWHERE_PAGE, "a window left (a Save sheet has the keys): the roles");
+  // macOS with no window of the app focused: one of its Save panels (sheet or free-standing), or its DevTools, may have the
+  // keys; otherwise nothing of the app does (every window closed or minimized, the About panel in front).
+  eq(unfocusedPage(true, false), ELSEWHERE_PAGE, "a Save panel open (it has the keys): the roles");
   eq(unfocusedPage(false, true), ELSEWHERE_PAGE, "only DevTools: the roles");
-  eq(unfocusedPage(false, false), null, "no window left: Undo and Redo off");
+  eq(unfocusedPage(true, true), ELSEWHERE_PAGE, "a Save panel and DevTools: the roles");
+  eq(unfocusedPage(false, false), null, "no window left, all minimized or the About panel: Undo and Redo off");
   console.log("page states at the IPC boundary: ok");
 }
 

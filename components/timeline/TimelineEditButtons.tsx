@@ -6,8 +6,8 @@ import { selectCuts, selectPlacedInsertions } from "@/lib/editPlan";
 import type { MessageKey } from "@/lib/i18n/messages/en";
 import { useEditorStore, type EditorState } from "@/lib/store";
 import { useI18n } from "../I18nProvider";
-import { clipMenuActs } from "../clipMenuState";
-import { deleteSelection, runClipAction, selectionDeleteKind } from "./clipActions";
+import { deleteAction } from "../clipMenuState";
+import { deleteSelection, runClipAction } from "./clipActions";
 import { splitCommand } from "./timelineCommands";
 
 /** What S splits now (`splitCommand`): a clip, the copy or pause the playhead is in, or nothing. */
@@ -22,27 +22,6 @@ function splitKind(s: EditorState): "clip" | "copy" | "pause" | null {
   });
   if (command?.type !== "split-insertion") return command ? "clip" : null;
   return s.insertions.find((i) => i.id === command.id)?.fill.kind === "range" ? "copy" : "pause";
-}
-
-/** What deleteAction last answered, and the state it answered for. */
-let lastDelete: { inputs: readonly unknown[]; action: "delete" | "restore" | null } | null = null;
-
-/**
- * What ⌫ would do to the selection, if anything (`selectionDeleteKind`, and
- * whether it would act: `clipMenuActs`). Worked out again only when the
- * selection or the edit changes, not as the playhead moves: this runs on
- * every store update, every frame while playing.
- */
-export function deleteAction(s: EditorState): "delete" | "restore" | null {
-  const inputs = [
-    s.status, s.selectedMarkerId, s.selectedInsertionId, s.selectedCutIndex, s.selectedClipIndex, s.selectedWordIds,
-    s.timeRange, s.words, s.manualCuts, s.insertions, s.speedRegions, s.sceneBoundaries, s.duration,
-  ];
-  if (lastDelete && lastDelete.inputs.every((v, i) => v === inputs[i])) return lastDelete.action;
-  const kind = selectionDeleteKind(s);
-  const action = kind && clipMenuActs("delete", s) ? kind : null;
-  lastDelete = { inputs, action };
-  return action;
 }
 
 const SPLIT_TITLES: Record<NonNullable<ReturnType<typeof splitKind>>, MessageKey> = {

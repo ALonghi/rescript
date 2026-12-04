@@ -20,7 +20,6 @@
 import {
   app,
   BrowserWindow,
-  dialog,
   ipcMain,
   shell,
   type IpcMainInvokeEvent,
@@ -54,6 +53,7 @@ import {
   runFFmpeg,
   type VideoStreamInfo,
 } from "./ffmpegRunner";
+import { showSavePanel } from "./appMenu";
 import { runRenderJob } from "./exportRender";
 import { failFromRun, ioFail, type Fail } from "./mediaFailure";
 
@@ -522,9 +522,7 @@ export function registerMediaIpc(): void {
         ),
         filters: [{ name: entry.ext.toUpperCase(), extensions: [entry.ext] }],
       };
-      const result = win
-        ? await dialog.showSaveDialog(win, options)
-        : await dialog.showSaveDialog(options);
+      const result = await showSavePanel(win, options);
       if (result.canceled || !result.filePath) {
         return { ok: false, code: "cancelled" } satisfies Fail;
       }
