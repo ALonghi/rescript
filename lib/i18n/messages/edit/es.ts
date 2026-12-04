@@ -83,6 +83,6 @@ export const editEs: Record<EditMessageKey, string> = {
   "export.carriesResolve": "La velocidad pasa como Retime, las pausas como huecos y los marcadores en la línea de tiempo.",
   "export.carriesReaper": "La velocidad pasa como la tasa de reproducción de cada ítem (con el tono intacto), las pausas como huecos y los marcadores como marcadores del proyecto.",
   "export.carriesAaf": "La velocidad pasa en la imagen como Motion Control. AAF no tiene velocidad para el sonido: el audio de cada clip suena a 1× desde su inicio. Las pausas como relleno y los marcadores en la línea de tiempo.",
-  "export.carriesSamplitude": "Las pausas dejan huecos. La velocidad no pasa: un clip más rápido o más lento conserva su posición y duración, a 1×. Sin marcadores.",
+  "export.carriesSamplitude": "Las pausas dejan huecos. La velocidad no pasa (el formato no tiene una que conserve el tono): el audio de cada clip suena a 1× desde su inicio. Sin marcadores.",
   "export.carriesBlender": "La velocidad pasa como claves de retiming (con el tono intacto), las pausas congelan el fotograma y los marcadores como marcadores de la línea de tiempo.",
 };

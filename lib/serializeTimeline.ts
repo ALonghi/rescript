@@ -24,8 +24,9 @@
  *   Motion Control effect; the sound, which AAF has no speed for, each clip's
  *   own audio at 1× from its start (lib/aaf/aafPlan.ts); pauses as Filler;
  *   markers as Media Composer's.
- * - Samplitude EDL: no speed; a clip keeps its place and length, its source
- *   at 1× from its start; pauses leave gaps.
+ * - Samplitude EDL: no speed (it has none that keeps the pitch); each clip's
+ *   own audio at 1× from its start; pauses leave gaps; no markers (how the
+ *   format writes them is published nowhere).
  */
 
 import { writeFCPXML } from "../node_modules/@chatoctopus/timeline/dist/fcpxml/writer.js";
@@ -50,6 +51,7 @@ import {
   type NleMarker,
 } from "@/lib/interchange/nleExtras";
 import { gridLengths } from "@/lib/interchange/recordGrid";
+import { isNormalRate } from "@/lib/speed";
 
 export type TimelineExportFormat =
   | "resolve"
@@ -229,14 +231,6 @@ function timelineOf(options: TimelineExportOptions, spine: readonly FrameItem[])
 /** Seconds a range takes on the timeline: its source length over its speed. */
 function timelineLength(range: HeldRange): number {
   return (range.end - range.start) / (range.rate ?? 1);
-}
-
-/** The ranges with no speed: each keeps its place and length, its source at 1× (formats without retime). */
-function atNormalSpeed(ranges: readonly HeldRange[]): HeldRange[] {
-  return ranges.map((r) => {
-    const { rate, ...rest } = r;
-    return rate === undefined ? r : { ...rest, end: r.start + timelineLength(r) };
-  });
 }
 
 export function timelineExtension(format: TimelineExportFormat): string {
@@ -425,10 +419,18 @@ function padSample(n: number, width = 12): string {
 /**
  * Build a Samplitude EDL (v1.5) cut list.
  * Reaper can open these directly (File → Open project); times are in samples.
+ *
+ * No speed: the format carries a change of speed only as resampling, its
+ * pitch changing with it — it can't tell a time stretch from a pitch shift
+ * (Pro-Convert's guide to Samplitude EDL 1.5) — and the edit keeps the pitch.
+ * So each clip plays its own audio at 1× from its start: a slowed one's, then
+ * a gap for the rest of its place; a sped-up one's, as much as its place
+ * holds. Never audio the edit cut. No markers: Samplitude's manuals list
+ * markers among an EDL's contents, but nothing published says how they're
+ * written.
  */
 export function serializeSamplitudeEdl(options: TimelineExportOptions): string {
-  const { mediaFileName, projectName, audioRate = 48000 } = options;
-  const keepRanges = atNormalSpeed(options.keepRanges);
+  const { mediaFileName, projectName, audioRate = 48000, keepRanges } = options;
   if (keepRanges.length === 0) {
     throw new Error("Everything has been deleted — nothing to export.");
   }
@@ -467,13 +469,14 @@ export function serializeSamplitudeEdl(options: TimelineExportOptions): string {
     const { range } = item;
     const index = clipIndex++;
     const lengthSamples = samples[i];
-    // Its source from its start at 1× (`range.end`, at its timeline length), never past the media's
-    // last sample: where only rounding reaches past it, the clip starts that much earlier; where a
-    // slowed clip's source runs out before its place does, the clip stops there and the rest is a gap.
+    // Its own audio at 1× from its start, as much as its place holds (at 1×, all of it), never past the
+    // media's last sample: where only rounding reaches past it, the clip starts that much earlier; where
+    // its audio runs out before its place does (slowed, or at the media's end), the rest is a gap.
     const first = Math.round(range.start * rate);
+    const heard = isNormalRate(range.rate ?? 1) ? lengthSamples : Math.min(lengthSamples, Math.max(1, Math.round(range.end * rate) - first));
     const inside = range.end <= options.duration + 1e-6;
-    const recordIn = Math.max(0, Math.min(first, inside ? mediaSamples - lengthSamples : mediaSamples - 1));
-    const recordOut = Math.min(recordIn + lengthSamples, mediaSamples);
+    const recordIn = Math.max(0, Math.min(first, inside ? mediaSamples - heard : mediaSamples - 1));
+    const recordOut = Math.min(recordIn + heard, mediaSamples);
     const playOut = playIn + (recordOut - recordIn);
     const clipName = `${mediaFileName} ${index + 1}`.replace(/"/g, "'");
     lines.push(

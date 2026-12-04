@@ -83,6 +83,6 @@ export const editPt: Record<EditMessageKey, string> = {
   "export.carriesResolve": "A velocidade vai como Retime, as pausas como lacunas e os marcadores na timeline.",
   "export.carriesReaper": "A velocidade vai como a taxa de reprodução de cada item (tom mantido), as pausas como lacunas e os marcadores como marcadores do projeto.",
   "export.carriesAaf": "A velocidade vai na imagem como Motion Control. O AAF não tem velocidade para o som: o áudio de cada clipe toca a 1× desde o início. As pausas como preenchimento e os marcadores na timeline.",
-  "export.carriesSamplitude": "As pausas deixam lacunas. A velocidade não vai: um clipe mais rápido ou mais lento mantém posição e duração, tocando a 1×. Sem marcadores.",
+  "export.carriesSamplitude": "As pausas deixam lacunas. A velocidade não vai (o formato não tem uma que mantenha o tom): o áudio de cada clipe toca a 1× desde o início. Sem marcadores.",
   "export.carriesBlender": "A velocidade vai como chaves de retiming (tom mantido), as pausas congelam o quadro e os marcadores vão como marcadores da timeline.",
 };

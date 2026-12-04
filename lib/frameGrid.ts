@@ -3,7 +3,7 @@
  * whole frames, and which source frame each of those frames shows. Both
  * export engines render exactly this (lib/videoGraph.ts), and the interchange
  * writers put their clips on it (lib/interchange/nleExtras.ts,
- * lib/aaf/patchAaf.ts, lib/blend/writeBlend.ts), so an edit opened in another
+ * lib/aaf/aafPlan.ts, lib/blend/blendPlan.ts), so an edit opened in another
  * editor lines up with the render frame for frame.
  *
  * Times are the render's: cut times and pauses to the millisecond, as the

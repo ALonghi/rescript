@@ -83,6 +83,6 @@ export const editKo: Record<EditMessageKey, string> = {
   "export.carriesResolve": "속도는 리타임으로, 쉼은 빈 공간으로, 마커는 타임라인 마커로 전달됩니다.",
   "export.carriesReaper": "속도는 각 아이템의 재생 속도(음높이 유지)로, 쉼은 빈 공간으로, 마커는 프로젝트 마커로 전달됩니다.",
   "export.carriesAaf": "속도는 영상에 Motion Control로 전달됩니다. AAF에는 소리의 속도가 없어, 각 클립의 오디오는 시작부터 1×로 재생됩니다. 쉼은 필러로, 마커는 타임라인 마커로 전달됩니다.",
-  "export.carriesSamplitude": "쉼은 빈 공간이 됩니다. 속도는 전달되지 않아, 빠르거나 느리게 한 클립은 위치와 길이를 유지한 채 1×로 재생됩니다. 마커는 없습니다.",
+  "export.carriesSamplitude": "쉼은 빈 공간이 됩니다. 속도는 전달되지 않습니다(이 형식에는 음높이를 유지하는 속도가 없습니다). 각 클립의 오디오는 시작부터 1×로 재생됩니다. 마커는 없습니다.",
   "export.carriesBlender": "속도는 리타이밍 키(음높이 유지)로, 쉼은 멈춘 프레임으로, 마커는 타임라인 마커로 전달됩니다.",
 };

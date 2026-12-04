@@ -83,6 +83,6 @@ export const editIt: Record<EditMessageKey, string> = {
   "export.carriesResolve": "La velocità passa come Retime, le pause come spazi vuoti, i marcatori sulla timeline.",
   "export.carriesReaper": "La velocità passa come velocità di riproduzione di ogni elemento (tonalità mantenuta), le pause come spazi vuoti, i marcatori come marcatori di progetto.",
   "export.carriesAaf": "La velocità passa sull’immagine come Motion Control. L’AAF non ha velocità per il suono: l’audio di ogni clip suona a 1× dal suo inizio. Le pause come riempitivo, i marcatori sulla timeline.",
-  "export.carriesSamplitude": "Le pause lasciano spazi vuoti. La velocità non passa: una clip più veloce o più lenta mantiene posizione e durata, riprodotta a 1×. Nessun marcatore.",
+  "export.carriesSamplitude": "Le pause lasciano spazi vuoti. La velocità non passa (il formato non ne ha una che mantenga la tonalità): l’audio di ogni clip suona a 1× dal suo inizio. Nessun marcatore.",
   "export.carriesBlender": "La velocità passa come chiavi di retiming (tonalità mantenuta), le pause fermano il fotogramma, i marcatori come marcatori della timeline.",
 };

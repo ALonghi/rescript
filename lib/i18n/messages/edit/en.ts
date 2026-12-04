@@ -85,7 +85,7 @@ export const editEn = {
   "export.carriesResolve": "Speed travels as Time Remap, pauses as gaps, markers on the timeline.",
   "export.carriesReaper": "Speed travels as each item’s play rate (pitch kept), pauses as gaps, markers as project markers.",
   "export.carriesAaf": "Speed travels on the picture as Motion Control. AAF has no speed for sound: each clip’s own audio plays at 1× from its start. Pauses as filler, markers on the timeline.",
-  "export.carriesSamplitude": "Pauses leave gaps. Speed doesn’t travel: a faster or slower clip keeps its place and length, playing at 1×. No markers.",
+  "export.carriesSamplitude": "Pauses leave gaps. Speed doesn’t travel (the format has no speed that keeps pitch): each clip’s own audio plays at 1× from its start. No markers.",
   "export.carriesBlender": "Speed travels as retiming keys (pitch kept), pauses hold the frame, markers as timeline markers.",
 } as const;
 

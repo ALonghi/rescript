@@ -346,6 +346,13 @@ async function main() {
   // the grid): it starts a sample earlier, its length and place kept.
   const nudged = sam([{ start: 0, end: 2, holdAfter: { seconds: 0.5003 } }, { start: 9.4997, end: 10 }], 1000);
   assert(JSON.stringify(nudged) === JSON.stringify([[0, 2000, 0, 2000], [2500, 3001, 9499, 10000]]), `Samplitude: rounding, nudged: ${JSON.stringify(nudged)}`);
+  // A slowed clip mid-source: its own 2 s of audio at 1×, then a gap for the rest of its 4 s place — not the
+  // 2 s after its cut-out, which the edit cut; the clip after it plays at its place.
+  const slowedMid = sam([{ start: 1, end: 3, rate: 0.5 }, { start: 6, end: 7 }], 1000);
+  assert(JSON.stringify(slowedMid) === JSON.stringify([[0, 2000, 1000, 3000], [4000, 5000, 6000, 7000]]), `Samplitude: slowed mid-source, its own audio: ${JSON.stringify(slowedMid)}`);
+  // Sped up: as much of its own audio as its place holds.
+  const spedMid = sam([{ start: 1, end: 5, rate: 2 }], 1000);
+  assert(JSON.stringify(spedMid) === JSON.stringify([[0, 2000, 1000, 3000]]), `Samplitude: sped up, its first part: ${JSON.stringify(spedMid)}`);
   console.log("source never past the media's end: ok");
 }
 
