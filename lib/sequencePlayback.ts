@@ -7,7 +7,8 @@
  * animation frames to poll with), how far into a pause its clock has got,
  * when a played stretch (Play Around, Play Range) is over, and which pause's
  * room tone the preview's audio plays, at what level and until when
- * (hooks/usePreviewAudio.ts).
+ * (hooks/usePreviewAudio.ts). When the picture goes over to the second
+ * element ahead of a piece's end is lib/pictureHandover.ts.
  *
  * The store's playhead is a time of the recording (`currentTime`, what the
  * media element shows; inside a pause, its point) and, inside a pause or a
@@ -458,7 +459,7 @@ export function rangeWindow(start: number, end: number): PlayWindow {
 const WINDOW_EPS = 1e-3;
 
 /** Where (edited seconds) a stretch ends in `seq`: its end, or the edit's when that comes first. */
-function windowTo(seq: EditSequence, win: PlayWindow): number {
+export function windowTo(seq: EditSequence, win: PlayWindow): number {
   return Math.min(win.to, seq.length);
 }
 

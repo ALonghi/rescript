@@ -3,7 +3,17 @@
 import { useEffect, useMemo, useRef, type SyntheticEvent } from "react";
 import { cutRangeAt, PLAYHEAD_EPSILON_S } from "@/lib/edits";
 import { selectCuts, selectEditClock, selectSequence } from "@/lib/editPlan";
-import { selectHoldTimes } from "@/lib/pauseFrames";
+import type { FrameRate } from "@/lib/exportArgs";
+import { selectHoldTimes, selectPictureRate } from "@/lib/pauseFrames";
+import {
+  frameLimit,
+  pictureDue,
+  pictureTarget,
+  presentationRough,
+  vsyncInterval,
+  ROUGH_WINDOW,
+  type PresentedFrame,
+} from "@/lib/pictureHandover";
 import type { EditSequence, HoldPiece, MediaPiece } from "@/lib/sequence";
 import {
   frameSeekTime,
@@ -11,7 +21,6 @@ import {
   holdAtRate,
   holdOffset,
   locate,
-  nextJump,
   playheadAt,
   samePlayhead,
   shownTime,
@@ -21,6 +30,7 @@ import {
   type HeldAt,
   type HoldClock,
   type Playhead,
+  type PlayWindow,
   type SequenceSpot,
   type WindowEnd,
 } from "@/lib/sequencePlayback";
@@ -41,6 +51,8 @@ const END_EPS = 0.004;
 const AT_FRAME_S = 0.002;
 /** Longest a hidden tab sleeps between ticks, so the time readout still moves. */
 const HIDDEN_TICK_MS = 250;
+/** How many animation frame intervals the vsync estimate looks back over. */
+const VSYNC_SAMPLES = 15;
 
 interface PlayerState {
   els: [HTMLMediaElement | null, HTMLMediaElement | null];
@@ -51,17 +63,35 @@ interface PlayerState {
   written: Playhead | null;
   /** What the standby element waits on: its slot and the media time. */
   parked: { slot: Slot; start: number } | null;
+  /**
+   * The element whose picture is on screen: the one showing the edit, or,
+   * from a few vsyncs before the piece playing ends, the standby waiting on
+   * what comes next (lib/pictureHandover.ts).
+   */
+  picture: Slot;
+  /** Each element's latest presented frames, oldest first, where the browser reports them (requestVideoFrameCallback). */
+  presented: [PresentedFrame[], PresentedFrame[]];
+  /** The latest intervals between animation frames (ms), and the last one's time: the vsync estimate. */
+  intervals: number[];
+  lastFrame: number | null;
   /** Pauses the player made itself, so their events are ignored. */
   ownPause: WeakSet<HTMLMediaElement>;
   /** The retake audition seen playing (vs. still starting). */
   retake: RetakePreview | null;
 }
 
-/** One tick's view of the edit: its sequence, where its pauses hold, the preview's speed, and the time (performance.now()). */
+/**
+ * One tick's view of the edit: its sequence, where its pauses hold, the
+ * preview's speed, the stretch being played, the picture's frame rate (null
+ * for sound alone) and a frame's length, and the time (performance.now()).
+ */
 interface Tick {
   seq: EditSequence;
   heldAt: HeldAt;
   rate: number;
+  win: PlayWindow | null;
+  grid: FrameRate | null;
+  frame: number;
   now: number;
 }
 
@@ -100,13 +130,20 @@ function play(el: HTMLMediaElement): void {
   });
 }
 
+/** Put `slot`'s picture on screen (the other's off). */
+function showPicture(p: PlayerState, slot: Slot): void {
+  p.picture = slot;
+  const on = p.els[slot];
+  const off = p.els[other(slot)];
+  if (on && on.style.visibility !== "visible") on.style.visibility = "visible";
+  if (off && off.style.visibility !== "hidden") off.style.visibility = "hidden";
+}
+
 /** Show `slot`'s element and make it the store's. */
 function activate(p: PlayerState, slot: Slot): void {
   p.active = slot;
+  showPicture(p, slot);
   const el = p.els[slot];
-  const off = p.els[other(slot)];
-  if (el) el.style.visibility = "visible";
-  if (off) off.style.visibility = "hidden";
   if (el && useEditorStore.getState().videoEl !== el) useEditorStore.getState().setVideoEl(el);
 }
 
@@ -115,36 +152,64 @@ function waitsAt(p: PlayerState, slot: Slot, start: number): boolean {
   return p.parked !== null && p.parked.slot === slot && Math.abs(p.parked.start - start) < 1e-3;
 }
 
-/** Keep the standby element seeked to the next jump after `spot` (into a pause too: on the frame it holds). */
-function prefetch(p: PlayerState, c: Pick<Tick, "seq" | "heldAt">, spot: SequenceSpot | null): void {
-  if (!spot) return;
-  const jump = nextJump(c.seq, spot.index, c.heldAt);
-  if (!jump) return;
+/** The standby's slot when it waits on media time `start`, its frame there to show; else null. */
+function readyAt(p: PlayerState, start: number): Slot | null {
   const slot = other(p.active);
   const standby = p.els[slot];
-  if (!standby || waitsAt(p, slot, jump.start)) return;
-  pauseOwn(p, standby);
-  standby.currentTime = frameSeekTime(jump.start);
-  p.parked = { slot, start: jump.start };
+  return standby && waitsAt(p, slot, start) && standby.readyState >= 2 && !standby.seeking ? slot : null;
 }
 
 /**
- * Hold the frame at media time `at` (a pause's, the edit's last): on the
- * standby element when it waits there, ready — it takes over, with nothing
- * to seek — else on the one showing, seeked there. Paused either way: a
- * pause's clock runs it.
+ * Keep the standby element seeked to where the picture goes next from `spot`
+ * (lib/pictureHandover.ts `pictureTarget`): the next jump (into a pause too:
+ * on the frame it holds; at the edit's end, on its last frame), or the start
+ * of the stretch being played, or where it goes back to.
  */
-function holdOn(p: PlayerState, at: number): void {
+function prefetch(p: PlayerState, c: Pick<Tick, "seq" | "heldAt" | "win" | "grid">, spot: SequenceSpot | null): void {
+  if (!spot) return;
+  const target = pictureTarget(c.seq, spot, c.heldAt, c.win, c.grid !== null);
+  if (!target) return;
   const slot = other(p.active);
   const standby = p.els[slot];
+  if (!standby || waitsAt(p, slot, target.start)) return;
+  // Never seek the picture on screen: the element showing the edit's goes back up first.
+  if (p.picture === slot) showPicture(p, p.active);
+  pauseOwn(p, standby);
+  standby.currentTime = frameSeekTime(target.start);
+  p.parked = { slot, start: target.start };
+}
+
+/** The standby in `slot` takes over playback (waiting on where it's due), at playback rate `rate`. */
+function takeOver(p: PlayerState, slot: Slot, rate: number): void {
+  const standby = p.els[slot];
+  const was = shown(p);
+  if (!standby) return;
+  standby.playbackRate = rate;
+  play(standby);
+  if (was) pauseOwn(p, was);
+  p.parked = null;
+  activate(p, slot);
+  // Again: becoming the store's element set it to the preview's speed alone.
+  standby.playbackRate = rate;
+}
+
+/**
+ * Show the frame at media time `at`, paused (a pause's, the edit's last, the
+ * place a played stretch goes back to): on the standby element when it waits
+ * there, ready — it takes over, with nothing to seek — else on the one
+ * showing, seeked there.
+ */
+function holdOn(p: PlayerState, at: number): void {
+  const slot = readyAt(p, at);
   const showing = shown(p);
-  if (standby && waitsAt(p, slot, at) && standby.readyState >= 2) {
+  if (slot !== null) {
     if (showing) pauseOwn(p, showing);
     p.parked = null;
     activate(p, slot);
     return;
   }
   if (!showing) return;
+  showPicture(p, p.active);
   pauseOwn(p, showing);
   if (Math.abs(showing.currentTime - at) > AT_FRAME_S) showing.currentTime = frameSeekTime(at);
 }
@@ -162,7 +227,11 @@ function playingSpot(p: PlayerState, now: number): SequenceSpot | null {
   return mode.kind === "idle" || !el ? null : { index: mode.index, offset: offsetIn(mode, el, now) };
 }
 
-/** Start playing (or holding) from `spot`. */
+/**
+ * Start playing (or holding) from `spot`: on the standby element when it
+ * waits there (a jump, a played stretch going round again), else on the one
+ * showing, seeked there.
+ */
 function enter(p: PlayerState, c: Tick, spot: SequenceSpot): void {
   const el = shown(p);
   if (!el) return;
@@ -176,16 +245,23 @@ function enter(p: PlayerState, c: Tick, spot: SequenceSpot): void {
     return;
   }
   const t = piece.start + spot.offset * piece.rate;
-  if (Math.abs(el.currentTime - t) > 0.02) el.currentTime = frameSeekTime(t);
-  el.playbackRate = c.rate * piece.rate;
+  const rate = c.rate * piece.rate;
+  const slot = readyAt(p, t);
+  if (slot !== null) takeOver(p, slot, rate);
+  else {
+    showPicture(p, p.active);
+    if (Math.abs(el.currentTime - t) > 0.02) el.currentTime = frameSeekTime(t);
+    el.playbackRate = rate;
+    play(el);
+  }
   p.mode = { kind: "media", index: spot.index, piece };
-  play(el);
   write(p, playheadAt(c.seq, spot));
 }
 
-/** Stop: both elements paused where they are, playback off. */
+/** Stop: both elements paused where they are, playback off, the element showing the edit on screen. */
 function stop(p: PlayerState): void {
   for (const el of p.els) if (el) pauseOwn(p, el);
+  showPicture(p, p.active);
   p.mode = { kind: "idle" };
   useEditorStore.setState({ playing: false, playWindow: null });
 }
@@ -230,35 +306,55 @@ function advance(p: PlayerState, c: Tick, index: number, spill = 0): void {
     return;
   }
   // A jump (out of a pause too, from the frame it held): the standby element takes over if it's waiting there.
-  const slot = other(p.active);
-  const standby = p.els[slot];
-  if (standby && waitsAt(p, slot, next.start) && standby.readyState >= 2) {
-    standby.playbackRate = rate * next.rate;
-    play(standby);
-    pauseOwn(p, el);
-    p.parked = null;
-    activate(p, slot);
-    // Again: becoming the store's element set it to the preview's speed alone.
-    standby.playbackRate = rate * next.rate;
-    p.mode = { kind: "media", index: step.index, piece: next };
-    write(p, playheadAt(seq, { index: step.index, offset: 0 }));
-    return;
-  }
   enter(p, c, { index: step.index, offset: 0 });
 }
 
-/** A played stretch is over: round again, or stop with the playhead back where it goes. */
+/**
+ * A played stretch is over: round again (the standby, waiting on its start,
+ * takes over), or stop with the playhead back where it goes (on the
+ * standby's frame there).
+ */
 function endWindow(p: PlayerState, c: Tick, end: WindowEnd): void {
   if (end.kind === "loop") {
     enter(p, c, end.from);
     return;
   }
-  stop(p);
-  if (!end.back) return;
+  if (!end.back) {
+    stop(p);
+    return;
+  }
   const home = playheadAt(c.seq, end.back);
-  const el = shown(p);
-  if (el) el.currentTime = frameSeekTime(shownTime(c.seq, home, c.heldAt));
+  holdOn(p, shownTime(c.seq, home, c.heldAt));
+  stop(p);
   write(p, home);
+}
+
+/**
+ * A few vsyncs before the media playing on `el` reaches what comes next
+ * (from `spot`), the standby's picture, waiting on it, goes on screen
+ * (lib/pictureHandover.ts): the frame past the end never does. Playback and
+ * sound go on to the end, where they hand over. Once over, the picture stays
+ * (no flicker back) until playback moves on, stops or goes elsewhere.
+ */
+function earlyPicture(p: PlayerState, c: Tick, spot: SequenceSpot, el: HTMLMediaElement): void {
+  if (p.picture !== p.active || !c.grid) return;
+  const target = pictureTarget(c.seq, spot, c.heldAt, c.win, true);
+  const slot = target ? readyAt(p, target.start) : null;
+  if (!target || slot === null) return;
+  const vsync = vsyncInterval(p.intervals);
+  const reports = p.presented[p.active];
+  const rate = el.playbackRate;
+  const due = pictureDue({
+    now: c.now,
+    vsync,
+    limit: frameLimit(c.seq, target, c.heldAt, c.grid),
+    currentTime: el.currentTime,
+    rate,
+    presented: reports[reports.length - 1] ?? null,
+    frame: c.frame,
+    rough: presentationRough({ intervals: p.intervals, reports, now: c.now, vsync, frame: c.frame, rate }),
+  });
+  if (due) showPicture(p, slot);
 }
 
 /** A retake audition: its own skips and end, then the cut skip, as the preview always did. */
@@ -306,12 +402,22 @@ function tick(p: PlayerState, now: number): void {
   if (s.retakePreview || p.retake) {
     // An audition plays the recording as it is: whatever the edit was doing is over.
     p.mode = { kind: "idle" };
+    showPicture(p, p.active);
     retakeTick(p, el, s.retakePreview);
     return;
   }
   const seq = selectSequence(s);
   const edit = selectEditClock(s);
-  const c: Tick = { seq, heldAt: selectHoldTimes(s), rate: s.playbackRate || 1, now };
+  const grid = selectPictureRate(s);
+  const c: Tick = {
+    seq,
+    heldAt: selectHoldTimes(s),
+    rate: s.playbackRate || 1,
+    win: s.playWindow,
+    grid,
+    frame: grid ? grid.den / grid.num : 1 / 30,
+    now,
+  };
   const head: Playhead = { currentTime: s.currentTime, insertPlayhead: s.insertPlayhead };
   const moved = p.written !== null && !samePlayhead(head, p.written);
 
@@ -319,6 +425,7 @@ function tick(p: PlayerState, now: number): void {
     if (p.mode.kind !== "idle") pauseOwn(p, el);
     p.mode = { kind: "idle" };
     p.seq = seq;
+    showPicture(p, p.active);
     const want = shownTime(seq, head, c.heldAt);
     const sync = stoppedSync(head, p.written, el, want);
     if (sync === "mirror") write(p, { currentTime: el.currentTime, insertPlayhead: null });
@@ -366,18 +473,42 @@ function tick(p: PlayerState, now: number): void {
   // A played stretch ends here: round again, or stop (and go back), before
   // playback moves on past it, so nothing is handed over only to be undone.
   const win = useEditorStore.getState().playWindow;
+  c.win = win;
   const end = windowEnd(seq, win, mode.piece.at + offset);
   // Hidden, with an end due before the next readout tick: the readout waits for it.
   const readoutWaits =
     document.visibilityState !== "visible" && hiddenWake(seq, { index: mode.index, offset }, c.rate, win, HIDDEN_TICK_MS).quiet;
   if (end) endWindow(p, c, end);
-  // Only a pause's clock runs on past its end; media that overran showed
-  // those frames already, and the pause after it still holds its full length.
+  // Only a pause's clock runs on past its end; media that overran did so
+  // unseen (the picture went over before its end: earlyPicture), and the
+  // pause after it still holds its full length.
   else if (over) advance(p, c, mode.index, mode.kind === "hold" ? holdOffset(mode.clock, now) - mode.piece.length : 0);
-  else if (!readoutWaits) write(p, playheadAt(seq, { index: mode.index, offset }));
+  else {
+    if (mode.kind === "media") earlyPicture(p, c, { index: mode.index, offset }, playing);
+    if (!readoutWaits) write(p, playheadAt(seq, { index: mode.index, offset }));
+  }
 
   const after = useEditorStore.getState();
+  c.win = after.playWindow;
   if (after.playing) prefetch(p, c, locate(seq, after, edit));
+}
+
+/**
+ * Keep `slot`'s latest presented frame, for as long as `el` is that slot's
+ * element, where the browser reports them (requestVideoFrameCallback: a
+ * video element, not sound alone, nor a window that draws nothing).
+ */
+function watchFrames(p: PlayerState, slot: Slot, el: HTMLMediaElement): void {
+  p.presented[slot] = [];
+  if (!(el instanceof HTMLVideoElement) || typeof el.requestVideoFrameCallback !== "function") return;
+  const onFrame = (now: number, meta: VideoFrameCallbackMetadata) => {
+    if (p.els[slot] !== el) return;
+    const reports = p.presented[slot];
+    reports.push({ mediaTime: meta.mediaTime, expectedDisplayTime: meta.expectedDisplayTime, at: now });
+    if (reports.length > ROUGH_WINDOW) reports.shift();
+    el.requestVideoFrameCallback(onFrame);
+  };
+  el.requestVideoFrameCallback(onFrame);
 }
 
 /** Where the player has playback after a tick: the sequence it plays and the spot in it. */
@@ -402,8 +533,14 @@ export type TickFollower = (now: number, at: PlayerSpot | null) => void;
  * Hides:
  * - two media elements: while one plays, the other waits seeked to the next
  *   jump (a copy, a move, a cut skip, a pause's frame, the media after a
- *   pause, the edit's last frame), and takes over at it — a jump plays
- *   without the stall of seeking;
+ *   pause, the edit's last frame, a played stretch's start or way back), and
+ *   takes over at it — a jump plays without the stall of seeking;
+ * - its picture going on screen a few vsyncs before that, while the element
+ *   playing goes on unseen to the end, where playback and sound hand over:
+ *   the compositor would otherwise show the frame past the piece's end —
+ *   a frame of a cut, one after a pause's — before the page's change reaches
+ *   the screen (lib/pictureHandover.ts, from the frames each element reports
+ *   presenting and the measured vsync; from its clock where they aren't);
  * - following the store: a seek, a pause, the speed control or an edit
  *   moves playback to wherever the store says the playhead is, and an
  *   element mounted again starts out there (paused, playing or holding);
@@ -432,6 +569,10 @@ export function useSequencePlayer() {
     seq: null,
     written: null,
     parked: null,
+    picture: 0,
+    presented: [[], []],
+    intervals: [],
+    lastFrame: null,
     ownPause: new WeakSet(),
     retake: null,
   });
@@ -447,9 +588,10 @@ export function useSequencePlayer() {
     const schedule = () => {
       if (stopped) return;
       if (document.visibilityState === "visible") {
-        raf = requestAnimationFrame(loop);
+        raf = requestAnimationFrame(frame);
         return;
       }
+      p.lastFrame = null;
       // From where playback is, not the readout: that waits before an end.
       const s = useEditorStore.getState();
       const playingSeq = s.playing ? p.seq : null;
@@ -470,9 +612,19 @@ export function useSequencePlayer() {
         schedule();
       }
     };
+    // An animation frame: its interval since the last one counts towards the vsync estimate.
+    const frame = (now: number) => {
+      if (p.lastFrame !== null) {
+        p.intervals.push(now - p.lastFrame);
+        if (p.intervals.length > VSYNC_SAMPLES) p.intervals.shift();
+      }
+      p.lastFrame = now;
+      loop(now);
+    };
     const onVisibility = () => {
       cancelAnimationFrame(raf);
       cancelWake?.();
+      p.lastFrame = null;
       loop(performance.now());
     };
     document.addEventListener("visibilitychange", onVisibility);
@@ -500,12 +652,14 @@ export function useSequencePlayer() {
           p.written = null;
           p.mode = { kind: "idle" };
         }
+        p.picture = p.active;
+        watchFrames(p, slot, el);
       }
       if (el && slot === p.active) {
-        el.style.visibility = "visible";
+        showPicture(p, slot);
         useEditorStore.getState().setVideoEl(el);
       } else if (el) {
-        el.style.visibility = "hidden";
+        el.style.visibility = slot === p.picture ? "visible" : "hidden";
       } else if (slot === p.active) {
         useEditorStore.getState().setVideoEl(null);
       }

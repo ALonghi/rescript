@@ -22,7 +22,7 @@
 import { memoLast } from "./audio/derived";
 import { ownMoments } from "./captionFrames";
 import { selectEditClock, selectSequence, type EditPlanView, type PlayheadView } from "./editPlan";
-import { exportGrid, type FrameRate, type VideoExportOptions } from "./exportArgs";
+import { exportGrid, exportGridRate, type FrameRate, type VideoExportOptions } from "./exportArgs";
 import { firstSourceFrame, lastSourceFrame } from "./frameGrid";
 import { pictureEndFor, videoFrameRateFor, type MediaKind } from "./media";
 import { exportLayout, type EditSequence } from "./sequence";
@@ -87,6 +87,17 @@ const framesOf = memoLast(
 export function selectHeldFrames(s: PauseFramesView): ReadonlyMap<number, HeldFrame> | null {
   const file = s.videoFile;
   return framesOf(selectSequence(s), s.mediaKind === "video", file ? videoFrameRateFor(file) : null, s.duration, file ? pictureEndFor(file) : null);
+}
+
+/**
+ * The frame rate the preview takes the picture's frames to be on: the one
+ * the export's grid uses (lib/exportArgs.ts `exportGridRate`: the media's,
+ * once read, else the export's fallback), which the frames pauses hold are
+ * on too. Null for sound alone.
+ */
+export function selectPictureRate(s: Pick<PauseFramesView, "videoFile" | "mediaKind">): FrameRate | null {
+  if (s.mediaKind !== "video") return null;
+  return exportGridRate(s.videoFile ? videoFrameRateFor(s.videoFile) : null);
 }
 
 const holdTimesOf = memoLast((seq: EditSequence, frames: ReadonlyMap<number, HeldFrame> | null) => holdTimes(seq, frames));

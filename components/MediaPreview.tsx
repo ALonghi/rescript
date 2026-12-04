@@ -12,7 +12,8 @@ import type { FrameSize } from "@/lib/captionStyle";
 /**
  * Owns the media elements and plays the edit through them
  * (hooks/useSequencePlayer.ts): two of them, so a jump in the recording — a
- * copy, a moved section, a cut — is played by the one already waiting there.
+ * copy, a moved section, a cut — is played by the one already waiting there,
+ * its picture up a few vsyncs early so nothing past the end shows.
  * In video mode this is the visual preview, the two videos stacked; in audio
  * mode two hidden <audio> elements keep playback working when the preview
  * panel is omitted.
