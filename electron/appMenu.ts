@@ -3,16 +3,17 @@
  * Hides:
  * - which window it's drawn for: on macOS the focused one only, as its menu
  *   bar outlives every window. With none focused, the keys are in one of
- *   the app's Save panels (sheet or free-standing: `showSavePanel` counts
- *   them) or its DevTools, where Edit's history is the built-in roles and
- *   Clip is off, or nowhere of the app's (windows minimized, the About
- *   panel): Undo and Redo off, as macOS 27 leaves the roles on with nothing
- *   to act on. Elsewhere the window whose menu bar it is, the preferred one;
+ *   the app's Save or Open panels (./panels.ts tells, wherever the panel
+ *   came from) or its DevTools, where Edit's history is the built-in roles
+ *   and Clip is off, or nowhere of the app's (windows minimized, an alert,
+ *   the About panel): Undo and Redo off, as Electron leaves the roles on
+ *   with nothing to act on. Elsewhere the window whose menu bar it is, the
+ *   preferred one;
  * - what each window's page last said about its menus (menu:state, checked
  *   by `parsePageMenuState`), kept until it navigates or goes;
  * - when to redraw: when the page it's drawn for says something new, when
- *   focus moves between windows or leaves them, when a window closes, and
- *   when the recent projects change.
+ *   focus moves between windows or leaves them, when a panel opens or
+ *   closes, when a window closes, and when the recent projects change.
  */
 import { app, BrowserWindow, dialog, ipcMain, Menu, webContents, type WebContents } from "electron";
 import {
@@ -25,6 +26,7 @@ import {
   unfocusedPage,
   withKeysWhere,
 } from "./menu";
+import { watchPanels } from "./panels";
 
 /** What each window's page last said about its menus. */
 const pages = new WeakMap<WebContents, PageMenuState>();
@@ -41,26 +43,20 @@ export interface AppMenuDeps {
 
 let preferredWindow: () => BrowserWindow | undefined = () => undefined;
 
-/** Save panels of the app open now (each has the keys while no window does). */
-let openPanels = 0;
+/** The app's panels and alerts, from the first window on: whether a panel has the keys. */
+const panels = watchPanels<BrowserWindow, WebContents>({
+  app,
+  dialog,
+  windowOf: (page) => BrowserWindow.fromWebContents(page),
+  onChange: refreshSoon,
+});
 
-/**
- * The Save panel, as a sheet on `win` when there is one: counted while it's
- * open, so the menu's Undo and Redo act on its filename field.
- */
-export async function showSavePanel(
-  win: BrowserWindow | null,
-  options: Electron.SaveDialogOptions
-): Promise<Electron.SaveDialogReturnValue> {
-  openPanels++;
-  refreshSoon();
-  try {
-    return win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options);
-  } finally {
-    openPanels--;
-    refreshSoon();
-  }
-}
+/** The Save panel, as a sheet on `win` when there is one; the menu's Undo and Redo act on its fields. */
+export const showSavePanel = panels.showSavePanel;
+/** A message box, as a sheet on `win` when there is one; an alert to the menu, which has nothing to undo there. */
+export const showMessageBox = panels.showMessageBox;
+/** The same, waiting for the answer. */
+export const showMessageBoxSync = panels.showMessageBoxSync;
 
 /** The window the menu is drawn for (see the module's note). */
 function menuWindow(): BrowserWindow | undefined {
@@ -123,14 +119,17 @@ export function installAppMenu(deps: AppMenuDeps): void {
       const win = menuWindow();
       if (!win) {
         const devTools = webContents.getAllWebContents().some((c) => !c.isDestroyed() && c.isDevToolsFocused());
-        return unfocusedPage(openPanels > 0, devTools);
+        return unfocusedPage(panels.haveKeys(), devTools);
       }
       const page = pages.get(win.webContents) ?? null;
       return page ? withKeysWhere(page, win.webContents, process.platform) : null;
     },
   });
-  app.on("browser-window-focus", refreshAppMenu);
-  app.on("browser-window-blur", refreshAppMenu);
+  // Once focus has moved, never inside the move: on macOS a window becomes
+  // the main one and the key one in two steps, and ./panels.ts follows the
+  // main window from these same events.
+  app.on("browser-window-focus", refreshSoon);
+  app.on("browser-window-blur", refreshSoon);
   // Docked DevTools take the keys inside the same window, with no window blur
   // and no change on the page: redraw as focus moves between them, once it
   // has moved (rebuilding Linux's in-window menu bar inside the change, as

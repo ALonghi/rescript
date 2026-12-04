@@ -2,7 +2,6 @@ import {
   app,
   autoUpdater as nativeUpdater,
   BrowserWindow,
-  dialog,
   ipcMain,
   protocol,
   screen,
@@ -16,7 +15,7 @@ import { registerMediaIpc } from "./media";
 import { registerBundleIpc } from "./bundle";
 import { clearCachesIfUpdated, registerAppProtocol } from "./appProtocol";
 import { opensWindow, type MenuCommand } from "./menu";
-import { forgetPage, installAppMenu, refreshAppMenu, registerAppMenuIpc } from "./appMenu";
+import { forgetPage, installAppMenu, refreshAppMenu, registerAppMenuIpc, showMessageBoxSync } from "./appMenu";
 import {
   desktopText,
   isDesktopLocale,
@@ -145,11 +144,7 @@ function confirmQuitUnsaved(): boolean {
     message: desktopText("quitUnsavedMessage"),
     detail: desktopText("quitUnsavedDetail"),
   };
-  const win = preferredWindow();
-  const response = win
-    ? dialog.showMessageBoxSync(win, opts)
-    : dialog.showMessageBoxSync(opts);
-  return response === 0;
+  return showMessageBoxSync(preferredWindow() ?? null, opts) === 0;
 }
 
 function liveWindows(): BrowserWindow[] {

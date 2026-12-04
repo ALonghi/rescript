@@ -145,7 +145,8 @@ export function parsePageMenuState(value: unknown): PageMenuState | null | undef
  * What the page said, as the keys are now. Its DevTools have them (their
  * console takes letters): typing, so Edit's history is the built-in roles,
  * which act there, and no Clip key is live. On macOS also anything else in
- * its window but the page (a sheet's field). Not on Linux and Windows,
+ * its window but the page (not a sheet: the sheet takes the keys from its
+ * window, which then isn't the focused one). Not on Linux and Windows,
  * where the page loses the keys to its own menu bar (Alt) and the menu's
  * Undo has to stay the editor's.
  */
@@ -161,21 +162,22 @@ export function withKeysWhere(
 
 /**
  * The menus' view on macOS when none of the app's windows is focused but it
- * has the keys somewhere: one of its Save panels (sheet or free-standing:
- * its filename field), its DevTools in their own window. Typing: the
- * built-in roles act there.
+ * has the keys somewhere: one of its Save or Open panels (a sheet or
+ * free-standing: its name and search fields), its DevTools in their own
+ * window. Typing: the built-in roles act there.
  */
 export const ELSEWHERE_PAGE: PageMenuState = { focus: "typing", undo: null, redo: null, clip: [], speed: null, keys: {} };
 
 /**
  * The page the menus are drawn for on macOS with no window of the app
- * focused: {@link ELSEWHERE_PAGE} while a Save panel of the app is open or
- * its DevTools have the keys; none otherwise (no window left, all of them
- * minimized, the About panel in front), so Undo and Redo are off: macOS 27
- * leaves the built-in roles on there with nothing to act on.
+ * focused: {@link ELSEWHERE_PAGE} while one of its Save or Open panels has
+ * the keys (`panelHasKeys`, ./panels.ts decides) or its DevTools do; none
+ * otherwise (no window left, all of them minimized, an alert or the About
+ * panel in front), so Undo and Redo are off: Electron draws the built-in
+ * roles on there too, with nothing to act on.
  */
-export function unfocusedPage(panelOpen: boolean, devToolsFocused: boolean): PageMenuState | null {
-  return panelOpen || devToolsFocused ? ELSEWHERE_PAGE : null;
+export function unfocusedPage(panelHasKeys: boolean, devToolsFocused: boolean): PageMenuState | null {
+  return panelHasKeys || devToolsFocused ? ELSEWHERE_PAGE : null;
 }
 
 /**
@@ -235,10 +237,11 @@ export interface MenuHandlers {
   canExportProject: () => boolean;
   /**
    * What the page in the window the menu acts on last said (./appMenu.ts
-   * picks the window), {@link ELSEWHERE_PAGE} when one of the app's Save
-   * panels or its DevTools have the keys instead, or null: no page of the
-   * app has them (macOS keeps the menu bar with every window closed or
-   * minimized, or another app in front), or the page hasn't said yet.
+   * picks the window), {@link ELSEWHERE_PAGE} when one of the app's Save or
+   * Open panels or its DevTools have the keys instead, or null: no page of
+   * the app has them (macOS keeps the menu bar with every window closed or
+   * minimized, an alert or the About panel in front, or another app), or
+   * the page hasn't said yet.
    */
   page: () => PageMenuState | null;
 }
@@ -366,14 +369,14 @@ function clipMenu(page: PageMenuState | null, platform: NodeJS.Platform): MenuIt
  * (or a modal dialog has the editor): the built-in roles only reach text
  * fields, so they did nothing for the editor. Wherever else the app has
  * the keys they're the built-in roles, which act on what has focus: a text
- * field in the page (typing), a Save panel's field, DevTools. Where it has
- * none (macOS's menu bar outlives the last window, and stays with every
- * window minimized) they're off. A ⌘Z that reaches both the page and the
- * menu is one step (lib/editMenu.ts).
+ * field in the page (typing), a Save or Open panel's field, DevTools. Where
+ * it has none (macOS's menu bar outlives the last window, and stays with
+ * every window minimized or an alert up) they're off. A ⌘Z that reaches
+ * both the page and the menu is one step (lib/editMenu.ts).
  */
 function historyItems(page: PageMenuState | null): MenuItemConstructorOptions[] {
-  // Nothing of the app has the keys: nothing to undo. Off, as the roles
-  // there aren't off on every macOS (27 leaves them on).
+  // Nothing of the app has the keys: nothing to undo. Off, as Electron draws
+  // the roles on whatever AppKit would say (it turns autoenablesItems off).
   if (!page) {
     return [
       { label: t("undo"), accelerator: "CmdOrCtrl+Z", enabled: false },

@@ -181,7 +181,7 @@ composes the stages and exports only the public interface.
 These sit just under the limit. The next feature that touches one should
 extract something first instead of nudging it over:
 
-- `electron/main.ts` (635): `app://` static serving went to
+- `electron/main.ts` (630): `app://` static serving went to
   `electron/appProtocol.ts` and the application menu's window bookkeeping
   to `electron/appMenu.ts`. The remaining IPC handlers are the next move.
 - `electron/media.ts` (576): the export render job went to

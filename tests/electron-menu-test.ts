@@ -4,9 +4,11 @@
  * window it acts on says (`PageMenuState`, components/desktopMenuState.ts):
  * - Edit › Undo / Redo: the editor's history in its body, named after the
  *   step and off with none to take (or behind a modal dialog, which the page
- *   folds in); the built-in roles while a text field has the keys and with
- *   no page to act on (no window focused, or none left: macOS keeps the menu
- *   bar and turns the roles off itself);
+ *   folds in); the built-in roles while a text field has the keys (in the
+ *   page, in DevTools, in one of the app's Save or Open panels:
+ *   tests/electron-panels-test.ts tells when one has them); off and plainly
+ *   named with no page to act on (every window minimized or closed, an alert
+ *   or the About panel in front: Electron draws the roles on even there);
  * - Clip: each item on exactly as the page says its click would act, every
  *   item off with no page; Speed's radio items tick the page's speed, none
  *   when it's mixed, and a click leaves the tick to the page;
@@ -163,7 +165,7 @@ for (const platform of PLATFORMS) {
     const entry = item("Edit", label);
     assert(entry.role === undefined && entry.enabled === false && entry.accelerator === accelerator, `${platform}, no page: ${label} off`);
   }
-  // The app has the keys elsewhere (a Save sheet's field, its DevTools in their own window): the roles act there.
+  // The app has the keys elsewhere (a Save or Open panel's field, its DevTools in their own window): the roles act there.
   rebuild({ platform, page: ELSEWHERE_PAGE });
   assert(item("Edit", "Undo").role === "undo" && item("Edit", "Redo").role === "redo", `${platform}, a sheet or DevTools: the roles`);
   // A text field has the keys: its own undo, as the roles do it.
@@ -411,17 +413,18 @@ console.log("clip keys: ok");
     eq(withKeysWhere({ ...live, focus: "typing" }, at(false, false), platform).focus, "typing", `${platform}: typing stays typing`);
     eq(withKeysWhere(live, at(false, true), platform).undo, "Add Pause", `${platform}: the rest as it said`);
   }
-  // Neither has them: on macOS something else in the window (a sheet's field), so the roles act there; on Linux and
-  // Windows the window's own menu bar (Alt), where Edit › Undo has to stay the editor's.
+  // Neither has them: on macOS something else in the window (not a sheet, which takes the keys from the window), so
+  // the roles act there; on Linux and Windows the window's own menu bar (Alt), where Edit › Undo has to stay the editor's.
   eq(withKeysWhere(live, at(false, false), "darwin").focus, "typing", "macOS, neither: typing");
   eq(withKeysWhere(live, at(false, false), "linux"), live, "Linux, the menu bar has them: as the page said");
   eq(withKeysWhere(live, at(false, false), "win32"), live, "Windows: the same");
-  // macOS with no window of the app focused: one of its Save panels (sheet or free-standing), or its DevTools, may have the
-  // keys; otherwise nothing of the app does (every window closed or minimized, the About panel in front).
-  eq(unfocusedPage(true, false), ELSEWHERE_PAGE, "a Save panel open (it has the keys): the roles");
+  // macOS with no window of the app focused: one of its Save or Open panels (electron/panels.ts tells), or its DevTools,
+  // may have the keys; otherwise nothing of the app does (every window closed or minimized, an alert or the About panel
+  // in front).
+  eq(unfocusedPage(true, false), ELSEWHERE_PAGE, "a Save or Open panel has the keys: the roles");
   eq(unfocusedPage(false, true), ELSEWHERE_PAGE, "only DevTools: the roles");
-  eq(unfocusedPage(true, true), ELSEWHERE_PAGE, "a Save panel and DevTools: the roles");
-  eq(unfocusedPage(false, false), null, "no window left, all minimized or the About panel: Undo and Redo off");
+  eq(unfocusedPage(true, true), ELSEWHERE_PAGE, "a panel and DevTools: the roles");
+  eq(unfocusedPage(false, false), null, "no window left, all minimized, an alert or the About panel: Undo and Redo off");
   console.log("page states at the IPC boundary: ok");
 }
 
