@@ -46,7 +46,7 @@ interface PlayerState {
   active: Slot;
   mode: Mode;
   seq: EditSequence | null;
-  /** The playhead this player last wrote or followed; anything else moved it. */
+  /** The playhead this player last wrote or followed; anything else moved it. Null: none yet (a new element). */
   written: Playhead | null;
   /** What the standby element waits on: its slot and the media time. */
   parked: { slot: Slot; start: number } | null;
@@ -390,7 +390,8 @@ export type TickFollower = (now: number, at: PlayerSpot | null) => void;
  *   jump (a copy, a move, a cut skip, a pause's frame, the media after a
  *   pause), and takes over at it — a jump plays without the stall of seeking;
  * - following the store: a seek, a pause, the speed control or an edit
- *   moves playback to wherever the store says the playhead is;
+ *   moves playback to wherever the store says the playhead is, and an
+ *   element mounted again starts out there (paused, playing or holding);
  * - the pauses it makes itself (holding a pause, the element it hands over
  *   from) and the one the media makes when its last piece runs to the end
  *   of the file, so only a pause the viewer makes stops playback;
@@ -472,7 +473,18 @@ export function useSequencePlayer() {
   return useMemo(() => {
     const attach = (slot: Slot) => (el: HTMLMediaElement | null) => {
       const p = ref.current;
+      const was = p.els[slot];
       p.els[slot] = el;
+      if (el && el !== was) {
+        // A new element (the media mounted again) waits on nothing yet, and shows the edit from the store's
+        // playhead — paused there, or playing (or holding) from there — not the other way round: at 0, it
+        // would take the playhead back to the start.
+        if (p.parked?.slot === slot) p.parked = null;
+        if (slot === p.active) {
+          p.written = null;
+          p.mode = { kind: "idle" };
+        }
+      }
       if (el && slot === p.active) {
         el.style.visibility = "visible";
         useEditorStore.getState().setVideoEl(el);

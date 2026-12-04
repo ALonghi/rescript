@@ -47,11 +47,13 @@ const STOPPED_EPS = 0.005;
  * While playback is stopped, what the element showing the edit does about
  * the store's playhead `head`, the element being at media time `el` and
  * `want` the time that shows the playhead ({@link shownTime}). `written` is
- * the playhead the player last wrote or followed (null: none yet).
- * - "follow": seek the element to `want`. A playhead the store moved
- *   without seeking it (an edit or an undo took away the copy it was in);
- *   and one inside a pause or a copy, whose frame is the playhead's to say
- *   (an edit can change the frame a pause holds).
+ * the playhead the player last wrote or followed: null when it hasn't yet,
+ * as with an element just mounted, which is at 0.
+ * - "follow": seek the element to `want`. A playhead the element hasn't
+ *   shown yet; one the store moved without seeking it (an edit or an undo
+ *   took away the copy it was in); and one inside a pause or a copy, whose
+ *   frame is the playhead's to say (an edit can change the frame a pause
+ *   holds).
  * - "mirror": the element was moved by something else (a seek on it): the
  *   store's playhead goes there.
  * - "stay": it shows the playhead, or is still seeking.
@@ -63,7 +65,7 @@ export function stoppedSync(
   want: number
 ): "follow" | "mirror" | "stay" {
   if (el.seeking || Math.abs(want - el.currentTime) <= STOPPED_EPS) return "stay";
-  if ((written !== null && !samePlayhead(head, written)) || head.insertPlayhead) return "follow";
+  if (written === null || !samePlayhead(head, written) || head.insertPlayhead) return "follow";
   return "mirror";
 }
 

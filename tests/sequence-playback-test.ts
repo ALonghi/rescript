@@ -135,6 +135,10 @@ eq(
   eq(stoppedSync(inPause, inPause, el(1.9833), 1.95), "follow", "in a pause, the element elsewhere: back on its frame");
   eq(stoppedSync(inPause, inPause, el(1.95), 1.95), "stay", "on its frame: nothing to do");
   eq(stoppedSync(at(6.5, { id: 2, offset: 0.5 }), at(6.5, { id: 2, offset: 0.5 }), el(9), 6.5), "follow", "in a copy too");
+  // An element just mounted (the preview mounted again) is at 0: it goes to the playhead, not the playhead to 0.
+  eq(stoppedSync(onRecording, null, el(0), 5), "follow", "a new element follows the playhead");
+  eq(stoppedSync(inPause, null, el(0), 1.95), "follow", "in a pause too, onto its frame");
+  eq(stoppedSync(at(0), null, el(0), 0), "stay", "at the start already: nothing to do");
   assert(samePlayhead(inPause, at(2 + 1e-7, { id: 1, offset: 0.4 + 1e-7 })), "the same playhead to a microsecond");
   assert(!samePlayhead(inPause, at(2, { id: 1, offset: 0.5 })) && !samePlayhead(inPause, at(2)), "another offset, or out of the pause: moved");
   console.log("stopped: ok");

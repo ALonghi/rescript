@@ -50,7 +50,16 @@ const WINDOW_MODE_OVERLAY_MS = 380;
 
 /** Transcript and preview split, resizable in both orientations. Wide screens
  *  put the transcript first (left of the preview); stacked screens lead with
- *  the preview on top. Each orientation remembers its own sizes. */
+ *  the preview on top. Each orientation remembers its own sizes.
+ *
+ *  One group for both, never mounted again when the orientation changes
+ *  (crossing the breakpoint, docking DevTools): that would make new media
+ *  elements, at the start of the media, and a fresh transcript scrolled to
+ *  its top. The panels keep their places in the DOM, so nothing in them is
+ *  even moved: stacked, CSS `order` puts the preview on top, and the group,
+ *  which sizes panels by where they are on screen, takes them in that order.
+ *  It restores each orientation's layout as its panel order changes (the
+ *  last one this session, else the saved one, else the defaults). */
 function SplitWorkspace({ orientation }: { orientation: "horizontal" | "vertical" }) {
   const horizontal = orientation === "horizontal";
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({
@@ -58,55 +67,35 @@ function SplitWorkspace({ orientation }: { orientation: "horizontal" | "vertical
     storage: typeof window !== "undefined" ? localStorage : undefined,
   });
 
-  const preview = (
-    <Panel
-      id="media"
-      defaultSize={horizontal ? "44%" : "34vh"}
-      minSize={horizontal ? 320 : 140}
-      className="flex min-h-0 min-w-0 flex-col"
-    >
-      <MediaPreview />
-    </Panel>
-  );
-  const transcript = (
-    <Panel
-      id="transcript"
-      defaultSize={horizontal ? "56%" : "66%"}
-      minSize={horizontal ? "20%" : 160}
-      className="flex min-h-0 min-w-0 flex-col"
-    >
-      <TranscriptPanel />
-    </Panel>
-  );
-  const separator = (
-    <Separator
-      className={`${horizontal ? "w-px" : "h-px"} bg-zinc-200 outline-none transition-colors hover:bg-zinc-300 data-[separator=active]:bg-zinc-300 data-[separator=focus]:bg-zinc-300 dark:bg-zinc-800 dark:hover:bg-zinc-700 dark:data-[separator=active]:bg-zinc-700 dark:data-[separator=focus]:bg-zinc-700`}
-    />
-  );
-
   return (
     <Group
       orientation={orientation}
-      className="min-h-0 flex-1"
+      className={`min-h-0 flex-1 ${horizontal ? "" : "[&>#media]:-order-1 [&>#transcript]:order-1"}`}
       defaultLayout={defaultLayout}
       onLayoutChanged={onLayoutChanged}
       // The hairline divider is too small to hit with a finger; widen the
       // touch target well past its visual size.
       resizeTargetMinimumSize={{ coarse: 32, fine: 10 }}
     >
-      {horizontal ? (
-        <>
-          {transcript}
-          {separator}
-          {preview}
-        </>
-      ) : (
-        <>
-          {preview}
-          {separator}
-          {transcript}
-        </>
-      )}
+      <Panel
+        id="transcript"
+        defaultSize={horizontal ? "56%" : "66%"}
+        minSize={horizontal ? "20%" : 160}
+        className="flex min-h-0 min-w-0 flex-col"
+      >
+        <TranscriptPanel />
+      </Panel>
+      <Separator
+        className={`${horizontal ? "w-px" : "h-px"} bg-zinc-200 outline-none transition-colors hover:bg-zinc-300 data-[separator=active]:bg-zinc-300 data-[separator=focus]:bg-zinc-300 dark:bg-zinc-800 dark:hover:bg-zinc-700 dark:data-[separator=active]:bg-zinc-700 dark:data-[separator=focus]:bg-zinc-700`}
+      />
+      <Panel
+        id="media"
+        defaultSize={horizontal ? "44%" : "34vh"}
+        minSize={horizontal ? 320 : 140}
+        className="flex min-h-0 min-w-0 flex-col"
+      >
+        <MediaPreview />
+      </Panel>
     </Group>
   );
 }
@@ -127,13 +116,7 @@ function EditorWorkspace() {
       </>
     );
   }
-  // Keyed so crossing the breakpoint remounts the group and restores that
-  // orientation's saved layout instead of carrying sizes across.
-  return isDesktop ? (
-    <SplitWorkspace key="horizontal" orientation="horizontal" />
-  ) : (
-    <SplitWorkspace key="vertical" orientation="vertical" />
-  );
+  return <SplitWorkspace orientation={isDesktop ? "horizontal" : "vertical"} />;
 }
 
 export default function Editor() {
