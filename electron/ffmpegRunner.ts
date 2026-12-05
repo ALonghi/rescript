@@ -5,11 +5,14 @@
  * Node (tests/native-ffmpeg-test.ts). The IPC surface lives in ./media.ts.
  */
 import { spawn } from "node:child_process";
-import { access, copyFile, mkdir, rm, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { buildCaptionAss, captionFontFiles, type CaptionBurnIn } from "../lib/captionAss";
+import { captionFontFiles, type CaptionBurnIn } from "../lib/captionAss";
+import { captionScript } from "../lib/captionFrames";
 import { FALLBACK_FONTS, type FallbackKey } from "../lib/captionFonts";
-import { createProgressParser, type CaptionFiles, type ExportPlan } from "../lib/exportArgs";
+import { exportGrid, type CaptionFiles, type ExportPlan, type FrameRate, type HeldRange, type VideoExportOptions } from "../lib/exportArgs";
+import { createProgressParser, type ProgressReport } from "../lib/ffmpegProgress";
+import { measurePictureEnd } from "../lib/pictureEnd";
 
 /**
  * Why a run didn't produce output.
@@ -28,8 +31,8 @@ export type RunOutcome =
   | { ok: false; code: RunFailure; detail: string; stderrTail: string };
 
 export interface RunOptions {
-  /** Output timestamp in seconds, from `-progress`. */
-  onProgress?: (seconds: number) => void;
+  /** Each `-progress` update: frames and seconds written. */
+  onProgress?: (report: ProgressReport) => void;
   /** Each complete stderr line (ffmpeg's log). */
   onStderrLine?: (line: string) => void;
   signal?: AbortSignal;
@@ -50,8 +53,11 @@ export const REQUIRED_ENCODERS = [
 ];
 export const REQUIRED_FILTERS = [
   "trim", "atrim", "concat", "scale", "split", "ass",
+  // The frame grid (lib/videoGraph.ts): routing, timing and pacing.
+  "segment", "select", "setpts", "tpad", "fps", "anullsrc",
   // Audio tools (lib/audio/exportGraph.ts).
   "amultiply", "aresample", "pan", "asplit", "afade", "volume", "alimiter", "ebur128", "join",
+  "asetnsamples", "apad", "asetpts", "atempo", "adelay",
 ];
 
 const STDERR_TAIL_BYTES = 64 * 1024;
@@ -133,13 +139,18 @@ export interface CaptionJob {
   dispose: () => Promise<void>;
 }
 
+/** The caption script's name in its job directory. */
+const CAPTION_SCRIPT = "captions.ass";
+
 function xmlEscape(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 /**
- * Lay out a caption export in `dir` (created; `dispose()` removes it): the ASS
- * script, the fonts it uses, and a fontconfig file that knows only those.
+ * Lay out a caption export of `ranges` with `options` in `dir` (created;
+ * `dispose()` removes it): the ASS script, timed by the export's frames
+ * (lib/captionFrames.ts), the fonts it uses, and a fontconfig file that
+ * knows only those.
  * ffmpeg then runs with `dir` as its working directory, so the
  * filtergraph names the files by plain relative names whatever the temp path
  * looks like (`C:\Users\…` needs no escaping).
@@ -153,11 +164,13 @@ function xmlEscape(text: string): string {
 export async function prepareCaptionJob(
   dir: string,
   burnIn: CaptionBurnIn,
-  fontsDir: string
+  fontsDir: string,
+  ranges: readonly HeldRange[],
+  options: VideoExportOptions
 ): Promise<CaptionJob> {
   const dispose = () => rm(dir, { recursive: true, force: true }).catch(() => {});
   try {
-    return await layOutCaptionJob(dir, burnIn, fontsDir, dispose);
+    return await layOutCaptionJob(dir, burnIn, fontsDir, ranges, options, dispose);
   } catch (err) {
     await dispose();
     throw err;
@@ -168,6 +181,8 @@ async function layOutCaptionJob(
   dir: string,
   burnIn: CaptionBurnIn,
   fontsDir: string,
+  ranges: readonly HeldRange[],
+  options: VideoExportOptions,
   dispose: () => Promise<void>
 ): Promise<CaptionJob> {
   const fonts = join(dir, "fonts");
@@ -188,8 +203,9 @@ async function layOutCaptionJob(
   for (const file of captionFontFiles(burnIn, { unavailable })) {
     await copyFile(join(fontsDir, file), join(fonts, file));
   }
+  const script = captionScript(burnIn, ranges, exportGrid(ranges, options), { unavailable });
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- inside the job dir the main process just made (tempPath), never a renderer path
-  await writeFile(join(dir, "captions.ass"), buildCaptionAss(burnIn, { unavailable }), "utf8");
+  await writeFile(join(dir, CAPTION_SCRIPT), script, "utf8");
   const config = join(dir, "fonts.conf");
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- inside the job dir the main process just made (tempPath), never a renderer path
   await writeFile(
@@ -206,7 +222,7 @@ async function layOutCaptionJob(
     "utf8"
   );
   return {
-    files: { assPath: "captions.ass", fontsDir: "fonts", displaySize: burnIn.track.frame },
+    files: { assPath: CAPTION_SCRIPT, fontsDir: "fonts", displaySize: burnIn.track.frame },
     cwd: dir,
     env: { FONTCONFIG_FILE: config },
     dispose,
@@ -362,6 +378,7 @@ export function nativeExportArgs(
     // a long multi-cut graph runs ahead of the other.
     "-max_muxing_queue_size", "1024",
     "-y", out,
+    ...(plan.extraOutputs ?? []),
   ];
 }
 
@@ -444,6 +461,39 @@ export function parseVideoStream(log: string): VideoStreamInfo | null {
     }
   }
   return null;
+}
+
+/**
+ * Where `path`'s picture ends, in seconds (lib/pictureEnd.ts), or null for
+ * none (audio only, or unreadable): ffmpeg's listing of its last packets,
+ * written to `listing` and removed again. `frameRate` times a last frame
+ * with no duration.
+ */
+export async function probePictureEnd(
+  bin: string,
+  path: string,
+  listing: string,
+  { signal, frameRate = null }: { signal?: AbortSignal; frameRate?: FrameRate | null } = {}
+): Promise<number | null> {
+  try {
+    return await measurePictureEnd(
+      async (args) => {
+        try {
+          const outcome = await runFFmpeg(bin, args, { signal });
+          // eslint-disable-next-line security/detect-non-literal-fs-filename -- a temp path the main process made (tempPath), never a renderer path
+          return outcome.ok ? await readFile(listing, "utf8") : null;
+        } finally {
+          // eslint-disable-next-line security/detect-non-literal-fs-filename -- the same temp path
+          await unlink(listing).catch(() => {});
+        }
+      },
+      path,
+      listing,
+      frameRate
+    );
+  } catch {
+    return null;
+  }
 }
 
 /** Describe `path`'s video stream (null for audio-only or unreadable files). */

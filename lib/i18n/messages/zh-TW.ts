@@ -1,4 +1,5 @@
 import type { MessageKey } from "./en";
+import { editZhTW } from "./edit/zh-TW";
 
 /** Traditional Chinese UI catalog. Every key in {@link en} must be present. */
 export const zhTW: Record<MessageKey, string> = {
@@ -226,6 +227,27 @@ export const zhTW: Record<MessageKey, string> = {
   "timeline.fit": "符合視窗",
   "timeline.zoomIn": "放大 — 拖曳文字邊緣可微調時間",
   "timeline.joinClips": "合併這些片段（移除分割）",
+  "timeline.deletePauseTitle": "刪除選取的停頓 (Delete)",
+  "timeline.pause": "停頓，{duration}",
+  "timeline.pauseGrip": "向右拖曳以加入停頓",
+  "timeline.pauseResize": "拖曳以變更停頓長度",
+  "timeline.menu.label": "時間軸動作",
+  "timeline.menu.split": "在此分割",
+  "timeline.menu.addPause": "加入停頓",
+  "timeline.menu.pauseLength": "長度",
+  "timeline.menu.deletePause": "刪除停頓",
+  "timeline.menu.trimStart": "將開頭修剪至播放頭",
+  "timeline.menu.trimEnd": "將結尾修剪至播放頭",
+  "timeline.menu.volume": "音量",
+  "timeline.menu.quieter": "調小",
+  "timeline.menu.louder": "調大",
+  "timeline.menu.mute": "靜音",
+  "timeline.menu.bleep": "加嗶聲",
+  "timeline.menu.deleteClip": "刪除片段",
+  "timeline.menu.restore": "復原",
+  "timeline.menu.join": "合併片段",
+  "timeline.menu.deleteWord": "刪除字詞",
+  "timeline.menu.restoreWord": "復原字詞",
   "timeline.trimStart": "修剪片段開頭",
   "timeline.trimEnd": "修剪片段結尾",
   "timeline.hesitationAdjust": "… 偵測到猶豫聲 — 拖曳邊緣調整，或用「移除填充詞」剪除",
@@ -306,8 +328,6 @@ export const zhTW: Record<MessageKey, string> = {
     "Samplitude EDL（.edl）— 也可在 Reaper 中直接開啟。",
   "export.timelineHelpBlender":
     "Blender 影片剪輯專案（.blend，Blender 5.2 以上）— 請儲存在與原始媒體相同的資料夾中。",
-  "export.aafOverCap":
-    "此編輯有 {count} 個片段；AAF 最多支援 {max} 個。請改用 Resolve、Premiere、Final Cut、Reaper 或 Samplitude EDL。",
   "export.preparing": "正在準備…",
   "import.reading": "正在讀取逐字稿…",
   "import.importing": "正在匯入…",
@@ -651,4 +671,5 @@ export const zhTW: Record<MessageKey, string> = {
   "export.audioChangeMany": "{count} 處音量調整",
   "export.audioUntouched": "沒有人聲均衡或音量調整",
   "export.audioEdit": "編輯音訊",
+  ...editZhTW,
 };

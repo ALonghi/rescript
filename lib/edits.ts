@@ -96,8 +96,23 @@ export function getCutRanges(
   return merged;
 }
 
-/** Invert cut ranges into the ranges of the original media that remain. */
-export function getKeepRanges(cuts: TimeRange[], duration: number): TimeRange[] {
+/**
+ * `fn` remembering its last call: the same arguments (by reference; the
+ * editor's state is never changed in place) give back the same result, which
+ * callers only read. The edit commands, the timeline and the desktop Clip
+ * menu ask for the same clips many times over between two edits.
+ */
+function remembered<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+  let last: { args: A; result: R } | null = null;
+  return (...args: A) => {
+    if (last && args.length === last.args.length && args.every((a, i) => a === last!.args[i])) return last.result;
+    const result = fn(...args);
+    last = { args, result };
+    return result;
+  };
+}
+
+const keepRangesOf = remembered((cuts: TimeRange[], duration: number) => {
   const keeps: TimeRange[] = [];
   let cursor = 0;
   for (const cut of cuts) {
@@ -106,16 +121,14 @@ export function getKeepRanges(cuts: TimeRange[], duration: number): TimeRange[] 
   }
   if (cursor < duration - 1e-4) keeps.push({ start: cursor, end: duration });
   return keeps;
+});
+
+/** Invert cut ranges into the ranges of the original media that remain (read-only: the last result is shared). */
+export function getKeepRanges(cuts: TimeRange[], duration: number): TimeRange[] {
+  return keepRangesOf(cuts, duration);
 }
 
-/**
- * Subdivide keep ranges by scene boundaries into selectable clip segments.
- * Boundaries that fall inside a cut are ignored for geometry.
- */
-export function getClipSegments(
-  keepRanges: TimeRange[],
-  sceneBoundaries: SceneBoundary[]
-): ClipSegment[] {
+const clipSegmentsOf = remembered((keepRanges: TimeRange[], sceneBoundaries: SceneBoundary[]): ClipSegment[] => {
   const times = sceneBoundaries
     .map((b) => b.time)
     .sort((a, b) => a - b);
@@ -143,6 +156,15 @@ export function getClipSegments(
     });
   }
   return clips;
+});
+
+/**
+ * Subdivide keep ranges by scene boundaries into selectable clip segments.
+ * Boundaries that fall inside a cut are ignored for geometry. Read-only: the
+ * last result is shared.
+ */
+export function getClipSegments(keepRanges: TimeRange[], sceneBoundaries: SceneBoundary[]): ClipSegment[] {
+  return clipSegmentsOf(keepRanges, sceneBoundaries);
 }
 
 /**
@@ -347,7 +369,9 @@ export function clampWordBounds(
 
 /**
  * Apply word-bound drag: returns a new words array with the target (and
- * possibly neighbors) updated.
+ * possibly neighbors) updated. Every other word is the same object as before,
+ * so a drag on a long transcript copies (and the history compares) only the
+ * words it moves.
  */
 export function applyWordBounds(
   words: Word[],
@@ -369,8 +393,8 @@ export function applyWordBounds(
   if (Math.abs(cur.start - start) < 1e-4 && Math.abs(cur.end - end) < 1e-4 && neighborPatches.length === 0) {
     return null;
   }
-  const next = words.map((w) => ({ ...w }));
-  next[index] = { ...next[index], start, end };
+  const next = words.slice();
+  if (cur.start !== start || cur.end !== end) next[index] = { ...cur, start, end };
   for (const p of neighborPatches) {
     next[p.index] = {
       ...next[p.index],
@@ -391,7 +415,8 @@ export function shrinkManualCuts(
   to: number,
   nextId = 1_000_000
 ): { cuts: ManualCut[]; nextId: number } {
-  if (to <= from) return { cuts: manualCuts, nextId };
+  // None reaching into [from, to]: the same list, so callers can tell nothing changed.
+  if (to <= from || !manualCuts.some((c) => c.end > from && c.start < to)) return { cuts: manualCuts, nextId };
   const out: ManualCut[] = [];
   let id = nextId;
   for (const c of manualCuts) {
@@ -559,14 +584,41 @@ export function trimEdgeResult(
   };
 }
 
-/** Format seconds as m:ss.d (or h:mm:ss for long media). */
-export function formatTime(seconds: number): string {
+/**
+ * Format seconds as m:ss.d (or h:mm:ss for long media), with `decimals`
+ * places under an hour (1 by default). Rounded first, so 9.97 reads 0:10.0,
+ * not 0:010.0.
+ */
+export function formatTime(seconds: number, decimals = 1): string {
+  return clockText(seconds, decimals, false);
+}
+
+/**
+ * A ruler tick's time: as {@link formatTime}, but its `decimals` kept past
+ * the hour too (1:00:00.5), so ticks finer than a second read their own time.
+ */
+export function formatTickTime(seconds: number, decimals: number): string {
+  return clockText(seconds, decimals, true);
+}
+
+function clockText(seconds: number, decimals: number, hourDecimals: boolean): string {
   if (!isFinite(seconds) || seconds < 0) seconds = 0;
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  const s = seconds % 60;
-  if (h > 0) {
-    return `${h}:${String(m).padStart(2, "0")}:${String(Math.floor(s)).padStart(2, "0")}`;
+  const unit = 10 ** decimals;
+  const units = Math.round(seconds * unit);
+  const hour = 3600 * unit;
+  if (units >= hour) {
+    const h = Math.floor(units / hour);
+    if (!hourDecimals) {
+      const whole = Math.floor(units / unit);
+      const m = Math.floor((whole % 3600) / 60);
+      return `${h}:${String(m).padStart(2, "0")}:${String(whole % 60).padStart(2, "0")}`;
+    }
+    const rest = units - h * hour;
+    const m = Math.floor(rest / (60 * unit));
+    const s = (rest - m * 60 * unit) / unit;
+    return `${h}:${String(m).padStart(2, "0")}:${s < 10 ? "0" : ""}${s.toFixed(decimals)}`;
   }
-  return `${m}:${s < 10 ? "0" : ""}${s.toFixed(1)}`;
+  const m = Math.floor(units / (60 * unit));
+  const s = (units - m * 60 * unit) / unit;
+  return `${m}:${s < 10 ? "0" : ""}${s.toFixed(decimals)}`;
 }

@@ -9,23 +9,59 @@
  * running whatever the renderer sends.
  */
 import { CHANNEL_SCAN_FILTER } from "./audio/channelScan";
-import { parseCaptionBurnIn, type CaptionBurnIn } from "./captionAss";
 import {
   audioInputArgs,
   audioMasterChain,
   audioSegmentParts,
-  parseAudioRequest,
+  readerToneHolds,
   UNPROCESSED_AUDIO,
   type AudioGraph,
-  type AudioRequest,
+  type ReaderAudio,
 } from "./audio/exportGraph";
 import { MEASURE_INSTANCE, trialInstance } from "./audio/loudness";
+import { frameClockBurn } from "./captionFrames";
+import { assignReaders, readerInputArgs, seekArgs, type ReaderPlan } from "./exportReaders";
+import { frameGrid, toMs, type FrameGrid } from "./frameGrid";
+import { gridVideoParts, type VideoSource } from "./videoGraph";
 
 /** Same shape as `TimeRange` in ./types: [start, end) in original media seconds. */
 export interface TimeRange {
   start: number;
   end: number;
 }
+
+/**
+ * A pause the export holds on a kept range's edge frame (lib/insertions.ts):
+ * how long, and the level of room tone under it (linear gain; absent for
+ * silence, or when there's no room tone to play).
+ */
+export interface Hold {
+  seconds: number;
+  tone?: number;
+}
+
+/**
+ * A range the export plays (lib/sequence.ts `exportRanges`), in play order —
+ * which may go back in the source, for a duplicated or moved section — at
+ * its speed, with the pauses held around it: after it on its last frame, or
+ * (only when a pause opens the edit) before it on its first.
+ */
+export interface HeldRange extends TimeRange {
+  /** Its speed; 1 when absent. */
+  rate?: number;
+  holdBefore?: Hold;
+  holdAfter?: Hold;
+}
+
+/**
+ * Longest one hold may be: every pause an edit may have (`MAX_INSERTIONS`),
+ * each at its longest (`MAX_PAUSE_S`, lib/insertions.ts), played back to
+ * back. Pauses at one point add up, and a cut gathers every pause inside it
+ * at its start, so one hold can be all of them. A literal, not the product:
+ * this file is compiled into the Electron main process without the editor's
+ * model (tests/pause-export-test.ts keeps the two in step).
+ */
+export const MAX_HOLD_S = 10_000 * 30;
 
 /** Container / codec presets for video export. */
 export type VideoExportFormat = "mp4" | "webm";
@@ -46,10 +82,24 @@ export interface VideoExportOptions {
   format?: VideoExportFormat;
   resolution?: VideoExportResolution;
   /**
-   * The source video's frame rate ({@link parseVideoFrameRate}), kept in the
-   * output. Null when unknown: ffmpeg then picks the rate itself.
+   * The source video's frame rate ({@link parseVideoFrameRate}): the output's,
+   * and the grid every range is put on (lib/frameGrid.ts). Unknown or
+   * implausible ({@link exportGridRate}): 30 fps.
    */
   frameRate?: FrameRate | null;
+  /**
+   * The source's duration in seconds, the container's (its sound's): no
+   * range shows a frame past its picture's last (lib/frameGrid.ts), as the
+   * interchange files don't, and without {@link pictureEnd} its picture is
+   * taken to end there. Unknown: the ranges' own cut-outs are the only limit.
+   */
+  duration?: number;
+  /**
+   * Where the source's picture ends, in seconds (lib/pictureEnd.ts), when
+   * measured: the frames the grid shows end there, which can be before its
+   * sound does.
+   */
+  pictureEnd?: number | null;
 }
 
 export interface AudioExportOptions {
@@ -82,6 +132,13 @@ export interface EncoderTuning {
    * memory access" whatever the settings.
    */
   webmEncoder?: WebMEncoder;
+  /**
+   * libopus complexity (`-compression_level`, 0–10) for WebM audio; its
+   * default (10) when absent. The wasm core's libopus crashes ("Out of bounds
+   * memory access") on any stereo input at 5 and above — every stereo video
+   * exported to WebM in the browser did — so it runs at 4 there.
+   */
+  opusComplexity?: number;
 }
 
 /**
@@ -137,6 +194,13 @@ export interface ExportPlan {
   codecArgs: string[];
   /** Output file extension, without the dot. */
   ext: string;
+  /** Arguments for further outputs, after the main one's file name (a null output the graph needs). */
+  extraOutputs?: string[];
+  /**
+   * A video export's frames, its frame grid's (lib/frameGrid.ts): what its
+   * progress counts (lib/ffmpegProgress.ts `renderRatio`). Absent for audio.
+   */
+  frames?: number;
   mime: string;
 }
 
@@ -186,13 +250,16 @@ function rateFromPrinted(value: string): FrameRate | null {
 /**
  * Frame rate from an ffmpeg input stream line. Prefers `tbr` (the stream's
  * nominal rate, which Blender also uses) over the average `fps`, which drifts
- * for variable-frame-rate phone video.
+ * for variable-frame-rate phone video — unless `tbr` is a timestamp
+ * resolution rather than a rate (a browser's MediaRecorder WebM reads as
+ * "1k tbr", see {@link MAX_EXPORT_FRAME_RATE}) and an average is printed.
  */
 export function parseVideoFrameRate(line: string): FrameRate | null {
   if (!VIDEO_STREAM_RE.test(line) || line.includes("attached pic")) return null;
-  const tbr = line.match(/, ([\d.]+k?) tbr\b/);
-  const fps = line.match(/, ([\d.]+k?) fps\b/);
-  return rateFromPrinted((tbr ?? fps)?.[1] ?? "");
+  const tbr = rateFromPrinted(line.match(/, ([\d.]+k?) tbr\b/)?.[1] ?? "");
+  const fps = rateFromPrinted(line.match(/, ([\d.]+k?) fps\b/)?.[1] ?? "");
+  if (tbr && fps && tbr.num / tbr.den > MAX_EXPORT_FRAME_RATE) return fps;
+  return tbr ?? fps;
 }
 
 /**
@@ -233,33 +300,41 @@ export function defaultExportResolution(
  */
 export const MAX_EXPORT_FRAME_RATE = 240;
 
+/** The rate an export runs at when the source's is unknown or implausible. */
+export const FALLBACK_EXPORT_FRAME_RATE: FrameRate = { num: 30, den: 1 };
+
+/** Whether `rate` is one an export keeps: whole positive terms, at most {@link MAX_EXPORT_FRAME_RATE}. */
+function plausibleRate(rate: FrameRate | null | undefined): rate is FrameRate {
+  if (!rate) return false;
+  const { num, den } = rate;
+  return Number.isSafeInteger(num) && Number.isSafeInteger(den) && num > 0 && den > 0 && num / den <= MAX_EXPORT_FRAME_RATE;
+}
+
 /**
- * Output option that keeps the source's frame rate, or nothing when the rate
- * is unknown or implausible (see {@link MAX_EXPORT_FRAME_RATE}).
- *
- * `setpts` clears the frame rate on its output in ffmpeg 6.1 and later, so the
- * concat that joins the trims has none either and the encoder falls back to
- * 25 fps: a 30 fps source lost every sixth frame. That's the desktop app's
- * Windows, Intel Mac (both 6.1.1) and Linux (7.0.2) builds. The Apple Silicon
- * build (6.0) and the wasm core (5.1) keep the rate, and there this changes
- * nothing. An output `-r` rather than an `fps` filter: the encoder
- * absorbs the sub-frame offset each cut between frames leaves, where the
- * filter repeats a frame to fill it. Variable-frame-rate phone video is held
- * at its nominal rate (the `tbr` parseVideoFrameRate prefers) instead of 25.
+ * The frame grid a video export renders on (lib/frameGrid.ts): the source's
+ * rate, or {@link FALLBACK_EXPORT_FRAME_RATE} when that's unknown or
+ * implausible. Variable-frame-rate phone video is held at its nominal rate
+ * (the `tbr` parseVideoFrameRate prefers).
+ */
+export function exportGridRate(rate: FrameRate | null | undefined): FrameRate {
+  return plausibleRate(rate) ? rate : FALLBACK_EXPORT_FRAME_RATE;
+}
+
+/**
+ * Output option for the grid's rate ({@link exportGridRate}), which every
+ * frame of the filtergraph's output is already on: the encoder and muxer
+ * then take it as is, on every ffmpeg version. Without it, ffmpeg 6.1 and
+ * later fall back to 25 fps (their `setpts` clears the rate the graph's
+ * output would carry), where a 30 fps source lost every sixth frame.
  */
 export function frameRateArgs(rate: FrameRate | null | undefined): string[] {
-  if (!rate) return [];
-  const { num, den } = rate;
-  if (!Number.isSafeInteger(num) || !Number.isSafeInteger(den) || num <= 0 || den <= 0) {
-    return [];
-  }
-  if (num / den > MAX_EXPORT_FRAME_RATE) return [];
+  const { num, den } = exportGridRate(rate);
   return ["-r", `${num}/${den}`];
 }
 
 /** Where an engine put the caption files, as paths its ffmpeg can open. */
 export interface CaptionFiles {
-  /** The ASS script (`buildCaptionAss`). */
+  /** The ASS script (lib/captionFrames.ts `captionScript`), timed by the frames of the render it's burned onto. */
   assPath: string;
   /** Directory holding the caption font files. */
   fontsDir: string;
@@ -283,13 +358,11 @@ export function escapeFilterValue(value: string): string {
 }
 
 /**
- * The libass filter that burns `captions` in. It runs on the source frames,
- * ahead of the trims: caption times are original-media times, and each
- * caption then stays on exactly the frames it was spoken over. Burning in after
- * the concat instead would need the edited timeline the concat actually
- * produces — which runs long of the sum of the kept ranges, since every video
- * segment rounds up to whole frames (≈0.45 s over 80 cuts at 30 fps), and on
- * variable-frame-rate video can't be known up front.
+ * The libass filter that burns `captions` in. It runs on the finished frames
+ * (lib/captionFrames.ts `frameClockBurn`), each of which shows the caption
+ * of the moment its picture is from: a copy carries its own captions, a
+ * slowed range holds each one as long as its words take, a pause holds the
+ * frame next to it, caption and all.
  */
 export function captionFilter({ assPath, fontsDir, displaySize }: CaptionFiles): string {
   const size = `${Math.round(displaySize.width)}x${Math.round(displaySize.height)}`;
@@ -299,55 +372,124 @@ export function captionFilter({ assPath, fontsDir, displaySize }: CaptionFiles):
   );
 }
 
+/** Where the export's inputs are, besides the source itself (input 0). */
+export interface ExportSources {
+  /**
+   * The source as the engine's ffmpeg opens it. An edit that plays it out of
+   * order opens it again for each extra reader (lib/exportReaders.ts).
+   */
+  sourcePath?: string;
+  /** An FFMETADATA file of the edit's chapters (lib/chapters.ts), as the engine's ffmpeg opens it. */
+  chaptersPath?: string | null;
+}
+
+/** The inputs after the source, and where each reader's are. */
+interface InputLayout {
+  args: string[];
+  readers: ReaderAudio[];
+  /** Index the next input added gets. */
+  next: number;
+}
+
 /**
- * Keep only `keepRanges` of the original media and concatenate them.
- * Re-encodes so cuts land exactly on word boundaries rather than keyframes.
+ * Lay out every reader's inputs: reader 0 is the source as input 0, with the
+ * audio graph's envelopes and clean-up inputs after it; each other reader is
+ * the source opened again at its seek, then its own copies of those inputs,
+ * the time-aligned ones seeked to match. A reader reads the noise sample for
+ * room tone only when it plays a pause over some (`readerToneHolds`).
+ */
+function inputLayout(ranges: readonly HeldRange[], plan: ReaderPlan, audio: AudioGraph | null, sourcePath: string | undefined): InputLayout {
+  const args: string[] = [];
+  const readers: ReaderAudio[] = [];
+  let next = 1;
+  const add = (more: string[]) => {
+    args.push(...more);
+    next += more.filter((a) => a === "-i").length;
+  };
+  plan.readers.forEach((reader, r) => {
+    let source = 0;
+    if (r > 0) {
+      if (!sourcePath) throw new Error("Playing the source out of order needs its path to read it again.");
+      source = next;
+      add(readerInputArgs(reader, sourcePath));
+    }
+    const extras = next;
+    if (audio) add(audioInputArgs(audio, r > 0 ? seekArgs(reader) : [], readerToneHolds(ranges, audio, plan.of, r)));
+    readers.push({ source, extras, seek: reader.seek, tag: r === 0 ? "" : `r${r}_` });
+  });
+  return { args, readers, next };
+}
+
+/**
+ * The chapters input and how the output takes chapters: the edit's, or none
+ * (the source's own would sit at the wrong times once it's cut).
+ */
+function chapterArgs(layout: InputLayout, chaptersPath: string | null | undefined) {
+  if (!chaptersPath) return { inputArgs: [], streamArgs: ["-map_chapters", "-1"] };
+  return {
+    inputArgs: ["-f", "ffmetadata", "-i", chaptersPath],
+    streamArgs: ["-map_chapters", String(layout.next)],
+  };
+}
+
+/** Where each range's frames come from (lib/videoGraph.ts): its reader's video. */
+function videoSources(plan: ReaderPlan, layout: InputLayout): (i: number) => VideoSource {
+  return (i) => ({ label: `[${layout.readers[plan.of[i]].source}:v]`, seekMs: toMs(plan.readers[plan.of[i]].seek) });
+}
+
+/**
+ * The frame grid a video export of `keepRanges` with `options` renders on
+ * (lib/frameGrid.ts): its rate, and the frames of the source's picture —
+ * to where it ends (lib/pictureEnd.ts), or to the source's duration where
+ * that isn't known. What its frames show, what its progress counts, and what
+ * its burned-in captions are timed by (lib/captionFrames.ts), which have to
+ * agree.
+ */
+export function exportGrid(
+  keepRanges: readonly HeldRange[],
+  { frameRate = null, duration = Infinity, pictureEnd = null }: VideoExportOptions = {}
+): FrameGrid {
+  return frameGrid(keepRanges, exportGridRate(frameRate), { duration, pictureEnd });
+}
+
+/**
+ * Keep only `keepRanges` of the original media, in their order and at their
+ * speed, and concatenate them. Re-encodes so cuts land exactly on word
+ * boundaries rather than keyframes. The video is put on the frame grid
+ * (lib/frameGrid.ts, lib/videoGraph.ts) and the audio, joined on its own,
+ * plays every range for its exact length, so the two never drift apart.
  * `withAudio: false` renders a silent source, whose missing [0:a] would
- * otherwise fail the whole filtergraph. `captions` burns in a subtitle script
- * (see {@link captionFilter}). `audio` adds the gain envelope, loudness gain and
- * limiter (lib/audio/exportGraph.ts); every cut gets a 5 ms fade either way.
+ * otherwise fail the whole filtergraph. `captions` burns in a subtitle
+ * script made for the export's grid ({@link exportGrid}; see
+ * {@link captionFilter}). `audio` adds the gain envelope,
+ * loudness gain and limiter (lib/audio/exportGraph.ts); every cut gets a
+ * 5 ms fade either way. `sources` has the source's path (for an edit that
+ * plays it out of order) and the chapters to write.
  */
 export function buildVideoExport(
-  keepRanges: TimeRange[],
-  {
-    withAudio = true,
-    format = "mp4",
-    resolution = "original",
-    frameRate = null,
-  }: VideoExportOptions = {},
+  keepRanges: HeldRange[],
+  options: VideoExportOptions = {},
   {
     x264Preset = "ultrafast",
     h264Encoder = "libx264",
     webmEncoder = "libvpx-vp9",
+    opusComplexity,
   }: EncoderTuning = {},
   captions: CaptionFiles | null = null,
-  audio: AudioGraph = UNPROCESSED_AUDIO
+  audio: AudioGraph = UNPROCESSED_AUDIO,
+  sources: ExportSources = {}
 ): ExportPlan {
+  const { withAudio = true, format = "mp4", resolution = "original", frameRate = null } = options;
   const scale = scaleFilter(resolution);
-  const parts: string[] = [];
-  const labels: string[] = [];
-  // Every trim reads the captioned source; more than one needs an explicit split.
-  const videoIn = (i: number) =>
-    !captions ? "[0:v]" : keepRanges.length === 1 ? "[cap]" : `[cap${i}]`;
-  if (captions) {
-    const n = keepRanges.length;
-    const outs = n === 1 ? "[cap]" : keepRanges.map((_, i) => `[cap${i}]`).join("");
-    parts.push(`[0:v]${captionFilter(captions)}${n === 1 ? "" : `,split=${n}`}${outs}`);
-  }
-  keepRanges.forEach((r, i) => {
-    const s = r.start.toFixed(3);
-    const e = r.end.toFixed(3);
-    parts.push(`${videoIn(i)}trim=start=${s}:end=${e},setpts=PTS-STARTPTS[v${i}]`);
-    labels.push(withAudio ? `[v${i}][a${i}]` : `[v${i}]`);
-  });
-  if (withAudio) parts.push(...audioSegmentParts(keepRanges, audio));
-  const master = withAudio ? audioMasterChain(audio, "[cat]", "[outa]") : null;
-  let filter =
-    parts.join(";") +
-    `;${labels.join("")}concat=n=${keepRanges.length}:v=1:a=${
-      withAudio ? 1 : 0
-    }[outv]${withAudio ? (master ? "[cat]" : "[outa]") : ""}`;
-  if (master) filter += `;${master}`;
+  const plan = assignReaders(keepRanges);
+  const layout = inputLayout(keepRanges, plan, withAudio ? audio : null, sources.sourcePath);
+  // The options whole, as the caption script's grid gets them: the two have to agree.
+  const grid = exportGrid(keepRanges, options);
+  const parts = gridVideoParts(grid, videoSources(plan, layout), captions ? "[gridv]" : "[outv]", PACING);
+  // Captions on the finished frames (lib/captionFrames.ts), before any scaling: the script is laid out on the source's frame.
+  if (captions) parts.push(`[gridv]${frameClockBurn(captionFilter(captions), grid.rate)}[outv]`);
+  let filter = parts.join(";");
+  if (withAudio) filter += `;${audioOnlyGraph(keepRanges, audio, "[outa]", plan, layout)}`;
   const videoMap = scale ? "[vout]" : "[outv]";
   if (scale) {
     filter += `;[outv]${scale}[vout]`;
@@ -365,7 +507,12 @@ export function buildVideoExport(
             ? ["-c:v", "libvpx", ...VP8_RATE_CONTROL]
             : ["-c:v", "libvpx-vp9", "-crf", "35", "-b:v", "0", "-row-mt", "1", "-cpu-used", "8"]),
           "-pix_fmt", "yuv420p",
-          ...(withAudio ? ["-c:a", "libopus", "-b:a", "128k"] : []),
+          ...(withAudio
+            ? [
+                "-c:a", "libopus", "-b:a", "128k",
+                ...(opusComplexity === undefined ? [] : ["-compression_level", String(opusComplexity)]),
+              ]
+            : []),
         ]
       : [
           ...rate,
@@ -377,19 +524,26 @@ export function buildVideoExport(
           "-movflags", "+faststart",
         ];
 
+  const chapters = chapterArgs(layout, sources.chaptersPath);
   return {
-    inputArgs: withAudio ? audioInputArgs(audio) : [],
+    inputArgs: [...layout.args, ...chapters.inputArgs],
     filter,
-    streamArgs: ["-map", videoMap, ...(withAudio ? ["-map", "[outa]"] : ["-an"])],
+    streamArgs: ["-map", videoMap, ...(withAudio ? ["-map", "[outa]"] : ["-an"]), ...chapters.streamArgs],
     codecArgs,
+    // The silence the frames are joined by (lib/videoGraph.ts) goes nowhere.
+    extraOutputs: ["-map", PACING, "-f", "null", "-"],
+    frames: grid.frames,
     ext: format === "webm" ? "webm" : "mp4",
     mime: format === "webm" ? "video/webm" : "video/mp4",
   };
 }
 
+/** The label of the silence the frames are joined by (lib/videoGraph.ts), mapped to a null output. */
+const PACING = "[gpace]";
+
 /** The audio of `keepRanges`, processed as `audio` says, concatenated into `[out]`. */
-function audioOnlyGraph(keepRanges: TimeRange[], audio: AudioGraph, out: string): string {
-  const parts = audioSegmentParts(keepRanges, audio);
+function audioOnlyGraph(keepRanges: HeldRange[], audio: AudioGraph, out: string, plan: ReaderPlan, layout: InputLayout): string {
+  const parts = audioSegmentParts(keepRanges, audio, { of: plan.of, inputs: layout.readers });
   const labels = keepRanges.map((_, i) => `[a${i}]`).join("");
   const master = audioMasterChain(audio, "[cat]", out);
   return (
@@ -401,15 +555,18 @@ function audioOnlyGraph(keepRanges: TimeRange[], audio: AudioGraph, out: string)
 
 /**
  * Keep only `keepRanges` of the audio track and concatenate them. Works for
- * both audio projects and the audio track of a video file. `audio` as for
- * {@link buildVideoExport}.
+ * both audio projects and the audio track of a video file. `audio` and
+ * `sources` as for {@link buildVideoExport}.
  */
 export function buildAudioExport(
-  keepRanges: TimeRange[],
+  keepRanges: HeldRange[],
   { format = "m4a" }: AudioExportOptions = {},
-  audio: AudioGraph = UNPROCESSED_AUDIO
+  audio: AudioGraph = UNPROCESSED_AUDIO,
+  sources: ExportSources = {}
 ): ExportPlan {
-  const filter = audioOnlyGraph(keepRanges, audio, "[outa]");
+  const plan = assignReaders(keepRanges);
+  const layout = inputLayout(keepRanges, plan, audio, sources.sourcePath);
+  const filter = audioOnlyGraph(keepRanges, audio, "[outa]", plan, layout);
 
   const codecArgs =
     format === "mp3"
@@ -418,10 +575,12 @@ export function buildAudioExport(
         ? ["-c:a", "pcm_s16le"]
         : ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"];
 
+  // WAV has nowhere to put chapters.
+  const chapters = chapterArgs(layout, format === "wav" ? null : sources.chaptersPath);
   return {
-    inputArgs: audioInputArgs(audio),
+    inputArgs: [...layout.args, ...chapters.inputArgs],
     filter,
-    streamArgs: ["-map", "[outa]"],
+    streamArgs: ["-map", "[outa]", ...chapters.streamArgs],
     codecArgs,
     ext: format,
     mime:
@@ -439,16 +598,19 @@ export function buildAudioExport(
  * `ebur128@rstrial0`, `@rstrial1`, … — the loudness the limiter actually leaves.
  */
 export function buildLoudnessMeasure(
-  keepRanges: TimeRange[],
+  keepRanges: HeldRange[],
   audio: AudioGraph,
-  trialGainsDb: number[] = []
+  trialGainsDb: number[] = [],
+  sources: ExportSources = {}
 ): ExportPlan {
   const unscaled: AudioGraph = { ...audio, gainDb: 0, limit: false };
+  const plan = assignReaders(keepRanges);
+  const layout = inputLayout(keepRanges, plan, unscaled, sources.sourcePath);
   // framelog=verbose keeps the per-frame lines out of the log at the default level.
-  const head = audioOnlyGraph(keepRanges, unscaled, "[cat]");
+  const head = audioOnlyGraph(keepRanges, unscaled, "[cat]", plan, layout);
   if (trialGainsDb.length === 0) {
     return {
-      inputArgs: audioInputArgs(unscaled),
+      inputArgs: layout.args,
       filter: `${head};[cat]ebur128@${MEASURE_INSTANCE}=framelog=verbose:peak=sample[outa0]`,
       streamArgs: ["-map", "[outa0]"],
       codecArgs: ["-f", "null"],
@@ -463,7 +625,7 @@ export function buildLoudnessMeasure(
     parts.push(`${chain};[l${i}]ebur128@${trialInstance(i)}=framelog=verbose[outa${i}]`);
   });
   return {
-    inputArgs: audioInputArgs(unscaled),
+    inputArgs: layout.args,
     filter: parts.join(";"),
     streamArgs: trialGainsDb.flatMap((_, i) => ["-map", `[outa${i}]`]),
     codecArgs: ["-f", "null"],
@@ -483,162 +645,4 @@ export function extractAudioArgs(input: string, out: string): string[] {
     "-i", input, "-vn", "-af", CHANNEL_SCAN_FILTER,
     "-ac", "1", "-ar", "16000", "-f", "f32le", "-y", out,
   ];
-}
-
-/** A media export the desktop main process is asked to render. */
-export type ExportRequest =
-  | {
-      kind: "video";
-      keepRanges: TimeRange[];
-      editedDuration: number;
-      options: Required<VideoExportOptions>;
-      /** Captions to burn in; absent for none. */
-      captions?: CaptionBurnIn;
-      /** Leveling, selection volume and loudness target; absent for plain cuts. */
-      audio?: AudioRequest;
-    }
-  | {
-      kind: "audio";
-      keepRanges: TimeRange[];
-      editedDuration: number;
-      options: Required<AudioExportOptions>;
-      audio?: AudioRequest;
-    };
-
-/**
- * More ranges than anyone produces by hand, and still far below what the
- * filtergraph (one trim branch per range) can be asked to parse.
- */
-export const MAX_EXPORT_RANGES = 20_000;
-
-function isFiniteNonNegative(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0;
-}
-
-function isPositiveInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
-}
-
-/** A frame rate from across a process boundary: null (unknown) or a positive ratio. */
-function parseFrameRate(value: unknown): FrameRate | null | undefined {
-  if (value === null || value === undefined) return null;
-  if (typeof value !== "object") return undefined;
-  const { num, den } = value as Record<string, unknown>;
-  return isPositiveInteger(num) && isPositiveInteger(den) ? { num, den } : undefined;
-}
-
-/**
- * Validate an export request that crossed a process boundary. Returns null for
- * anything malformed, so the main process never builds a filtergraph out of
- * values it hasn't checked.
- */
-export function parseExportRequest(value: unknown): ExportRequest | null {
-  if (!value || typeof value !== "object") return null;
-  const { kind, keepRanges, editedDuration, options } = value as Record<
-    string,
-    unknown
-  >;
-  if (kind !== "video" && kind !== "audio") return null;
-  if (!isFiniteNonNegative(editedDuration)) return null;
-  if (!Array.isArray(keepRanges)) return null;
-  if (keepRanges.length === 0 || keepRanges.length > MAX_EXPORT_RANGES) return null;
-  const ranges: TimeRange[] = [];
-  let previousEnd = 0;
-  for (const range of keepRanges) {
-    if (!range || typeof range !== "object") return null;
-    const { start, end } = range as Record<string, unknown>;
-    if (!isFiniteNonNegative(start) || !isFiniteNonNegative(end)) return null;
-    if (end <= start || start < previousEnd) return null;
-    previousEnd = end;
-    ranges.push({ start, end });
-  }
-  if (!options || typeof options !== "object") return null;
-  const opts = options as Record<string, unknown>;
-  const rawAudio = (value as Record<string, unknown>).audio;
-  const audio = rawAudio === undefined ? undefined : parseAudioRequest(rawAudio);
-  if (audio === null) return null;
-  const audioField = audio ? { audio } : {};
-  if (kind === "video") {
-    const { withAudio, format, resolution } = opts;
-    if (typeof withAudio !== "boolean") return null;
-    const frameRate = parseFrameRate(opts.frameRate);
-    if (frameRate === undefined) return null;
-    if (!VIDEO_FORMATS.includes(format as VideoExportFormat)) return null;
-    if (!VIDEO_RESOLUTIONS.includes(resolution as VideoExportResolution)) return null;
-    const rawCaptions = (value as Record<string, unknown>).captions;
-    const captions = rawCaptions === undefined ? undefined : parseCaptionBurnIn(rawCaptions);
-    if (captions === null) return null;
-    return {
-      kind,
-      keepRanges: ranges,
-      editedDuration,
-      options: {
-        withAudio,
-        format: format as VideoExportFormat,
-        resolution: resolution as VideoExportResolution,
-        frameRate,
-      },
-      ...(captions ? { captions } : {}),
-      ...audioField,
-    };
-  }
-  if (!AUDIO_FORMATS.includes(opts.format as AudioExportFormat)) return null;
-  return {
-    kind,
-    keepRanges: ranges,
-    editedDuration,
-    options: { format: opts.format as AudioExportFormat },
-    ...audioField,
-  };
-}
-
-/**
- * Incremental parser for `-progress pipe:1` output: `key=value` lines, one
- * block per update, each closed by `progress=continue` (or `progress=end` once
- * the encode is done). Calls `onTime` with the output timestamp in seconds.
- *
- * `out_time_us` reads `N/A` before the first frame and can be negative while
- * the muxer settles its start time; both are ignored rather than reported as 0
- * (see {@link progressSeconds}).
- */
-export function createProgressParser(
-  onTime: (seconds: number) => void,
-  onEnd?: () => void
-): (chunk: string) => void {
-  let pending = "";
-  return (chunk) => {
-    pending += chunk;
-    const lines = pending.split(/\r?\n/);
-    pending = lines.pop() ?? "";
-    for (const line of lines) {
-      const eq = line.indexOf("=");
-      if (eq < 0) continue;
-      const key = line.slice(0, eq).trim();
-      const value = line.slice(eq + 1).trim();
-      if (key === "out_time_us" || key === "out_time_ms") {
-        // Despite the name, out_time_ms is also microseconds (an old ffmpeg
-        // bug kept for compatibility); prefer _us but accept either.
-        const seconds = progressSeconds(Number(value));
-        if (seconds !== null) onTime(seconds);
-      } else if (key === "progress" && value === "end") {
-        onEnd?.();
-      }
-    }
-  };
-}
-
-/**
- * An ffmpeg progress timestamp (microseconds) in seconds, or null when it
- * isn't one: `N/A` (NaN), negative while the muxer settles, or ffmpeg's "no
- * timestamp yet" (INT64_MAX, 9.2e18), which ffmpeg.wasm reports on the first
- * progress event of a run and which would otherwise read as finished. No real
- * output runs past Number.MAX_SAFE_INTEGER microseconds (285 years).
- */
-export function progressSeconds(us: number): number | null {
-  return Number.isFinite(us) && us >= 0 && us <= Number.MAX_SAFE_INTEGER ? us / 1e6 : null;
-}
-
-/** Progress ratio for an output timestamp, clamped to [0, 1]. */
-export function progressRatio(seconds: number, editedDuration: number): number {
-  return Math.max(0, Math.min(1, seconds / Math.max(0.001, editedDuration)));
 }

@@ -6,7 +6,7 @@ import { selectKeepRanges } from "@/lib/audio/derived";
 import { useEditorStore } from "@/lib/store";
 import { useI18n } from "../../I18nProvider";
 import { layoutChangeMarks, markLabel, volumeKind, volumeTitle, type VolumeMark } from "../audioMarks";
-import { RULER_H, WORDBAR_H } from "../geometry";
+import { RULER_H, WORDBAR_H, type TrackScale } from "../geometry";
 import { POPOVER_FOCUS } from "./AnchoredPopover";
 import { toggleChange, useAudioView } from "./audioView";
 import ChangePopover from "./ChangePopover";
@@ -48,7 +48,7 @@ const BRACKET_STYLE = {
 } as const;
 
 /**
- * The volume changes over the track, in its coordinates (x = time × pps).
+ * The volume changes over the track, in its coordinates (`scale`: pauses take room).
  * The canvas draws the waveform as you'll hear it (../heardWaveform.ts);
  * over it, each change gets a bracket along the top of the track and a
  * label at its start that opens its actions (./ChangePopover.tsx). Changes
@@ -56,13 +56,13 @@ const BRACKET_STYLE = {
  * brackets take the pointer; everything else lets seeking, selecting and
  * trimming through. Nothing shows while the changes are hidden.
  */
-function ChangeMarks({ pps, scrollLeft, width }: { pps: number; scrollLeft: number; width: number }) {
+function ChangeMarks({ scale, scrollLeft, width }: { scale: TrackScale; scrollLeft: number; width: number }) {
   const { t } = useI18n();
   const regions = useEditorStore((s) => s.volumeRegions);
   const keep = useEditorStore(selectKeepRanges);
   const open = useAudioView((s) => s.target);
   const hidden = useAudioView((s) => s.hidden);
-  const marks = useMemo(() => layoutChangeMarks(regions, keep, pps), [regions, keep, pps]);
+  const marks = useMemo(() => layoutChangeMarks(regions, keep, scale.pps, scale.x), [regions, keep, scale]);
   if (hidden) return null;
 
   const left = scrollLeft - CULL_PAD_PX;
@@ -73,7 +73,7 @@ function ChangeMarks({ pps, scrollLeft, width }: { pps: number; scrollLeft: numb
   return (
     <>
       {marks.map((mark, i) => {
-        const anchored = holdsTarget(open, keep, mark.x / pps, (mark.x + mark.width) / pps);
+        const anchored = holdsTarget(open, keep, scale.at(mark.x).t, scale.at(mark.x + mark.width).t);
         if (!anchored && (mark.x + mark.width < left || mark.x > right)) return null;
         const title = volumeTitle(mark);
         return (

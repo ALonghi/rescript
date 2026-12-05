@@ -106,7 +106,8 @@ export function roomToneCycleParts(
   request: CleanupRequest,
   sample: { start: number; end: number },
   input: { label: string; format: string },
-  to: string
+  to: string,
+  tag = ""
 ): string[] {
   const length = sample.end - sample.start;
   const p = length.toFixed(3);
@@ -116,19 +117,19 @@ export function roomToneCycleParts(
       : null;
   const prep = [input.format, centre].filter(Boolean).join(",");
   const parts = [
-    `${input.label}${prep ? `${prep},` : ""}apad=whole_dur=${p},atrim=duration=${p},asetpts=PTS-STARTPTS,asplit[rtf][rtb]`,
-    "[rtb]areverse[rtr]",
-    "[rtf][rtr]concat=n=2:v=0:a=1,asplit=3[rt1][rt2][rt3]",
+    `${input.label}${prep ? `${prep},` : ""}apad=whole_dur=${p},atrim=duration=${p},asetpts=PTS-STARTPTS,asplit[rtf${tag}][rtb${tag}]`,
+    `[rtb${tag}]areverse[rtr${tag}]`,
+    `[rtf${tag}][rtr${tag}]concat=n=2:v=0:a=1,asplit=3[rt1${tag}][rt2${tag}][rt3${tag}]`,
   ];
   const chain = ["concat=n=3:v=0:a=1"];
   let skip = 2 * length;
   if (request.denoise) {
-    const { learn, filter } = afftdnLearning("rsrt", p, request.denoise);
+    const { learn, filter } = afftdnLearning(`rsrt${tag}`, p, request.denoise);
     chain.push("apad=pad_dur=0.025", learn, filter);
     skip += 0.025;
   }
   if (request.clarity) chain.push(...clarityFilters(request.clarity));
   chain.push(`atrim=start=${skip.toFixed(4)}:duration=${(2 * length).toFixed(4)}`, "asetpts=PTS-STARTPTS");
-  parts.push(`[rt1][rt2][rt3]${chain.join(",")}${to}`);
+  parts.push(`[rt1${tag}][rt2${tag}][rt3${tag}]${chain.join(",")}${to}`);
   return parts;
 }

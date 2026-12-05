@@ -21,6 +21,7 @@ import {
   type CaptionTrack,
 } from "../lib/captionAss";
 import { lineLayout } from "../lib/captionFonts";
+import { placeInsertions } from "../lib/insertions";
 import { withLineWidths } from "../lib/captionMeasure";
 import { CAPTION_FONTS, CAPTION_PRESETS, captionMetrics, type CaptionStyle } from "../lib/captionStyle";
 import { buildCaptionTrack, captionSampleWords, captionWords } from "../lib/captionTrack";
@@ -186,7 +187,15 @@ function sampleTests() {
   const classic = CAPTION_PRESETS.classic;
   eq(captionSampleWords(words, [], classic, frame, 1.0), ["First", "caption"], "the caption showing, up to 16 columns");
   eq(captionSampleWords(words, [], classic, frame, 6.6), ["Second", "caption"], "from its start");
-  eq(captionSampleWords(words, [], classic, frame, 1.0, 40), ["First", "caption", "here."], "a wider budget");
+  eq(captionSampleWords(words, [], classic, frame, 1.0, { columns: 40 }), ["First", "caption", "here."], "a wider budget");
+  // A 1 s pause opened between "caption" and "here." breaks the caption there, in the sample as in the track.
+  const pause = placeInsertions([{ id: 1, at: 1.35, duration: 1, fill: { kind: "pause" } }], [], 10);
+  eq(
+    buildCaptionTrack(words, [], classic, frame, pause).cues[1].lines.flat().map((x) => x.text),
+    ["here."],
+    "the track breaks at the pause"
+  );
+  eq(captionSampleWords(words, [], classic, frame, 1.5, { columns: 40, pauses: pause }), ["here."], "so does the sample");
   eq(captionSampleWords(words, [], classic, frame, 4.9)[0], "Second", "between captions, the nearest");
   eq(
     captionSampleWords(words, [], CAPTION_PRESETS.spotlight, frame, 1.0)[0],

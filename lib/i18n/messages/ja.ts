@@ -1,4 +1,5 @@
 import type { MessageKey } from "./en";
+import { editJa } from "./edit/ja";
 
 /** Japanese UI catalog. Every key in {@link en} must be present. */
 export const ja: Record<MessageKey, string> = {
@@ -226,6 +227,27 @@ export const ja: Record<MessageKey, string> = {
   "timeline.fit": "ウィンドウに合わせる",
   "timeline.zoomIn": "拡大 — 単語の端をドラッグしてタイミングを微調整",
   "timeline.joinClips": "これらのクリップを結合（分割を削除）",
+  "timeline.deletePauseTitle": "選択した間を削除 (Delete)",
+  "timeline.pause": "間、{duration}",
+  "timeline.pauseGrip": "右へドラッグして間を追加",
+  "timeline.pauseResize": "ドラッグして間の長さを変更",
+  "timeline.menu.label": "タイムラインの操作",
+  "timeline.menu.split": "ここで分割",
+  "timeline.menu.addPause": "間を追加",
+  "timeline.menu.pauseLength": "長さ",
+  "timeline.menu.deletePause": "間を削除",
+  "timeline.menu.trimStart": "開始を再生位置までトリム",
+  "timeline.menu.trimEnd": "終了を再生位置までトリム",
+  "timeline.menu.volume": "音量",
+  "timeline.menu.quieter": "小さく",
+  "timeline.menu.louder": "大きく",
+  "timeline.menu.mute": "ミュート",
+  "timeline.menu.bleep": "ピー音",
+  "timeline.menu.deleteClip": "クリップを削除",
+  "timeline.menu.restore": "復元",
+  "timeline.menu.join": "クリップを結合",
+  "timeline.menu.deleteWord": "単語を削除",
+  "timeline.menu.restoreWord": "単語を復元",
   "timeline.trimStart": "クリップの開始をトリム",
   "timeline.trimEnd": "クリップの終了をトリム",
   "timeline.hesitationAdjust": "… ためらい音を検出 — 端をドラッグして調整するか、フィラー語を削除でカット",
@@ -307,8 +329,6 @@ export const ja: Record<MessageKey, string> = {
     "Samplitude EDL（.edl）— Reaper でも直接開けます。",
   "export.timelineHelpBlender":
     "Blender の動画編集プロジェクト（.blend、Blender 5.2 以降）— 元のメディアと同じフォルダーに保存してください。",
-  "export.aafOverCap":
-    "この編集には {count} クリップあります。AAF は最大 {max} までです。Resolve、Premiere、Final Cut、Reaper、または Samplitude EDL を使ってください。",
   "export.preparing": "準備中…",
   "import.reading": "文字起こしを読み込み中…",
   "import.importing": "インポート中…",
@@ -652,4 +672,5 @@ export const ja: Record<MessageKey, string> = {
   "export.audioChangeMany": "音量の変更 {count}件",
   "export.audioUntouched": "レベル調整・音量の変更なし",
   "export.audioEdit": "音声を編集",
+  ...editJa,
 };

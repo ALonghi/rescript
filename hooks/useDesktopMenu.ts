@@ -8,6 +8,9 @@ import { onProjectsChanged } from "@/lib/projectSync";
 import { pickProjectBundle } from "@/lib/projectBundle";
 import { useBundleRequests } from "@/lib/bundleRequests";
 import { useEditorStore } from "@/lib/store";
+import { runClipMenuAction } from "@/components/clipMenuState";
+import { behindModal, runMenuEdit, watchEditKeys } from "@/lib/editMenu";
+import { useDesktopMenuState } from "@/hooks/useDesktopMenuState";
 import type { MenuCommand } from "@/types/rescript-desktop";
 import { useI18n } from "@/components/I18nProvider";
 import { localizeRuntimeMessage } from "@/lib/i18n";
@@ -23,7 +26,10 @@ import { localizeRuntimeMessage } from "@/lib/i18n";
  * of the app, so it asks before cancelling work in progress or dropping
  * unsaved edits.
  * It also tells the shell which project this window has open, so the window
- * can be titled and "open project X" can go to the window that already has X.
+ * can be titled and "open project X" can go to the window that already has X,
+ * and keeps the menus in step with the page: where its keys go, what Edit ›
+ * Undo and Redo would take, which Clip items would act and their keys
+ * (hooks/useDesktopMenuState.ts).
  *
  * @param openFilePicker Opens the media picker. Published on `window` because
  *   the main process has to invoke it through executeJavaScript to give the
@@ -53,6 +59,9 @@ export function useDesktopMenu(openFilePicker: () => void, ready: boolean): void
       console.warn("Failed to publish recent projects to the app menu.", err);
     }
   }, []);
+
+  // ⌘Z reaches both the page and Edit › Undo's accelerator: one step, not two.
+  useEffect(() => (isElectron ? watchEditKeys() : undefined), []);
 
   // Re-publish on anything that can add, rename or reorder a project: a new
   // project id (first autosave / open), a status change, or coming back to the
@@ -90,6 +99,10 @@ export function useDesktopMenu(openFilePicker: () => void, ready: boolean): void
       projectId && videoFile ? { id: projectId, name: videoFile.name } : null
     );
   }, [projectId, videoFile]);
+
+  // What the menus show for this page: Edit's undo steps, Clip's items and
+  // their keys, and where the keys go.
+  useDesktopMenuState();
 
   // The whole library, not just the menu's list: every project is "recent".
   const deleteAllProjects = useCallback(async () => {
@@ -182,6 +195,18 @@ export function useDesktopMenu(openFilePicker: () => void, ready: boolean): void
           if (useEditorStore.getState().videoFile) {
             useBundleRequests.getState().requestExport(null);
           }
+          return;
+        // Clip › …: the same edits as their shortcuts, and like them, none
+        // behind the Export dialog or another modal; only an item that would
+        // be on now (the menu may have been drawn before a change).
+        case "clip": {
+          const s = useEditorStore.getState();
+          if (!behindModal(s.exportOpen)) runClipMenuAction(command.action, s);
+          return;
+        }
+        // Edit › Undo / Redo: a focused text field's, else the editor's.
+        case "edit":
+          runMenuEdit(command.action);
           return;
       }
     },

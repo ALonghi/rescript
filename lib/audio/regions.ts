@@ -199,17 +199,39 @@ export function volumeOfSpans(
   return { ...result, mixed };
 }
 
-/** Regions from a saved project or bundle; malformed entries are dropped. */
+/**
+ * More volume regions than any edit has (selections whose volume was set,
+ * touching ones at one level joined): caps what a saved project or bundle may
+ * carry, as the other normalizers cap theirs.
+ */
+export const MAX_VOLUME_REGIONS = 10_000;
+
+/**
+ * Largest saved id kept. New regions number on from the largest id, so one
+ * near the end of the safe integers would soon give two regions one id.
+ */
+const MAX_KEPT_ID = 2 ** 52;
+
+/**
+ * Regions from a saved project or bundle, as the editor keeps them: malformed
+ * entries dropped, gains clamped, overlaps (only a hand-edited file has them)
+ * resolved with the later entry winning, as setting them in order would
+ * leave them, touching regions at one level joined (as
+ * {@link applyVolumeChange} keeps them), in time order, with unique ids (the
+ * saved ones where they can stay). The first {@link MAX_VOLUME_REGIONS}
+ * entries are read and the first {@link MAX_VOLUME_REGIONS} regions in time
+ * kept, in O(n log n), so a file with any number of them opens at once.
+ */
 export function normalizeVolumeRegions(raw: unknown): VolumeRegion[] {
   if (!Array.isArray(raw)) return [];
-  const out: VolumeRegion[] = [];
-  for (const item of raw) {
+  const entries: VolumeRegion[] = [];
+  for (const item of raw.slice(0, MAX_VOLUME_REGIONS)) {
     if (!item || typeof item !== "object") continue;
     const { id, start, end, gainDb, muted, bleep } = item as Record<string, unknown>;
     if (typeof start !== "number" || typeof end !== "number") continue;
     if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) continue;
-    out.push({
-      id: typeof id === "number" && Number.isSafeInteger(id) ? id : 0,
+    entries.push({
+      id: typeof id === "number" && Number.isSafeInteger(id) && id > 0 && id <= MAX_KEPT_ID ? id : 0,
       start,
       end,
       gainDb: typeof gainDb === "number" ? clampVolumeDb(gainDb) : 0,
@@ -217,13 +239,80 @@ export function normalizeVolumeRegions(raw: unknown): VolumeRegion[] {
       ...(muted === true && bleep === true ? { bleep: true as const } : {}),
     });
   }
-  // Overlaps can only come from a hand-edited file: later entries win.
-  let result: VolumeRegion[] = [];
-  let nextId = out.reduce((m, r) => Math.max(m, r.id), 0) + 1;
-  for (const r of out) {
-    const carved = carve(result, r.start, r.end, nextId);
-    nextId = carved.nextId;
-    result = [...carved.regions, r.id > 0 && !result.some((x) => x.id === r.id) ? r : { ...r, id: nextId++ }];
+  // Ids in time order: a saved one stays with the first region that has it.
+  let nextId = entries.reduce((m, r) => Math.max(m, r.id), 0) + 1;
+  const taken = new Set<number>();
+  const out = mergeTouching(paintInOrder(entries)).map((r) => {
+    if (r.id > 0 && !taken.has(r.id)) {
+      taken.add(r.id);
+      return r;
+    }
+    return { ...r, id: nextId++ };
+  });
+  return out.slice(0, MAX_VOLUME_REGIONS);
+}
+
+/**
+ * What's left of each of `entries` once they're laid one over the other in
+ * order, each later one on top: the stretches still showing, in time order.
+ * The entries' ends cut time into cells; going from the last entry back to
+ * the first, each one takes the cells under it that no later one has taken.
+ * A union-find over the cells skips the taken ones, so each cell is taken
+ * once: O(n log n) for n entries, where carving each one out of the rest
+ * (as {@link applyVolumeChange} does for a few spans) would be O(n²).
+ */
+function paintInOrder(entries: readonly VolumeRegion[]): VolumeRegion[] {
+  // Every entry's start and end, sorted, each once.
+  const all = new Float64Array(entries.length * 2);
+  entries.forEach((r, k) => {
+    all[2 * k] = r.start;
+    all[2 * k + 1] = r.end;
+  });
+  all.sort();
+  let count = 0;
+  for (let i = 0; i < all.length; i++) if (i === 0 || all[i] !== all[count - 1]) all[count++] = all[i];
+  const times = all.subarray(0, count);
+  const cellAt = (t: number): number => {
+    let lo = 0;
+    let hi = count - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (times[mid] < t) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const cells = Math.max(0, count - 1);
+  const owner = new Int32Array(cells).fill(-1);
+  // The first cell from i on that nothing has taken yet (`cells`: none left).
+  const free = new Int32Array(cells + 1);
+  for (let i = 0; i <= cells; i++) free[i] = i;
+  const firstFree = (from: number): number => {
+    let i = from;
+    while (free[i] !== i) {
+      free[i] = free[free[i]];
+      i = free[i];
+    }
+    return i;
+  };
+  for (let k = entries.length - 1; k >= 0; k--) {
+    const last = cellAt(entries[k].end);
+    for (let i = firstFree(cellAt(entries[k].start)); i < last; i = firstFree(i + 1)) {
+      owner[i] = k;
+      free[i] = i + 1;
+    }
   }
-  return result.sort((a, b) => a.start - b.start);
+  const out: VolumeRegion[] = [];
+  for (let i = 0; i < cells; ) {
+    const k = owner[i];
+    let j = i + 1;
+    while (j < cells && owner[j] === k) j++;
+    const r = k >= 0 ? entries[k] : null;
+    // A sliver left where two entries' ends nearly meet goes; a tiny entry left whole stays.
+    if (r && (times[j] - times[i] > EPS || (times[i] === r.start && times[j] === r.end))) {
+      out.push({ ...r, start: times[i], end: times[j] });
+    }
+    i = j;
+  }
+  return out;
 }

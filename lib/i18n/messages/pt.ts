@@ -1,4 +1,5 @@
 import type { MessageKey } from "./en";
+import { editPt } from "./edit/pt";
 
 /** Portuguese UI catalog. Every key in {@link en} must be present. */
 export const pt: Record<MessageKey, string> = {
@@ -226,6 +227,27 @@ export const pt: Record<MessageKey, string> = {
   "timeline.fit": "Ajustar à janela",
   "timeline.zoomIn": "Aproximar — arraste as bordas das palavras para ajustar o tempo",
   "timeline.joinClips": "Unir estes clipes (remover divisão)",
+  "timeline.deletePauseTitle": "Excluir pausa selecionada (Excluir)",
+  "timeline.pause": "Pausa, {duration}",
+  "timeline.pauseGrip": "Arraste para a direita para adicionar uma pausa",
+  "timeline.pauseResize": "Arraste para mudar a duração da pausa",
+  "timeline.menu.label": "Ações da linha do tempo",
+  "timeline.menu.split": "Dividir aqui",
+  "timeline.menu.addPause": "Adicionar pausa",
+  "timeline.menu.pauseLength": "Duração",
+  "timeline.menu.deletePause": "Excluir pausa",
+  "timeline.menu.trimStart": "Recortar início até o cabeçote",
+  "timeline.menu.trimEnd": "Recortar final até o cabeçote",
+  "timeline.menu.volume": "Volume",
+  "timeline.menu.quieter": "Mais baixo",
+  "timeline.menu.louder": "Mais alto",
+  "timeline.menu.mute": "Silenciar",
+  "timeline.menu.bleep": "Bipe",
+  "timeline.menu.deleteClip": "Excluir clipe",
+  "timeline.menu.restore": "Restaurar",
+  "timeline.menu.join": "Unir clipes",
+  "timeline.menu.deleteWord": "Excluir palavra",
+  "timeline.menu.restoreWord": "Restaurar palavra",
   "timeline.trimStart": "Recortar início do clipe",
   "timeline.trimEnd": "Recortar final do clipe",
   "timeline.hesitationAdjust": "… hesitação detectada — arraste as bordas para ajustar, ou corte-a com Remover vícios de linguagem",
@@ -307,8 +329,6 @@ export const pt: Record<MessageKey, string> = {
     "EDL do Samplitude (.edl) — também abre diretamente no Reaper.",
   "export.timelineHelpBlender":
     "Projeto de edição de vídeo do Blender (.blend, Blender 5.2+) — salve-o na mesma pasta que a mídia original.",
-  "export.aafOverCap":
-    "Esta edição tem {count} clipes; AAF admite até {max}. Use Resolve, Premiere, Final Cut, Reaper ou EDL do Samplitude.",
   "export.preparing": "Preparando…",
   "import.reading": "Lendo transcrição…",
   "import.importing": "Importando…",
@@ -652,4 +672,5 @@ export const pt: Record<MessageKey, string> = {
   "export.audioChangeMany": "{count} mudanças de volume",
   "export.audioUntouched": "Sem nivelamento nem mudanças de volume",
   "export.audioEdit": "Editar áudio",
+  ...editPt,
 };

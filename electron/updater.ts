@@ -1,6 +1,7 @@
-import { app, BrowserWindow, dialog } from "electron";
+import { app, BrowserWindow } from "electron";
 import log from "electron-log";
 import { autoUpdater } from "electron-updater";
+import { showMessageBox } from "./appMenu";
 import { desktopText as t } from "./locale";
 
 const CHECK_INTERVAL_MS = 60 * 60 * 1000; // hourly
@@ -55,8 +56,7 @@ export function initAutoUpdater({
       message: t("updateMessage", { version: info.version }),
       detail: t("updateDetail"),
     };
-    const win = BrowserWindow.getFocusedWindow();
-    void (win ? dialog.showMessageBox(win, opts) : dialog.showMessageBox(opts)).then(
+    void showMessageBox(BrowserWindow.getFocusedWindow(), opts).then(
       ({ response }) => {
         if (response !== 0) return;
         void beforeInstall()

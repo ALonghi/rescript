@@ -174,6 +174,8 @@ export interface CleanupGraphInput {
   sampleInput: string | null;
   /** Filters that bring the sample input to the source label's format (empty when none). */
   sampleFormat: string;
+  /** Suffix keeping one export reader's labels and filter names apart (lib/exportReaders.ts); "" for the first. */
+  tag?: string;
 }
 
 /** Whether the request reads the noise sample as a second input. */
@@ -209,17 +211,18 @@ export function cleanupParts(request: CleanupRequest, input: CleanupGraphInput, 
   const chain: string[] = [];
   const parts: string[] = [];
   let from = input.source;
+  const tag = input.tag ?? "";
   if (request.denoise) {
     const primed = usesNoiseSample(request) && input.sampleInput !== null;
     const length = primed ? (request.sample!.end - request.sample!.start).toFixed(3) : "0";
-    const { learn, filter: afftdn } = afftdnLearning("rsdn", length, request.denoise);
+    const { learn, filter: afftdn } = afftdnLearning(`rsdn${tag}`, length, request.denoise);
     if (primed) {
       const prep = [input.sampleFormat, centre].filter(Boolean).join(",");
       parts.push(
         `${input.sampleInput}${prep ? `${prep},` : ""}apad=whole_dur=${length},atrim=duration=${length},` +
-          `asetpts=PTS-STARTPTS[dnprime]`
+          `asetpts=PTS-STARTPTS[dnprime${tag}]`
       );
-      parts.push(`${from}${centre ? `${centre},` : ""}asetpts=PTS-STARTPTS[dnsrc]`);
+      parts.push(`${from}${centre ? `${centre},` : ""}asetpts=PTS-STARTPTS[dnsrc${tag}]`);
       chain.push(
         "concat=n=2:v=0:a=1",
         `apad=pad_dur=${AFFTDN_DELAY_S}`,
@@ -228,7 +231,7 @@ export function cleanupParts(request: CleanupRequest, input: CleanupGraphInput, 
         `atrim=start=${(Number(length) + AFFTDN_DELAY_S).toFixed(3)}`,
         "asetpts=PTS-STARTPTS"
       );
-      from = "[dnprime][dnsrc]";
+      from = `[dnprime${tag}][dnsrc${tag}]`;
     } else {
       if (centre) chain.push(centre);
       chain.push(

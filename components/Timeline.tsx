@@ -1,121 +1,189 @@
 "use client";
 
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type PointerEvent as ReactPointerEvent,
-} from "react";
-import {
-  Merge,
-  RotateCcw,
-  SquareSplitHorizontal,
-  Trash2,
-} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useEditorStore } from "@/lib/store";
-import {
-  canSplitAt,
-  cutRangeAt,
-  getActiveSceneBoundaries,
-  getClipSegments,
-  getKeepRanges,
-  isWordCutOut,
-  trimEdgeBounds,
-} from "@/lib/edits";
-import type { ClipSegment, Word } from "@/lib/types";
-import { isDisfluencyPlaceholder } from "@/lib/disfluencies";
+import { getActiveSceneBoundaries, getClipSegments, getKeepRanges } from "@/lib/edits";
+import { selectEditClock, selectPlacedInsertions, selectPlayheadTrack, selectTrackClock } from "@/lib/editPlan";
+import { markerTrack } from "@/lib/markers";
+import { rangeTrack } from "@/lib/trackRange";
+import { isTypingTarget, modalOpen } from "@/lib/keyboard";
 import { useCutRanges } from "@/hooks/useCutRanges";
 import { useIsDark } from "@/hooks/useIsDark";
-import { useI18n } from "./I18nProvider";
-import { RULER_H, SELECTION_INSET, WORDBAR_H } from "./timeline/geometry";
+import { RULER_H, WORDBAR_H, trackScale, laneAt } from "./timeline/geometry";
 import { paintTimeline } from "./timeline/paintTimeline";
 import AudioChangesControl from "./timeline/audio/AudioChangesControl";
 import { useHeardGain } from "./timeline/audio/audioView";
 import ChangeMarks from "./timeline/audio/ChangeMarks";
+import TimelineContextMenu, { type OpenMenu } from "./timeline/TimelineContextMenu";
+import TimelineCopies from "./timeline/TimelineCopies";
+import TimelineEditButtons from "./timeline/TimelineEditButtons";
+import TimelineEdits from "./timeline/TimelineEdits";
+import TimelineMarkers from "./timeline/TimelineMarkers";
+import TimelineMenuPreview from "./timeline/TimelineMenuPreview";
+import TimelinePauses from "./timeline/TimelinePauses";
+import TimelineRange from "./timeline/TimelineRange";
 import TimelineRetakeMarkers from "./timeline/TimelineRetakeMarkers";
+import TimelineSpeed from "./timeline/TimelineSpeed";
 import TimelineTransport, { TimelineTime } from "./timeline/TimelineTransport";
+import TimelineWordChips from "./timeline/TimelineWordChips";
 import TimelineZoom, { ZoomHint } from "./timeline/TimelineZoom";
+import { timelineMenu, type MenuPreview } from "./timeline/timelineMenu";
+import { contextMenuState } from "./contextMenuState";
+import { targetSpanX, timelineTargetAt, type TargetScene, type TimelineTarget } from "./timeline/targets";
+import { keyboardTarget, selectTarget } from "./timeline/targetSelection";
+import { HANDLE_VIS_PPS, useTimelinePointer } from "./timeline/useTimelinePointer";
 import { useTimelineViewport } from "./timeline/useTimelineViewport";
 
-/** Pixels-per-second above which edge handles appear on words. */
-const HANDLE_VIS_PPS = 40;
-/** How close (px) the pointer must be to a split marker to reveal its join button. */
-const SPLIT_HOVER_PX = 10;
+/** The menu entries for `target`, from the editor as it stands. */
+function menuEntries(target: TimelineTarget) {
+  return timelineMenu(contextMenuState(useEditorStore.getState(), target));
+}
 
-type DragKind =
-  | { type: "seek" }
-  | { type: "word"; wordId: number; edge: "start" | "end"; origStart: number; origEnd: number }
-  /**
-   * `time` tracks where the dragged edge currently sits (mutated as the drag
-   * moves); `lo`/`hi` bound it to this clip and the gap next to it, so an edge
-   * can close a gap completely but never cross the neighbouring clip's handle.
-   */
-  | { type: "trim"; edge: "in" | "out"; time: number; lo: number; hi: number };
+/** Where a target sits on the track (px): the selection and markers, which `targetSpanX` leaves to the timeline. */
+function keyboardTargetX(target: TimelineTarget, scene: TargetScene): { left: number; width: number } | null {
+  const s = useEditorStore.getState();
+  const { scale } = scene;
+  if (target.kind === "range") {
+    const span = s.timeRange ? rangeTrack(scale.clock, s.timeRange) : null;
+    return span ? { left: span.start * scale.pps, width: (span.end - span.start) * scale.pps } : null;
+  }
+  if (target.kind === "marker") {
+    const m = s.markers.find((x) => x.id === target.id);
+    return m ? { left: markerTrack(m, selectPlacedInsertions(s), scale.clock, selectEditClock(s)) * scale.pps, width: 0 } : null;
+  }
+  return targetSpanX(target, scene);
+}
 
 export default function Timeline() {
-  const { t } = useI18n();
   const waveform = useEditorStore((s) => s.waveform);
-  const words = useEditorStore((s) => s.words);
   const sceneBoundaries = useEditorStore((s) => s.sceneBoundaries);
+  const words = useEditorStore((s) => s.words);
   const duration = useEditorStore((s) => s.duration);
-  const currentTime = useEditorStore((s) => s.currentTime);
+  // Where the playhead is drawn: inside a pause or copy, or on the recording's own track.
+  const playheadTrack = useEditorStore(selectPlayheadTrack);
   const playing = useEditorStore((s) => s.playing);
   const selectedClipIndex = useEditorStore((s) => s.selectedClipIndex);
   const selectedCutIndex = useEditorStore((s) => s.selectedCutIndex);
-  const selectedWordIds = useEditorStore((s) => s.selectedWordIds);
   const status = useEditorStore((s) => s.status);
+  const clock = useEditorStore(selectTrackClock);
 
   const cuts = useCutRanges();
   const keeps = useMemo(() => getKeepRanges(cuts, duration), [cuts, duration]);
-  const clips = useMemo(
-    () => getClipSegments(keeps, sceneBoundaries),
-    [keeps, sceneBoundaries]
-  );
-  const splitOk = useMemo(
-    () => canSplitAt(currentTime, duration, cuts, sceneBoundaries),
-    [currentTime, duration, cuts, sceneBoundaries]
-  );
-  /** Splits that divide two touching clips — the joinable ones. */
+  const clips = useMemo(() => getClipSegments(keeps, sceneBoundaries), [keeps, sceneBoundaries]);
+  /** Splits that divide two touching clips — the joinable ones — unless a pause has opened them up. */
   const splits = useMemo(
-    () => getActiveSceneBoundaries(sceneBoundaries, keeps),
-    [sceneBoundaries, keeps]
+    () =>
+      getActiveSceneBoundaries(sceneBoundaries, keeps).filter(
+        (b) => !clock.spans.some((s) => s.insertion.point === b.time)
+      ),
+    [sceneBoundaries, keeps, clock]
   );
 
+  // Held through a drag that resizes a pause, so the scale stays put under the pointer.
+  const [heldLength, setHeldLength] = useState<number | null>(null);
   const { outerRef, scrollRef, width, height, scrollLeft, zoom, setZoom, pps, totalWidth, onScroll, reveal } =
-    useTimelineViewport({ duration, currentTime, playing });
+    useTimelineViewport({
+      duration: clock.length,
+      fitDuration: heldLength ?? clock.length,
+      currentTime: playheadTrack,
+      playing,
+    });
+  const scale = useMemo(() => trackScale(clock, pps), [clock, pps]);
+  const scene = useMemo<TargetScene>(() => ({ scale, words, clips, cuts, splits }), [scale, words, clips, cuts, splits]);
+  const revealTime = useCallback((t: number) => reveal(clock.toTrack(t)), [reveal, clock]);
+
+  const sceneRef = useRef(scene);
+  useEffect(() => {
+    sceneRef.current = scene;
+  }, [scene]);
+  const [menu, setMenu] = useState<(OpenMenu & { target: TimelineTarget }) | null>(null);
+  const [preview, setPreview] = useState<MenuPreview | null>(null);
+  const openMenu = useCallback((target: TimelineTarget, x: number, y: number, keyboard: boolean) => {
+    const entries = menuEntries(target);
+    if (entries.length > 0) setMenu({ x, y, entries, keyboard, target });
+  }, []);
+  /** An entry that keeps the menu open (a volume step) changed the edit: decide its entries again. */
+  const refreshMenu = useCallback(() => {
+    setMenu((m) => {
+      if (!m) return m;
+      const entries = menuEntries(m.target);
+      return entries.length > 0 ? { ...m, entries } : null;
+    });
+  }, []);
+
+  const pointer = useTimelinePointer({
+    scrollRef,
+    scene,
+    onLongPress: (clientX, clientY, markerId) => openMenuAtRef.current(clientX, clientY, markerId),
+    holdScale: setHeldLength,
+  });
+  const { pointAt } = pointer;
+
+  /**
+   * Right-click or long-press: on a marker, or inside the selected range,
+   * that; else select what's under the point (Finder-style). Then offer what
+   * applies.
+   */
+  const openMenuAt = useCallback(
+    (clientX: number, clientY: number, markerId: number | null = null) => {
+      const { x, y } = pointAt(clientX, clientY);
+      const lane = laneAt(y);
+      const current = sceneRef.current;
+      const range = useEditorStore.getState().timeRange;
+      const span = range ? rangeTrack(current.scale.clock, range) : null;
+      const u = x / current.scale.pps;
+      const target: TimelineTarget =
+        markerId !== null
+          ? { kind: "marker", id: markerId }
+          : span && lane !== "ruler" && u >= span.start && u <= span.end
+            ? { kind: "range" }
+            : timelineTargetAt(x, lane === "ruler" ? "track" : lane, current);
+      selectTarget(target);
+      openMenu(target, clientX, clientY, false);
+    },
+    [pointAt, openMenu]
+  );
+  const openMenuAtRef = useRef(openMenuAt);
+  useEffect(() => {
+    openMenuAtRef.current = openMenuAt;
+  }, [openMenuAt]);
+
+  // Shift+F10 / the menu key: the menu for the selection (else what's at the playhead, selected as a right-click
+  // selects what it's on, so the keys the menu shows act on it), hung under it.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!((e.key === "F10" && e.shiftKey) || e.key === "ContextMenu")) return;
+      // A modal dialog has the keyboard, even with focus left on the page behind it.
+      if (isTypingTarget(e.target) || modalOpen()) return;
+      if (useEditorStore.getState().status !== "ready" || !scrollRef.current) return;
+      e.preventDefault();
+      // Held down: the menu it opened stays as it is.
+      if (e.repeat) return;
+      const current = sceneRef.current;
+      const target = keyboardTarget(useEditorStore.getState(), current);
+      selectTarget(target);
+      const at = keyboardTargetX(target, current);
+      const el = scrollRef.current;
+      const rect = el.getBoundingClientRect();
+      const mid = at ? at.left + at.width / 2 : selectPlayheadTrack(useEditorStore.getState()) * current.scale.pps;
+      if (mid < el.scrollLeft || mid > el.scrollLeft + el.clientWidth) reveal(mid / current.scale.pps);
+      const x = Math.min(rect.right - 8, Math.max(rect.left + 8, rect.left + mid - el.scrollLeft));
+      openMenu(target, x, rect.top + RULER_H + WORDBAR_H + 6, true);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [openMenu, reveal, scrollRef]);
+
+  const closeMenu = useCallback(() => {
+    setMenu(null);
+    setPreview(null);
+  }, []);
+
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const dragRef = useRef<DragKind | null>(null);
-  const [dragging, setDragging] = useState(false);
-  const [hoveredWordId, setHoveredWordId] = useState<number | null>(null);
-  const [hoveredClipIndex, setHoveredClipIndex] = useState<number | null>(null);
-  const [hoveredCutIndex, setHoveredCutIndex] = useState<number | null>(null);
-  /** Id of the split marker under the pointer, if any. */
-  const [hoveredSplitId, setHoveredSplitId] = useState<number | null>(null);
   const dark = useIsDark();
   const gain = useHeardGain();
   const ready = status === "ready" && duration > 0;
-  // Clip delete is for a clip-body click (no word selection). Clicking a word
-  // also selects its clip for trim handles — don't treat that as "delete clip".
-  const deleteOk =
-    selectedClipIndex != null &&
-    selectedWordIds.length === 0 &&
-    clips.some((c) => c.index === selectedClipIndex);
-  const selectedWordsAllCutOut = useMemo(() => {
-    if (selectedWordIds.length === 0) return false;
-    const idSet = new Set(selectedWordIds);
-    let count = 0;
-    for (const w of words) {
-      if (!idSet.has(w.id)) continue;
-      count++;
-      if (!isWordCutOut(w, cuts)) return false;
-    }
-    return count > 0;
-  }, [selectedWordIds, words, cuts]);
-  const restoreOk =
-    (selectedCutIndex != null && cuts[selectedCutIndex] != null) ||
-    selectedWordsAllCutOut;
+  const { hover, dragging } = pointer;
 
   // Draw ruler + waveform + cut overlay + clip tint for the visible window.
   useEffect(() => {
@@ -130,205 +198,35 @@ export default function Timeline() {
     paintTimeline(ctx, {
       width,
       height,
-      pps,
+      scale,
       scrollLeft,
       duration,
       waveform,
       cuts,
       clips,
       selectedClipIndex,
-      hoveredClipIndex,
+      hoveredClipIndex: hover.clip,
       selectedCutIndex,
-      hoveredCutIndex,
+      hoveredCutIndex: hover.cut,
       dark,
       gain,
     });
-  }, [
-    waveform,
-    cuts,
-    clips,
-    duration,
-    pps,
-    scrollLeft,
-    width,
-    height,
-    selectedClipIndex,
-    hoveredClipIndex,
-    selectedCutIndex,
-    hoveredCutIndex,
-    dark,
-    gain,
-  ]);
+  }, [waveform, cuts, clips, duration, scale, scrollLeft, width, height, selectedClipIndex, hover.clip, selectedCutIndex, hover.cut, dark, gain]);
 
-  const timeFromClientX = useCallback(
-    (clientX: number) => {
-      const el = scrollRef.current;
-      if (!el) return 0;
-      const rect = el.getBoundingClientRect();
-      return Math.min(
-        Math.max(0, (clientX - rect.left + el.scrollLeft) / pps),
-        duration
-      );
-    },
-    [pps, duration, scrollRef]
-  );
-
-  const seekTo = useCallback((t: number) => {
-    useEditorStore.getState().seekTo(t);
-  }, []);
-
-  const endDrag = useCallback(() => {
-    if (dragRef.current) {
-      useEditorStore.getState().endGesture();
-      dragRef.current = null;
-      setDragging(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    const onUp = () => endDrag();
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
-    return () => {
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
-    };
-  }, [endDrag]);
-
-  const onPointerMove = useCallback(
-    (e: ReactPointerEvent) => {
-      const t = timeFromClientX(e.clientX);
-      const drag = dragRef.current;
-      if (!drag) {
-        // Hover clip or cut under cursor (waveform area)
-        const clip = clips.find((c) => t >= c.start && t < c.end);
-        setHoveredClipIndex(clip?.index ?? null);
-        const cutIdx = cuts.findIndex((c) => t >= c.start && t < c.end);
-        setHoveredCutIndex(cutIdx >= 0 ? cutIdx : null);
-        const split = splits.find(
-          (b) => Math.abs(t - b.time) * pps <= SPLIT_HOVER_PX
-        );
-        setHoveredSplitId(split?.id ?? null);
-        return;
-      }
-      setHoveredSplitId(null);
-      const store = useEditorStore.getState();
-
-      if (drag.type === "seek") {
-        seekTo(t);
-        return;
-      }
-      if (drag.type === "word") {
-        if (drag.edge === "start") {
-          store.adjustWordBounds(drag.wordId, t, drag.origEnd);
-        } else {
-          store.adjustWordBounds(drag.wordId, drag.origStart, t);
-        }
-        return;
-      }
-      if (drag.type === "trim") {
-        const next = Math.min(Math.max(t, drag.lo), drag.hi);
-        if (Math.abs(next - drag.time) < 1e-4) return;
-        store.trimEdge(drag.edge, drag.time, next);
-        drag.time = next;
-        return;
-      }
-    },
-    [clips, cuts, pps, seekTo, splits, timeFromClientX]
-  );
-
-  const onPointerLeave = useCallback(() => {
-    if (dragRef.current) return;
-    setHoveredClipIndex(null);
-    setHoveredCutIndex(null);
-    setHoveredSplitId(null);
-  }, []);
-
-  const joinAtSplit = useCallback((e: ReactPointerEvent | React.MouseEvent, id: number) => {
-    e.stopPropagation();
-    useEditorStore.getState().removeSceneBoundary(id);
-    setHoveredSplitId(null);
-  }, []);
-
-  const onBackgroundPointerDown = useCallback(
-    (e: ReactPointerEvent) => {
-      if (e.button !== 0) return;
-      // Ignore if clicking interactive chrome (handles / chips set their own drag)
-      const target = e.target as HTMLElement;
-      if (target.closest("[data-tl-interactive]")) return;
-
-      const t = timeFromClientX(e.clientX);
-      const clip = clips.find((c) => t >= c.start && t < c.end);
-      const cutIdx = cuts.findIndex((c) => t >= c.start && t < c.end);
-      const store = useEditorStore.getState();
-      if (cutIdx >= 0) {
-        store.setSelectedCutIndex(cutIdx);
-        store.setSelectedWords([]);
-      } else {
-        store.setSelectedClipIndex(clip?.index ?? null);
-        store.setSelectedCutIndex(null);
-        store.setSelectedWords([]);
-      }
-      dragRef.current = { type: "seek" };
-      setDragging(true);
-      e.currentTarget.setPointerCapture(e.pointerId);
-      seekTo(t);
-    },
-    [clips, cuts, seekTo, timeFromClientX]
-  );
-
-  const startWordDrag = useCallback(
-    (e: ReactPointerEvent, word: Word, edge: "start" | "end") => {
-      e.stopPropagation();
-      e.preventDefault();
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-      useEditorStore.getState().beginGesture();
-      dragRef.current = {
-        type: "word",
-        wordId: word.id,
-        edge,
-        origStart: word.start,
-        origEnd: word.end,
-      };
-      setDragging(true);
-    },
-    []
-  );
-
-  const startTrimDrag = useCallback(
-    (e: ReactPointerEvent, clip: ClipSegment, edge: "in" | "out") => {
-      e.stopPropagation();
-      e.preventDefault();
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-      const store = useEditorStore.getState();
-      store.setSelectedClipIndex(clip.index);
-      store.beginGesture();
-
-      // Reclaiming may consume the whole gap next to this clip, but no further:
-      // past that lies the neighbour's own handle, and dragging through it used
-      // to trim the wrong clip.
-      const { lo, hi } = trimEdgeBounds(clip, edge, cuts);
-      dragRef.current = {
-        type: "trim",
-        edge,
-        time: edge === "in" ? clip.start : clip.end,
-        lo,
-        hi,
-      };
-      setDragging(true);
-    },
-    [cuts]
-  );
-
-  // Word labels for the visible window
-  const visibleWords = useMemo(() => {
-    const t0 = scrollLeft / pps - 1;
-    const t1 = (scrollLeft + width) / pps + 1;
-    return words.filter((w) => w.end >= t0 && w.start <= t1);
-  }, [words, pps, scrollLeft, width]);
-
-  const playheadX = currentTime * pps - scrollLeft;
-  const showHandles = pps >= HANDLE_VIS_PPS;
+  const playheadX = playheadTrack * pps - scrollLeft;
+  /** A split inside a pause or a copy the hovered menu entry would join (its second half). */
+  const joining = preview?.kind === "join-insertions" ? preview.second : null;
+  const cursor = !dragging
+    ? hover.movable
+      ? "grab"
+      : "default"
+    : dragging === "move"
+      ? "grabbing"
+      : dragging === "select"
+        ? "default"
+        : dragging === "seek" || dragging === "pause-open"
+          ? "col-resize"
+          : "ew-resize";
 
   return (
     <footer data-playback className="flex h-48 shrink-0 flex-col border-t border-zinc-200 bg-white sm:h-52 dark:border-zinc-800 dark:bg-zinc-900">
@@ -336,8 +234,8 @@ export default function Timeline() {
           absolutely centred so it stays put as the side groups change width. */}
       <div className="relative flex shrink-0 flex-wrap items-center gap-x-2 border-b border-zinc-100 px-2.5 sm:h-10 sm:flex-nowrap dark:border-zinc-800">
         <div className="order-1 flex h-9 min-w-0 flex-1 items-center gap-2 sm:h-auto">
-          <TimelineTime currentTime={currentTime} cuts={cuts} duration={duration} />
-          <AudioChangesControl reveal={reveal} />
+          <TimelineTime cuts={cuts} duration={duration} />
+          <AudioChangesControl reveal={revealTime} />
           <ZoomHint pps={pps} ready={ready} />
         </div>
 
@@ -346,356 +244,74 @@ export default function Timeline() {
         </div>
 
         <div className="order-2 flex h-9 items-center justify-end gap-1 sm:order-3 sm:h-auto sm:flex-1">
-          <button
-            type="button"
-            disabled={!ready || !splitOk}
-            onClick={() => {
-              useEditorStore.getState().splitAtPlayhead();
-            }}
-            title={
-              splitOk
-                ? t("timeline.splitTitle")
-                : t("timeline.splitDisabled")
-            }
-            className={`flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition ${
-              ready && splitOk
-                ? "cursor-pointer text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900 active:scale-[0.97] dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                : "cursor-not-allowed text-zinc-300 dark:text-zinc-600"
-            }`}
-          >
-            <SquareSplitHorizontal size={13} />
-            <span className="hidden lg:inline">{t("timeline.split")}</span>
-            <kbd
-              className={`hidden rounded px-1 py-px text-[10px] font-normal lg:inline ${
-                ready && splitOk
-                  ? "bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400"
-                  : "bg-zinc-100 text-zinc-300 dark:bg-zinc-800 dark:text-zinc-600"
-              }`}
-            >
-              S
-            </kbd>
-          </button>
-
-          <button
-            type="button"
-            disabled={!ready || !deleteOk}
-            onClick={() => {
-              useEditorStore.getState().deleteSelectedClip();
-            }}
-            title={
-              deleteOk
-                ? t("timeline.deleteTitle")
-                : t("timeline.deleteDisabled")
-            }
-            className={`flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition ${
-              ready && deleteOk
-                ? "cursor-pointer text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900 active:scale-[0.97] dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                : "cursor-not-allowed text-zinc-300 dark:text-zinc-600"
-            }`}
-          >
-            <Trash2 size={13} />
-            <span className="hidden lg:inline">{t("timeline.delete")}</span>
-            <kbd
-              className={`hidden rounded px-1 py-px text-[10px] font-normal lg:inline ${
-                ready && deleteOk
-                  ? "bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400"
-                  : "bg-zinc-100 text-zinc-300 dark:bg-zinc-800 dark:text-zinc-600"
-              }`}
-            >
-              ⌫
-            </kbd>
-          </button>
-
-          <button
-            type="button"
-            disabled={!ready || !restoreOk}
-            onClick={() => {
-              const store = useEditorStore.getState();
-              if (store.selectedCutIndex != null) {
-                store.restoreSelectedCut();
-              } else if (selectedWordsAllCutOut) {
-                store.restoreWords(store.selectedWordIds);
-                store.setSelectedWords([]);
-              }
-            }}
-            title={
-              restoreOk
-                ? t("timeline.restoreTitle")
-                : t("timeline.restoreDisabled")
-            }
-            className={`flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition ${
-              ready && restoreOk
-                ? "cursor-pointer text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900 active:scale-[0.97] dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                : "cursor-not-allowed text-zinc-300 dark:text-zinc-600"
-            }`}
-          >
-            <RotateCcw size={13} />
-            <span className="hidden lg:inline">{t("timeline.restore")}</span>
-            <kbd
-              className={`hidden rounded px-1 py-px text-[10px] font-normal lg:inline ${
-                ready && restoreOk
-                  ? "bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400"
-                  : "bg-zinc-100 text-zinc-300 dark:bg-zinc-800 dark:text-zinc-600"
-              }`}
-            >
-              ⌫
-            </kbd>
-          </button>
-
+          <TimelineEditButtons ready={ready} />
           <TimelineZoom zoom={zoom} setZoom={setZoom} />
         </div>
       </div>
 
       <div ref={outerRef} className="relative min-h-0 flex-1">
-        <canvas
-          ref={canvasRef}
-          className="pointer-events-none absolute inset-0 h-full w-full"
-        />
+        <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />
 
         <div
           ref={scrollRef}
-          onScroll={onScroll}
-          onPointerDown={onBackgroundPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerLeave={onPointerLeave}
+          onScroll={(e) => {
+            // A pan takes the menu's place away; scrolling to show it (Shift+F10's reveal) doesn't.
+            if (onScroll(e) && menu) closeMenu();
+          }}
+          onPointerDown={pointer.onBackgroundPointerDown}
+          onPointerMove={pointer.onPointerMove}
+          onPointerLeave={pointer.onPointerLeave}
+          onDoubleClick={pointer.onDoubleClick}
+          onContextMenu={(e) => {
+            // A marker's name field keeps the browser's own menu (paste).
+            if (isTypingTarget(e.target)) return;
+            e.preventDefault();
+            const marker = (e.target as HTMLElement).closest<HTMLElement>("[data-marker]");
+            if (ready) openMenuAt(e.clientX, e.clientY, marker ? Number(marker.dataset.marker) : null);
+          }}
           className="scrollbar-thin absolute inset-0 touch-none overflow-x-auto overflow-y-hidden select-none"
-          style={{ cursor: dragging ? "col-resize" : "default" }}
+          style={{ cursor }}
         >
           <div className="relative h-full" style={{ width: totalWidth }}>
-            <TimelineRetakeMarkers
-              pps={pps}
+            <TimelineRetakeMarkers scale={scale} scrollLeft={scrollLeft} width={width} playing={playing} scrollRef={scrollRef} />
+            <TimelineCopies scale={scale} scrollLeft={scrollLeft} width={width} joining={joining} onEdgeDown={pointer.startCopyTrim} />
+            <TimelineSpeed scale={scale} scrollLeft={scrollLeft} width={width} />
+            <ChangeMarks scale={scale} scrollLeft={scrollLeft} width={width} />
+            <TimelineEdits
+              scale={scale}
+              clips={clips}
+              cuts={cuts}
+              splits={splits}
+              hoveredClip={hover.clip}
+              hoveredSplit={hover.split}
+              hiddenSplit={preview?.kind === "join" ? preview.id : null}
+              hoveredInsertionSplit={hover.insertionSplit}
+              hiddenInsertionSplit={joining}
+              onTrimDown={pointer.startTrimDrag}
+            />
+            <TimelinePauses
+              scale={scale}
               scrollLeft={scrollLeft}
               width={width}
-              playing={playing}
-              scrollRef={scrollRef}
+              hovered={hover.pause}
+              joining={joining}
+              gap={dragging ? null : (hover.gap ?? pointer.tappedGap)}
+              onResizeDown={pointer.startPauseResize}
+              onOpenDown={pointer.startPauseOpen}
+              onBlockDown={pointer.startPausePress}
             />
-            <ChangeMarks pps={pps} scrollLeft={scrollLeft} width={width} />
-            {/* Split markers between touching clips — hover to reveal "join" */}
-            {splits.map((b) => {
-              const hovered = hoveredSplitId === b.id;
-              return (
-                <div
-                  key={`split-${b.id}`}
-                  className="pointer-events-none absolute z-[8] flex -translate-x-1/2 justify-center items-center"
-                  style={{ left: b.time * pps, top: RULER_H + WORDBAR_H + 4, bottom: 0, width: 18 }}
-                >
-                  {hovered && (
-                    <button
-                      type="button"
-                      data-tl-interactive
-                      title={t("timeline.joinClips")}
-                      aria-label={t("transcript.joinClips")}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => joinAtSplit(e, b.id)}
-                      className="pointer-events-auto flex h-4 w-4 cursor-pointer items-center justify-center rounded-full border border-zinc-300 bg-white text-zinc-500 shadow-sm transition hover:border-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-400 dark:hover:border-zinc-500 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
-                    >
-                      <Merge size={9} />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-
-            {/* Selected cut/silence outline */}
-            {selectedCutIndex != null && cuts[selectedCutIndex] && (
-              <div
-                className="pointer-events-none absolute z-[4] rounded-sm ring-1 ring-red-400/55 dark:ring-red-300/50"
-                style={{
-                  left: cuts[selectedCutIndex].start * pps,
-                  width: Math.max(
-                    2,
-                    (cuts[selectedCutIndex].end - cuts[selectedCutIndex].start) * pps
-                  ),
-                  top: RULER_H + WORDBAR_H + SELECTION_INSET,
-                  bottom: SELECTION_INSET,
-                }}
-              />
-            )}
-
-            {/* Clip trim handles (selected or hovered) */}
-            {clips.map((clip) => {
-              const active =
-                clip.index === selectedClipIndex || clip.index === hoveredClipIndex;
-              if (!active) return null;
-              const selected = clip.index === selectedClipIndex;
-              return (
-                <div key={`trim-${clip.id}`}>
-                  <div
-                    data-tl-interactive
-                    onPointerDown={(e) => startTrimDrag(e, clip, "in")}
-                    className="tl-trim-handle absolute z-[6] -translate-x-1/2 cursor-ew-resize"
-                    style={{
-                      left: clip.start * pps,
-                      top: RULER_H + WORDBAR_H + 4,
-                      bottom: 4,
-                      opacity: selected ? 1 : 0.7,
-                    }}
-                    title={t("timeline.trimStart")}
-                  >
-                    <div
-                      className={`h-full w-1 rounded-full transition-all duration-150 ${
-                        selected
-                          ? "bg-indigo-500 shadow-[0_0_0_3px_rgba(99,102,241,0.2)]"
-                          : "bg-indigo-400/80"
-                      }`}
-                    />
-                  </div>
-                  <div
-                    data-tl-interactive
-                    onPointerDown={(e) => startTrimDrag(e, clip, "out")}
-                    className="tl-trim-handle absolute z-[6] -translate-x-1/2 cursor-ew-resize"
-                    style={{
-                      left: clip.end * pps,
-                      top: RULER_H + WORDBAR_H + 4,
-                      bottom: 4,
-                      opacity: selected ? 1 : 0.7,
-                    }}
-                    title={t("timeline.trimEnd")}
-                  >
-                    <div
-                      className={`h-full w-1 rounded-full transition-all duration-150 ${
-                        selected
-                          ? "bg-indigo-500 shadow-[0_0_0_3px_rgba(99,102,241,0.2)]"
-                          : "bg-indigo-400/80"
-                      }`}
-                    />
-                  </div>
-                  {selected && (
-                    <div
-                      className="pointer-events-none absolute z-[4] rounded-sm ring-1 ring-indigo-400/55 dark:ring-indigo-300/50"
-                      style={{
-                        left: clip.start * pps,
-                        width: Math.max(2, (clip.end - clip.start) * pps),
-                        top: RULER_H + WORDBAR_H + SELECTION_INSET,
-                        bottom: SELECTION_INSET,
-                      }}
-                    />
-                  )}
-                </div>
-              );
-            })}
-
-            {/* Wordbar chips */}
-            {visibleWords.map((w) => {
-              const wWidth = Math.max(6, (w.end - w.start) * pps - 1);
-              const hovered = hoveredWordId === w.id;
-              const cutOut = isWordCutOut(w, cuts);
-              const wordSelected = selectedWordIds.includes(w.id);
-              const placeholder = isDisfluencyPlaceholder(w.text);
-              const showWordHandles = showHandles && (hovered || wWidth > 28);
-              return (
-                <div
-                  key={w.id}
-                  data-tl-interactive
-                  className={`tl-word absolute z-[3] flex items-center overflow-hidden rounded-md border text-[10px] leading-none transition-[box-shadow,background-color,border-color] duration-150 ${
-                    cutOut
-                      ? "border-red-200/90 bg-red-50/95 text-red-400 line-through dark:border-red-900/90 dark:bg-red-950/60 dark:text-red-400"
-                      : wordSelected
-                        ? "border-indigo-300 bg-indigo-100/70 text-zinc-800 dark:border-indigo-500/60 dark:bg-indigo-950/50 dark:text-zinc-100"
-                        : placeholder
-                          ? hovered
-                            ? "border-amber-300/90 bg-amber-50 text-amber-800 shadow-sm shadow-amber-500/10 dark:border-amber-700/80 dark:bg-amber-950/50 dark:text-amber-300"
-                            : "border-amber-200/90 bg-amber-50/90 text-amber-700/90 dark:border-amber-800/80 dark:bg-amber-950/40 dark:text-amber-400/90"
-                          : hovered
-                            ? "border-neutral-300 bg-white text-zinc-700 shadow-sm shadow-neutral-500/10 dark:border-neutral-600 dark:bg-zinc-800 dark:text-zinc-200 dark:shadow-black/20"
-                            : "border-zinc-200/90 bg-white/95 text-zinc-600 dark:border-zinc-700/90 dark:bg-zinc-800/95 dark:text-zinc-300"
-                  } ${wordSelected ? "ring-1 ring-indigo-400/80" : ""}`}
-                  style={{
-                    left: w.start * pps,
-                    top: RULER_H + 5,
-                    width: wWidth,
-                    height: WORDBAR_H - 10,
-                  }}
-                  title={
-                    placeholder
-                      ? showHandles
-                        ? t("timeline.hesitationAdjust")
-                        : t("timeline.hesitationCut")
-                      : showHandles
-                        ? t("timeline.dragTiming", { word: w.text })
-                        : w.text
-                  }
-                  onPointerEnter={() => setHoveredWordId(w.id)}
-                  onPointerLeave={() =>
-                    setHoveredWordId((id) => (id === w.id ? null : id))
-                  }
-                  onPointerDown={(e) => {
-                    // Clicking the chip body seeks to word start (not a bound drag)
-                    if ((e.target as HTMLElement).dataset.edge) return;
-                    e.stopPropagation();
-                    seekTo(w.start);
-                    const store = useEditorStore.getState();
-                    // Select the word (the transcript mirrors this). Kept words
-                    // also select their clip; cut-out words select the cut so
-                    // Delete / Restore can bring them back.
-                    store.setSelectedWords([w.id]);
-                    if (cutOut) {
-                      const cut = cutRangeAt(w.start + (w.end - w.start) / 2, cuts);
-                      const cutIdx = cut
-                        ? cuts.findIndex(
-                            (c) =>
-                              Math.abs(c.start - cut.start) < 1e-4 &&
-                              Math.abs(c.end - cut.end) < 1e-4
-                          )
-                        : -1;
-                      if (cutIdx >= 0) store.setSelectedCutIndex(cutIdx);
-                      else {
-                        store.setSelectedCutIndex(null);
-                        store.setSelectedClipIndex(null);
-                      }
-                    } else {
-                      const clip = clips.find(
-                        (c) => w.start >= c.start && w.start < c.end
-                      );
-                      store.setSelectedClipIndex(clip?.index ?? null);
-                      store.setSelectedCutIndex(null);
-                    }
-                  }}
-                >
-                  <span className="pointer-events-none min-w-0 flex-1 truncate px-1.5">
-                    {w.text}
-                  </span>
-                  {showWordHandles && (
-                    <>
-                      <span
-                        data-edge="start"
-                        data-tl-interactive
-                        onPointerDown={(e) => startWordDrag(e, w, "start")}
-                        className="tl-word-handle absolute inset-y-0 left-0 z-10 w-1.5 cursor-ew-resize"
-                      >
-                        <span
-                          className={`absolute inset-y-1 left-0 w-0.5 rounded-full transition-all duration-150 ${
-                            cutOut
-                              ? "bg-red-400/70"
-                              : hovered
-                                ? "bg-neutral-500 opacity-100 dark:bg-neutral-300"
-                                : "bg-zinc-300 opacity-0 group-hover:opacity-100 dark:bg-zinc-600"
-                          }`}
-                          style={{ opacity: hovered ? 1 : 0.55 }}
-                        />
-                      </span>
-                      <span
-                        data-edge="end"
-                        data-tl-interactive
-                        onPointerDown={(e) => startWordDrag(e, w, "end")}
-                        className="tl-word-handle absolute inset-y-0 right-0 z-10 w-1.5 cursor-ew-resize"
-                      >
-                        <span
-                          className={`absolute inset-y-1 right-0 w-0.5 rounded-full transition-all duration-150 ${
-                            cutOut
-                              ? "bg-red-400/70"
-                              : hovered
-                                ? "bg-neutral-500 opacity-100 dark:bg-neutral-300"
-                                : "bg-zinc-300 opacity-0 group-hover:opacity-100 dark:bg-zinc-600"
-                          }`}
-                          style={{ opacity: hovered ? 1 : 0.55 }}
-                        />
-                      </span>
-                    </>
-                  )}
-                </div>
-              );
-            })}
+            <TimelineWordChips
+              scale={scale}
+              scrollLeft={scrollLeft}
+              width={width}
+              cuts={cuts}
+              showHandles={pps >= HANDLE_VIS_PPS}
+              onEdgeDown={pointer.startWordDrag}
+              onChipDown={pointer.startChipPress}
+            />
+            <TimelineRange scale={scale} ghost={pointer.ghost} onEdgeDown={pointer.startRangeEdge} />
+            <TimelineMarkers scale={scale} onMarkerDown={pointer.startMarkerDrag} onReveal={reveal} />
+            <TimelineMenuPreview preview={preview} scale={scale} clips={clips} sceneBoundaries={sceneBoundaries} />
           </div>
         </div>
 
@@ -708,6 +324,7 @@ export default function Timeline() {
           </div>
         )}
       </div>
+      {menu && <TimelineContextMenu menu={menu} onClose={closeMenu} onPreview={setPreview} onRefresh={refreshMenu} />}
     </footer>
   );
 }

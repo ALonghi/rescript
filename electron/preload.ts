@@ -201,6 +201,14 @@ contextBridge.exposeInMainWorld("rescriptDesktop", {
     );
   },
   /**
+   * What this page tells the menus: where its keys go, Edit › Undo and Redo's
+   * steps, which Clip items would act and their keys (the main process
+   * checks it all, electron/menu.ts `parsePageMenuState`).
+   */
+  setMenuState: (state: unknown) => {
+    ipcRenderer.send("menu:state", state);
+  },
+  /**
    * Report which project this window is editing (null on the home screen), so
    * the main process can title the window and route "open project X" to the
    * window that already has it.

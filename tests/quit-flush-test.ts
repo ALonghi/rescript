@@ -54,7 +54,7 @@ async function main() {
         return true;
       },
       () => (quits += 1),
-      () => false
+      async () => false
     );
     assert((await quitFlush.flush()) === true, "the install may go ahead");
     await quitFlush.flush();
@@ -70,7 +70,7 @@ async function main() {
     const quitFlush = createQuitFlush(
       () => new Promise<boolean>((resolve) => (finishFlush = () => resolve(true))),
       () => (quits += 1),
-      () => false
+      async () => false
     );
     const saving = quitFlush.flush();
     assert(quitFlush.beforeQuit() === false, "held while saving");
@@ -86,7 +86,7 @@ async function main() {
     const quitFlush = createQuitFlush(
       () => Promise.reject(new Error("renderer crashed")),
       () => (quits += 1),
-      () => false
+      async () => false
     );
     assert(quitFlush.beforeQuit() === false, "held");
     await tick();
@@ -107,7 +107,7 @@ async function main() {
         return false;
       },
       () => (quits += 1),
-      () => {
+      async () => {
         asked += 1;
         return answer;
       }
@@ -132,13 +132,64 @@ async function main() {
     const quitFlush = createQuitFlush(
       async () => false,
       () => {},
-      () => answer
+      async () => answer
     );
     assert((await quitFlush.flush()) === false, "no install while the user stays");
     assert(quitFlush.beforeQuit() === false, "nor a quit without asking again");
     answer = true;
     await tick();
     assert((await quitFlush.flush()) === true, "installs once they agree");
+  }
+
+  {
+    // The question doesn't hold up the app (it isn't a modal box): while it's
+    // up, another quit, or the updater's install, waits for the same answer.
+    let asked = 0;
+    let quits = 0;
+    let answer: (quit: boolean) => void = () => {};
+    const quitFlush = createQuitFlush(
+      async () => false,
+      () => (quits += 1),
+      () => {
+        asked += 1;
+        return new Promise<boolean>((resolve) => (answer = resolve));
+      }
+    );
+    assert(quitFlush.beforeQuit() === false, "held");
+    await tick();
+    assert(asked === 1, "asked");
+    assert(quitFlush.beforeQuit() === false, "a second quit is held too");
+    const install = quitFlush.flush();
+    await tick();
+    assert(asked === 1, "and nobody is asked twice");
+    answer(true);
+    assert((await install) === true, "the install has the answer");
+    await tick();
+    assert(quits === 1, "the quit resumes once");
+    assert(quitFlush.beforeQuit() === true, "and goes through");
+  }
+
+  {
+    // A question that can't be put (the box failed): the edits are kept, and
+    // the next quit tries again. Nothing rejects.
+    let asked = 0;
+    let quits = 0;
+    let fails = true;
+    const quitFlush = createQuitFlush(
+      async () => false,
+      () => (quits += 1),
+      () => {
+        asked += 1;
+        if (asked === 1) throw new Error("no box at all");
+        return fails ? Promise.reject(new Error("the box failed")) : Promise.resolve(true);
+      }
+    );
+    assert((await quitFlush.flush()) === false, "thrown: staying");
+    assert((await quitFlush.flush()) === false, "rejected: staying");
+    fails = false;
+    assert(quitFlush.beforeQuit() === false, "the next quit is held");
+    await tick();
+    assert(asked === 3 && quits === 1, "asked again, and quits");
   }
 
   // ── Collecting answers ────────────────────────────────────────────────────

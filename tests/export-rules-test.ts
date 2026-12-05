@@ -1,7 +1,8 @@
 /**
  * The Export dialog's decisions (components/exportDialog/exportRules.ts):
  * which tab an audio-only, silent or wordless project falls back to, how the
- * rendered file is named, and which view focus follows.
+ * rendered file is named, which exports write the chapters, and which view
+ * focus follows.
  * Run: bun tests/export-rules-test.ts
  */
 import {
@@ -9,6 +10,7 @@ import {
   exportView,
   mediaExportFileName,
   resolveExportTab,
+  writesChapters,
   type ExportProject,
   type ExportTab,
 } from "../components/exportDialog/exportRules";
@@ -29,6 +31,11 @@ const silentVideo: ExportProject = { isAudioProject: false, hasAudioTrack: false
 assert(resolveExportTab("audio", silentVideo) === "video", "no sound: back to video");
 assert(resolveExportTab("transcript", silentVideo) === "video", "no words: back to video");
 
+// Chapters need markers; without them, the media tab the project has.
+assert(resolveExportTab("chapters", { ...video, hasChapters: true }) === "chapters", "markers: chapters");
+assert(resolveExportTab("chapters", video) === "video", "no markers: video");
+assert(resolveExportTab("chapters", audio) === "audio", "no markers, audio project: audio");
+
 const silentAudio: ExportProject = { isAudioProject: true, hasAudioTrack: false, hasWords: false };
 assert(resolveExportTab("audio", silentAudio) === "timeline", "audio project without sound: timeline");
 assert(resolveExportTab("transcript", silentAudio) === "timeline", "no words, no sound: timeline");
@@ -45,6 +52,15 @@ const formats = { video: "mp4", audio: "m4a" } as const;
 assert(mediaExportFileName("talk", "video", formats) === "talk.edited.mp4", "video file");
 assert(mediaExportFileName("talk", "video", { ...formats, video: "webm" }) === "talk.edited.webm", "webm");
 assert(mediaExportFileName("talk", "audio", { ...formats, audio: "wav" }) === "talk.edited.wav", "audio file");
+
+// The Chapters count shows only where the markers go: rendered media (not WAV), and timeline formats with markers.
+const chaptersOn = (tab: ExportTab, audio: "m4a" | "wav", timeline: Parameters<typeof writesChapters>[1]["timeline"]) =>
+  writesChapters(tab, { audio, timeline });
+assert(chaptersOn("video", "wav", "aaf"), "video: chapters");
+assert(chaptersOn("audio", "m4a", "aaf") && !chaptersOn("audio", "wav", "resolve"), "audio: not in WAV");
+for (const f of ["resolve", "premiere", "fcpx", "reaper", "aaf", "blender"] as const) assert(chaptersOn("timeline", "m4a", f), `${f}: markers`);
+assert(!chaptersOn("timeline", "m4a", "samplitude"), "samplitude: no markers");
+assert(!chaptersOn("transcript", "m4a", "resolve") && !chaptersOn("chapters", "m4a", "resolve"), "no media: no count");
 
 assert(exportView({ exporting: false, hasResult: false }) === "options", "nothing rendered yet: the options");
 assert(exportView({ exporting: true, hasResult: false }) === "rendering", "rendering: its progress");

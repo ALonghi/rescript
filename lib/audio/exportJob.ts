@@ -18,11 +18,12 @@
  *
  * Dependency-free (compiled into the Electron main process).
  */
-import { buildLoudnessMeasure, type ExportPlan } from "../exportArgs";
+import { buildLoudnessMeasure, type ExportPlan, type HeldRange } from "../exportArgs";
 import type { CleanupStage } from "./cleanupStage";
 import { renderGainSamples, ENVELOPE_RATE, type GainCurve } from "./envelope";
 import {
   FALLBACK_AUDIO_STREAM,
+  holdsWantTone,
   parseAudioStream,
   UNPROCESSED_AUDIO,
   type AudioGraph,
@@ -73,19 +74,36 @@ export interface PreparedAudio {
 }
 
 /**
+ * Whether `request` works on the recording's sound: gain (the curve, the
+ * loudness target), clean-up that reworks it (centring, noise reduction,
+ * clarity) or a fill over its mutes. Only then is the edit measured and
+ * peak-limited (`AudioGraph.limit`). Room tone looped into the pauses alone
+ * isn't: it's the recording's own background, at the level of the media
+ * around each pause, far under its speech, and leaves every other sample as
+ * a plain cut has it.
+ */
+function worksOnSound(request: AudioRequest): boolean {
+  const { curve, loudnessTarget, cleanup, fill } = request;
+  const reworks = !!cleanup && (cleanup.centreFrom !== undefined || !!cleanup.denoise || !!cleanup.clarity);
+  return !!curve || loudnessTarget !== undefined || reworks || !!fill?.roomTone || !!fill?.bleep;
+}
+
+/**
  * Work out the export's {@link AudioGraph}. `measureShare` is how much of the
  * progress bar measuring gets (cheap next to a video encode, less so next to
  * an audio one). Throws when a measuring pass fails.
  */
 export async function prepareAudioGraph(
   request: AudioRequest | undefined,
-  keepRanges: ReadonlyArray<{ start: number; end: number }>,
+  keepRanges: ReadonlyArray<HeldRange>,
   ports: AudioJobPorts,
   { measureShare, onProgress }: { measureShare: number; onProgress: (ratio: number) => void }
 ): Promise<PreparedAudio> {
   const fill = request?.fill ?? {};
-  const cleans = Boolean(request?.cleanup || fill.roomTone || fill.bleep);
-  if (!request || (!request.curve && request.loudnessTarget === undefined && !cleans)) {
+  const works = !!request && worksOnSound(request);
+  // Pauses play room tone looped from the noise sample, when there's one.
+  const holdTone = holdsWantTone(keepRanges) && !!request?.cleanup?.sample;
+  if (!request || (!works && !holdTone)) {
     return { graph: UNPROCESSED_AUDIO, progressStart: 0 };
   }
   const ranges = [...keepRanges];
@@ -100,16 +118,18 @@ export async function prepareAudioGraph(
   let envelope: AudioGraph["envelope"] = null;
   if (request.curve) envelope = { path: (await write(request.curve))!, stream };
   // Clean-up sits on the base graph, so both measuring passes and the render include it.
-  const cleanup: CleanupStage | null = cleans
-    ? {
-        request: request.cleanup ?? {},
-        sourcePath: ports.sourcePath,
-        stream,
-        roomToneEnvelope: await write(fill.roomTone),
-        // The tone is ffmpeg's `sine`, whose own peak is 1/8.
-        bleepEnvelope: await write(fill.bleep, 1 / FFMPEG_SINE_AMPLITUDE),
-      }
-    : null;
+  const cleanup: CleanupStage | null =
+    request.cleanup || fill.roomTone || fill.bleep
+      ? {
+          request: request.cleanup ?? {},
+          sourcePath: ports.sourcePath,
+          stream,
+          roomToneEnvelope: await write(fill.roomTone),
+          // The tone is ffmpeg's `sine`, whose own peak is 1/8.
+          bleepEnvelope: await write(fill.bleep, 1 / FFMPEG_SINE_AMPLITUDE),
+          holdTone,
+        }
+      : null;
   const base: AudioGraph = {
     sampleRate: stream.convert ? 48000 : stream.sampleRate,
     channels: stream.convert ? 2 : stream.channels,
@@ -117,16 +137,20 @@ export async function prepareAudioGraph(
     envelope,
     cleanup,
     gainDb: 0,
-    limit: true,
+    limit: works,
     oversample: false,
   };
+  // Room tone in the pauses and nothing else: no gain to find, nothing to limit.
+  if (!works) return { graph: base, progressStart: 0 };
 
   // Pass 1: loudness and sample peak of the processed edit, before gain.
   // With a target a second pass may follow, so this one takes less of the bar.
   const target = request.loudnessTarget;
   const firstShare = target === undefined ? measureShare : measureShare * FIRST_PASS_SHARE;
+  // An edit that plays the source out of order reads it again (lib/exportReaders.ts).
+  const sources = { sourcePath: ports.sourcePath };
   const first = readEbur128(
-    await ports.measure(buildLoudnessMeasure(ranges, base), (r) => onProgress(r * firstShare)),
+    await ports.measure(buildLoudnessMeasure(ranges, base, [], sources), (r) => onProgress(r * firstShare)),
     MEASURE_INSTANCE
   );
   let gainDb = target === undefined ? 0 : loudnessGainDb(first.lufs, target);
@@ -142,7 +166,7 @@ export async function prepareAudioGraph(
   const graph: AudioGraph = { ...base, oversample: true };
   if (target !== undefined && first.lufs !== null) {
     const trials = [gainDb, gainDb + TRIAL_STEP_DB];
-    const log = await ports.measure(buildLoudnessMeasure(ranges, graph, trials), (r) =>
+    const log = await ports.measure(buildLoudnessMeasure(ranges, graph, trials, sources), (r) =>
       onProgress(firstShare + r * (measureShare - firstShare))
     );
     gainDb = limitedGainDb(

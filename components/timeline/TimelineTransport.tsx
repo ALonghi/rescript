@@ -2,17 +2,19 @@
 
 import { useCallback, useMemo } from "react";
 import { ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
-import { formatTime, getEditedDuration, originalToEdited } from "@/lib/edits";
+import { formatTime, getEditedDuration } from "@/lib/edits";
+import { selectPlayheadEdited, selectSequence } from "@/lib/editPlan";
 import { useEditorStore } from "@/lib/store";
 import type { TimeRange } from "@/lib/types";
 import { useI18n } from "../I18nProvider";
 import PlaybackSpeedControl from "../PlaybackSpeedControl";
+import { skipPlayhead } from "./clipActions";
 
 /**
- * The timeline's transport: play/pause between 5-second skips, with the
- * playback speed beside them, and the time readout (`TimelineTime`). The
- * header places them; the transport reads and drives playback through the
- * store.
+ * The timeline's transport: play/pause between 5-second skips through the
+ * edit (`skipPlayhead`), with the playback speed beside them, and the time
+ * readout (`TimelineTime`). The header places them; the transport reads and
+ * drives playback through the store.
  */
 export default function TimelineTransport({ ready }: { ready: boolean }) {
   const { t } = useI18n();
@@ -23,11 +25,8 @@ export default function TimelineTransport({ ready }: { ready: boolean }) {
   }, []);
 
   const skip = useCallback((delta: number) => {
-    const { videoEl, setCurrentTime } = useEditorStore.getState();
-    if (!videoEl) return;
-    const next = Math.min(Math.max(0, videoEl.currentTime + delta), videoEl.duration);
-    videoEl.currentTime = next;
-    setCurrentTime(next);
+    const s = useEditorStore.getState();
+    if (s.videoEl) skipPlayhead(s, delta);
   }, []);
 
   // Speed hangs off the cluster's left edge, the way podcast players seat it,
@@ -73,36 +72,32 @@ export default function TimelineTransport({ ready }: { ready: boolean }) {
 }
 
 /**
- * Where the playhead is in the edit, out of how long the edit runs, and
- * (from `sm` up) how much the cuts take out, as edited time.
+ * Where the playhead is in the edit (pauses included), out of how long the
+ * edit runs, and (from `sm` up) how much the cuts take out, as edited time.
  */
-export function TimelineTime({
-  currentTime,
-  cuts,
-  duration,
-}: {
-  currentTime: number;
-  cuts: TimeRange[];
-  duration: number;
-}) {
+export function TimelineTime({ cuts, duration }: { cuts: TimeRange[]; duration: number }) {
   const { t } = useI18n();
-  const editedDuration = useMemo(() => getEditedDuration(cuts, duration), [cuts, duration]);
-  const trimmed = duration - editedDuration;
+  const now = useEditorStore(selectPlayheadEdited);
+  const total = useEditorStore((s) => selectSequence(s).length);
+  const kept = useMemo(() => getEditedDuration(cuts, duration), [cuts, duration]);
+  const trimmed = duration - kept;
+  // Shown once the cuts add up to something it can read (not −0:00.0).
+  const removed = formatTime(trimmed);
   return (
     <>
       <span className="shrink-0 text-[11px] font-mono tabular-nums leading-none text-zinc-900 dark:text-zinc-100">
-        {formatTime(originalToEdited(currentTime, cuts))}
-        <span className="text-zinc-400 dark:text-zinc-500"> / {formatTime(editedDuration)}</span>
+        {formatTime(now)}
+        <span className="text-zinc-400 dark:text-zinc-500"> / {formatTime(total)}</span>
       </span>
-      {trimmed > 0.01 && (
+      {removed !== formatTime(0) && (
         <span
           title={t("timeline.removed", {
-            trimmed: formatTime(trimmed),
+            trimmed: removed,
             duration: formatTime(duration),
           })}
           className="hidden sm:inline-block shrink-0 font-mono rounded-sm bg-red-50 px-1.5 py-0.5 text-[10px] font-medium tabular-nums leading-none text-red-600 dark:bg-red-950/40 dark:text-red-400"
         >
-          −{formatTime(trimmed)}
+          −{removed}
         </span>
       )}
     </>

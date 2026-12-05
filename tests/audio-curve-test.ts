@@ -6,6 +6,7 @@
  */
 import {
   applyVolumeChange,
+  MAX_VOLUME_REGIONS,
   normalizeVolumeRegions,
   REGION_EDGE_PAD_S,
   selectionSpans,
@@ -37,8 +38,10 @@ import { ENVELOPE_PAD_S, prepareAudioGraph, renderProgress } from "../lib/audio/
 import { limitedGainDb } from "../lib/audio/loudness";
 import { encodeFloatWav } from "../lib/audio/wav";
 import { compressorMakeupDb, PREVIEW_LIMITER } from "../lib/audio/previewGain";
-import { buildLoudnessMeasure, parseExportRequest, type ExportPlan } from "../lib/exportArgs";
+import { buildLoudnessMeasure, type ExportPlan } from "../lib/exportArgs";
+import { parseExportRequest } from "../lib/exportRequest";
 import { beginGestureEdit, commitEdit, endGestureEdit, redoEdit, undoEdit, type HistoryState } from "../lib/store/history";
+import { audioStateFromProject } from "../lib/store/audioSlice";
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(msg);
@@ -111,6 +114,90 @@ async function main() {
     assert(n[0].end === 1 && n[1].muted && n[1].gainDb === -24, "later entry wins the overlap, gain clamped");
     assert(n[0].id !== n[1].id, "ids made unique");
     assert(normalizeVolumeRegions(undefined).length === 0, "older projects have none");
+    const split = normalizeVolumeRegions([
+      { id: 4, start: 0, end: 10, gainDb: -6, muted: false },
+      { id: 8, start: 4, end: 6, gainDb: 0, muted: true },
+      { id: 2, start: 20, end: 21, gainDb: 3, muted: false },
+      { id: 3, start: 30, end: 30 + 1e-7, gainDb: 3, muted: false },
+      { id: 6, start: 40, end: 42, gainDb: 3, muted: false },
+      { id: 7, start: 41, end: 42 - 1e-7, gainDb: 0, muted: true },
+    ]);
+    const shape = split.map((r) => [r.id, r.start, r.end]);
+    assert(
+      JSON.stringify(shape) === JSON.stringify([[4, 0, 4], [8, 4, 6], [9, 6, 10], [2, 20, 21], [3, 30, 30 + 1e-7], [6, 40, 41], [7, 41, 42 - 1e-7]]),
+      `saved ids stay, a split's far part numbers on, a tiny entry stays, a sliver goes: ${JSON.stringify(shape)}`
+    );
+  }
+
+  // Read as if set one after the other: every point has the level of the
+  // last entry over it. Checked against that rule on random hand-made lists
+  // with shared ends, repeated levels, duplicate, bad and huge ids.
+  {
+    let seed = 12345;
+    const rand = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32;
+    const pick = <T,>(items: readonly T[]): T => items[Math.floor(rand() * items.length)];
+    const ids: unknown[] = [1, 2, 3, 3, 7, 0, -4, "5", 2 ** 60, Number.MAX_SAFE_INTEGER];
+    const levels = [{ gainDb: -6, muted: false }, { gainDb: 3, muted: false }, { gainDb: 0, muted: true }, { gainDb: 0, muted: true, bleep: true }];
+    const level = (r: { gainDb: number; muted: boolean; bleep?: boolean } | undefined) =>
+      !r ? "none" : r.muted ? (r.bleep ? "bleep" : "mute") : `${r.gainDb} dB`;
+    for (let trial = 0; trial < 400; trial++) {
+      const raw = Array.from({ length: 1 + Math.floor(rand() * 12) }, () => {
+        const start = Math.floor(rand() * 40) / 4;
+        return { id: pick(ids), start, end: start + (1 + Math.floor(rand() * 12)) / 4, ...pick(levels) };
+      });
+      const n = normalizeVolumeRegions(raw);
+      for (let t = 1 / 16; t < 14; t += 1 / 8) {
+        const want = level(raw.filter((r) => r.start <= t && t < r.end).at(-1));
+        const got = level(n.find((r) => r.start <= t && t < r.end));
+        assert(got === want, `trial ${trial} at ${t}: ${got}, set in order ${want}`);
+      }
+      n.forEach((r, i) => {
+        const prev = n[i - 1];
+        assert(!prev || r.start >= prev.end, "in time order, no overlaps");
+        assert(!prev || r.start > prev.end || level(r) !== level(prev), "touching ones at one level joined");
+        assert(Number.isSafeInteger(r.id) && r.id > 0 && r.id < 100, "ids number on from the saved ones, never from a huge one");
+      });
+      assert(new Set(n.map((r) => r.id)).size === n.length, "ids unique");
+      assert(JSON.stringify(normalizeVolumeRegions(n)) === JSON.stringify(n), "reading them again changes nothing");
+    }
+  }
+
+  // A hand-made file with any number of regions opens at once. Before the
+  // cap and the one-pass overlap resolution, 100,000 regions apart took 93 s
+  // and 10,000 nested ones 3.9 s. The first MAX_VOLUME_REGIONS entries are
+  // read and the first MAX_VOLUME_REGIONS regions in time kept, the same way
+  // every time; touching ones at one level are joined rather than dropped.
+  {
+    const BUDGET_MS = 1000;
+    const many = (n: number, f: (i: number) => object) => Array.from({ length: n }, (_, i) => f(i));
+    const timed = (raw: unknown[], what: string) => {
+      const t0 = performance.now();
+      const out = normalizeVolumeRegions(raw);
+      const ms = performance.now() - t0;
+      assert(ms < BUDGET_MS, `${what}: ${ms.toFixed(0)} ms`);
+      console.log(`  normalizeVolumeRegions, ${what}: ${ms.toFixed(1)} ms`);
+      return out;
+    };
+    const apart = many(100_000, (i) => ({ id: i + 1, start: i * 0.1, end: i * 0.1 + 0.05, gainDb: -6, muted: false }));
+    const a = timed(apart, "100,000 apart");
+    assert(a.length === MAX_VOLUME_REGIONS && a.at(-1)!.id === MAX_VOLUME_REGIONS, "the first ones in the file, as saved");
+    assert(JSON.stringify(normalizeVolumeRegions(apart)) === JSON.stringify(a), "the same every time");
+    // One long mute cut up by changes inside it: twice the pieces; the earliest kept.
+    const cutUp = [{ id: 1, start: 0, end: 1e6, gainDb: 0, muted: true }, ...many(99_999, (i) => ({ id: i + 2, start: i * 10 + 1, end: i * 10 + 2, gainDb: -6, muted: false }))];
+    const c = timed(cutUp, "100,000, one mute cut up");
+    assert(c.length === MAX_VOLUME_REGIONS && c.every((r, i) => i === 0 || r.start >= c[i - 1].end), "capped to the earliest, in order");
+    assert(c[0].muted && c[0].end === 1 && c[1].gainDb === -6 && c[2].muted && c[2].id === MAX_VOLUME_REGIONS + 1, "the mute's pieces around the changes");
+    const touching = timed(many(100_000, (i) => ({ id: i + 1, start: i / 4, end: (i + 1) / 4, gainDb: -6, muted: false })), "100,000 touching");
+    assert(touching.length === 1 && touching[0].end === MAX_VOLUME_REGIONS / 4, "joined into one");
+    const nested = timed(many(MAX_VOLUME_REGIONS, (i) => ({ id: i + 1, start: i / 1000, end: 1000 - i / 1000, gainDb: (i % 7) - 3, muted: false })), "10,000 nested");
+    const inner = nested.at(-1)!;
+    assert(
+      nested.length === MAX_VOLUME_REGIONS && nested[0].id === 1 && inner.id === MAX_VOLUME_REGIONS && inner.end === 1000 - (MAX_VOLUME_REGIONS - 1) / 1000,
+      "nested: each one's near part up to the innermost, whole; the far parts are past the cap"
+    );
+    // Opening a project reads them through the audio slice (lib/store.ts `openProject`).
+    const opened = audioStateFromProject({ volumeRegions: apart });
+    assert(opened.volumeRegions.length === MAX_VOLUME_REGIONS && opened.nextVolumeRegionId === MAX_VOLUME_REGIONS + 1, "opened capped, new ids after them");
   }
 
   // The region curve: ramps centred on the edges, unity between.
@@ -194,8 +281,9 @@ async function main() {
     const parts = audioSegmentParts([{ start: 0, end: 1 }, { start: 2, end: 3.5 }], graph);
     assert(parts[0] === "[1:a]aresample=44100,pan=2c|c0=c0|c1=c0[env]", parts[0]);
     assert(parts[1] === "[0:a][env]amultiply[lev]", parts[1]);
-    assert(parts[2] === "[lev]asplit=2[seg0][seg1]", parts[2]);
-    assert(parts[3].startsWith("[seg0]atrim=start=0.000:end=1.000,asetpts=PTS-STARTPTS,afade=t=in"), parts[3]);
+    // Shared by the ranges' trims in second-long chunks; each range held to its own length.
+    assert(parts[2] === "[lev]asetnsamples=n=48000:p=0,asplit=2[seg0][seg1]", parts[2]);
+    assert(parts[3].startsWith("[seg0]atrim=start=0.000:end=1.000,apad=whole_dur=1.0000,asetpts=N/SR/TB,afade=t=in"), parts[3]);
     assert(parts[4].includes("afade=t=out:st=1.4950:d=0.0050[a1]"), parts[4]);
     const single = audioSegmentParts([{ start: 0, end: 1 }], graph);
     assert(single[1] === "[0:a][env]amultiply[lev]" && single[2].startsWith("[lev]atrim"), "one range needs no split");
@@ -335,8 +423,8 @@ async function main() {
   // Undo history covers volume regions.
   {
     const region: VolumeRegion = { id: 1, start: 0, end: 1, gainDb: 0, muted: true };
-    let s: HistoryState = { words: [], speakers: [], manualCuts: [], sceneBoundaries: [], volumeRegions: [], past: [], future: [], gestureActive: false };
-    s = { ...s, ...commitEdit(s, { volumeRegions: [region] }) };
+    let s: HistoryState = { words: [], speakers: [], manualCuts: [], sceneBoundaries: [], volumeRegions: [], insertions: [], speedRegions: [], markers: [], past: [], future: [], gestureActive: false };
+    s = { ...s, ...commitEdit(s, { volumeRegions: [region] }, "history.mute") };
     assert(s.past.length === 1 && s.volumeRegions.length === 1, "commit pushes an undo entry");
     s = { ...s, ...undoEdit(s)! };
     assert(s.volumeRegions.length === 0 && s.future.length === 1, "undo restores regions");
@@ -345,9 +433,9 @@ async function main() {
     assert(undoEdit({ ...s, past: [] }) === null && redoEdit(s) === null, "nothing to undo / redo");
     const before = s.volumeRegions;
     s = { ...s, ...beginGestureEdit(s)! };
-    s = { ...s, ...commitEdit(s, { volumeRegions: [] }) };
+    s = { ...s, ...commitEdit(s, { volumeRegions: [] }, "history.volume") };
     assert(s.past.length === 2, "edits during a gesture share its one undo entry");
-    s = { ...s, ...commitEdit(s, { volumeRegions: before }) };
+    s = { ...s, ...commitEdit(s, { volumeRegions: before }, "history.volume") };
     const ended = endGestureEdit(s)!;
     assert(!ended.changed && ended.update.past?.length === 1, "a gesture that ends where it began leaves no undo entry");
   }

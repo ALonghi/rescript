@@ -6,7 +6,10 @@ import {
   wrapCueLines,
   type Cue,
 } from "./captionCues";
-import { getCutRanges, originalToEdited } from "./edits";
+import { getCutRanges } from "./edits";
+import type { PlacedInsertion } from "./insertions";
+import { playedWords } from "./playedWords";
+import type { RateMap } from "./speed";
 import { speakerLabel, speakersFromWords } from "./speakers";
 import { groupWordsBySpeaker } from "./transcript";
 import type { SpeakerInfo, TimeRange, Word } from "./types";
@@ -34,6 +37,14 @@ export interface SerializeOptions {
    * times match the media export. Falls back to word-derived cuts when omitted.
    */
   cuts?: TimeRange[];
+  /**
+   * Pauses and copies added to the edit, placed against those cuts
+   * (`placeInsertions`): they push everything after them later, as in the
+   * exported media, and a copy's words are written again where it plays.
+   */
+  pauses?: readonly PlacedInsertion[];
+  /** The edit's speed (lib/speed.ts), which the words' times follow. */
+  rates?: RateMap;
   /** Named speakers for labels in captions / documents / JSON. */
   speakers?: SpeakerInfo[];
   /** Prefix each speaker turn with its start time (document formats only). */
@@ -323,13 +334,10 @@ function prepareCaptionWords(
     getCutRanges(words, duration > 0 ? duration : Infinity);
 
   const kept = words.filter((w) => isWordKept(w, cuts));
-  if (!editedTimeline || kept.length === 0 || cuts.length === 0) return kept;
-
-  return kept.map((w) => ({
-    ...w,
-    start: originalToEdited(w.start, cuts),
-    end: originalToEdited(w.end, cuts),
-  }));
+  const pauses = options.pauses ?? [];
+  if (!editedTimeline || (cuts.length === 0 && pauses.length === 0 && !options.rates?.any)) return kept;
+  // Heard order, edited times; a copy's words again where it plays.
+  return playedWords(words, cuts, { pauses, rates: options.rates }).map((p) => ({ ...p.word, start: p.start, end: p.end }));
 }
 
 /** Keep words that are not deleted and whose midpoint survives the cut list. */

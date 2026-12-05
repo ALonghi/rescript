@@ -12,8 +12,9 @@
  *   down; with nothing to apply the gain just sits at 1.
  * - An `AudioContext` created before a user gesture starts suspended, and a
  *   suspended graph would silence the element. The graph is built and resumed
- *   from the element's `play` event, which follows the click or key press
- *   that started playback.
+ *   where playback starts, inside the click or key press that starts it (a
+ *   pause too, which never plays the element), and on the element's `play`
+ *   event (hooks/usePreviewAudio.ts).
  * - Playback skips cuts by seeking and runs at any speed. Gain is scheduled
  *   a little ahead (in media time ÷ playback rate), dipped to silence just
  *   before a cut and ramped back up after the jump, which is the preview's
@@ -89,7 +90,7 @@ export function previewGraphFor(el: HTMLMediaElement): PreviewGraph | null {
   return graphs.get(el) ?? null;
 }
 
-/** Start (or restart) the audio context; call from a user-initiated `play`. */
+/** Start (or restart) the audio context; call where playback starts, inside the user's gesture. */
 export function resumePreviewAudio(): void {
   if (sharedContext && sharedContext.state !== "running") void sharedContext.resume();
 }
@@ -105,6 +106,14 @@ export interface PreviewFrame {
   inCut: boolean;
   /** Playback just jumped (a cut skip or a seek): fade in from silence. */
   jumped: boolean;
+  /**
+   * Playing a pause the edit adds (the element held on its frame): the room
+   * tone's level through it (0 for silence), and when it ends, where it fades
+   * out: in `endsIn` seconds of real time, at `endsAt` by the player's clock
+   * (performance.now() ms; the same on every tick through the pause). Absent
+   * otherwise.
+   */
+  hold?: { tone: number; endsIn: number; endsAt: number };
 }
 
 /**

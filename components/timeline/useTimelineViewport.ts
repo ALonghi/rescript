@@ -33,16 +33,21 @@ function scrollToShow(px: number, scrollLeft: number, width: number): number | n
  * - following the playhead while playing, until the user pans or zooms,
  *   which hands the window to them until the next play/pause;
  * - `reveal(t)`, which scrolls a time into view the way following does
- *   (for jumping to something off screen).
+ *   (for jumping to something off screen);
+ * - telling those scrolls from the user's own (`onScroll` returns which).
  * Attach `outerRef` to the box the canvas fills, `scrollRef` and `onScroll`
- * to the scroller over it.
+ * to the scroller over it. `duration` is the track's length; `fitDuration`
+ * (default: the same) is what zoom 1 fits, which a drag that lengthens the
+ * track holds still so the scale doesn't shift under the pointer.
  */
 export function useTimelineViewport({
   duration,
+  fitDuration = duration,
   currentTime,
   playing,
 }: {
   duration: number;
+  fitDuration?: number;
   currentTime: number;
   playing: boolean;
 }) {
@@ -53,7 +58,7 @@ export function useTimelineViewport({
   const [scrollLeft, setScrollLeft] = useState(0);
   const [zoom, setZoom] = useState(1);
 
-  const fitPps = duration > 0 && width > 0 ? width / duration : 50;
+  const fitPps = fitDuration > 0 && width > 0 ? width / fitDuration : 50;
   const pps = fitPps * zoom;
   const totalWidth = Math.max(width, duration * pps);
 
@@ -61,12 +66,12 @@ export function useTimelineViewport({
   const ppsRef = useRef(pps);
   const zoomRef = useRef(zoom);
   const widthRef = useRef(width);
-  const durationRef = useRef(duration);
+  const durationRef = useRef(fitDuration);
   useEffect(() => {
     ppsRef.current = pps;
     zoomRef.current = zoom;
     widthRef.current = width;
-    durationRef.current = duration;
+    durationRef.current = fitDuration;
   });
 
   // Scroll position to apply after a wheel-zoom re-renders the track width.
@@ -155,12 +160,14 @@ export function useTimelineViewport({
     setScrollLeft(el.scrollLeft);
   }, [zoom]);
 
-  const onScroll = useCallback((e: UIEvent<HTMLDivElement>) => {
+  /** Mirror a scroll; returns whether it was the user's (not following or `reveal`). */
+  const onScroll = useCallback((e: UIEvent<HTMLDivElement>): boolean => {
     const next = e.currentTarget.scrollLeft;
-    if (autoScrollRef.current == null || Math.abs(next - autoScrollRef.current) > 1)
-      userScrolledRef.current = true;
+    const byUser = autoScrollRef.current == null || Math.abs(next - autoScrollRef.current) > 1;
+    if (byUser) userScrolledRef.current = true;
     autoScrollRef.current = null;
     setScrollLeft(next);
+    return byUser;
   }, []);
 
   return { outerRef, scrollRef, width, height, scrollLeft, zoom, setZoom, pps, totalWidth, onScroll, reveal };

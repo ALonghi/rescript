@@ -1,10 +1,13 @@
 /**
  * What a modal dialog owes the keyboard (components/modalFocus.ts): which
  * controls Tab stops at, and how Tab and Shift+Tab wrap round at the ends so
- * focus never leaves the dialog.
+ * focus never leaves the dialog. And which open dialog has the keyboard
+ * (lib/modalStack.ts): the newest, Escape and focus included, with the
+ * desktop menus told whenever one opens or closes.
  * Run: bun tests/modal-focus-test.ts
  */
 import { tabStops, tabTarget, type TabCandidate } from "../components/modalFocus";
+import { isTopModal, onModalsChange, openModal } from "../lib/modalStack";
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(msg);
@@ -51,5 +54,35 @@ assert(tabTarget(3, 1, false) === null && tabTarget(3, 1, true) === null, "in th
 assert(tabTarget(3, -1, false) === null, "Tab from the dialog itself: the browser moves in to the first");
 assert(tabTarget(1, 0, false) === 0 && tabTarget(1, 0, true) === 0, "a single stop keeps focus");
 assert(tabTarget(0, -1, false) === "stay" && tabTarget(0, -1, true) === "stay", "no stops: focus stays put");
+
+// --- Which dialog has the keyboard ------------------------------------------
+
+{
+  let heard = 0;
+  const stop = onModalsChange(() => heard++);
+  /** How many times the menus have been told (read fresh each time). */
+  const changes = () => heard;
+  const exportDialog = {};
+  const bundleDialog = {};
+  assert(!isTopModal(exportDialog), "none open: none has it");
+  const closeExport = openModal(exportDialog);
+  assert(isTopModal(exportDialog) && changes() === 1, "one open: it has the keyboard, and the menus hear");
+  const closeBundle = openModal(bundleDialog);
+  assert(isTopModal(bundleDialog) && !isTopModal(exportDialog) && changes() === 2, "a second on top: the newest has it");
+  closeBundle();
+  assert(isTopModal(exportDialog) && changes() === 3, "closed: back to the one under it");
+  closeBundle();
+  assert(isTopModal(exportDialog) && changes() === 3, "closing twice changes nothing");
+  // Closing out of order (an older one first) leaves the newest with it.
+  const closeAgain = openModal(bundleDialog);
+  closeExport();
+  assert(isTopModal(bundleDialog) && !isTopModal(exportDialog), "the older one gone: the newest keeps it");
+  closeAgain();
+  assert(!isTopModal(bundleDialog) && changes() === 6, "all closed");
+  stop();
+  const close = openModal({});
+  close();
+  assert(changes() === 6, "unsubscribed: not told");
+}
 
 console.log("ALL MODAL FOCUS TESTS PASSED");

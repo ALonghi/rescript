@@ -26,6 +26,7 @@ async function main() {
   // Edits schedule an autosave, which wants IndexedDB; stub the scheduler.
   const { useEditorStore, registerAutosaveScheduler, selectRetakeSuggestions, RETAKE_PREVIEW_PAD_S } =
     await import("../lib/store");
+  const { frameSeekTime } = await import("../lib/sequencePlayback");
   registerAutosaveScheduler(() => {});
   const store = useEditorStore;
   const visible = () => selectRetakeSuggestions(store.getState());
@@ -133,7 +134,7 @@ async function main() {
   assert(Math.abs(p.start - Math.max(0, target.cutStart - RETAKE_PREVIEW_PAD_S)) < 1e-9, "preview start");
   assert(Math.abs(p.end - (target.keepEnd + RETAKE_PREVIEW_PAD_S)) < 1e-9, "preview end");
   assert(p.skip.length === 1 && p.skip[0].start === target.cutStart && p.skip[0].end === target.keepStart, "skip");
-  assert(media.currentTime === p.start && played === 1, "seeked and playing");
+  assert(media.currentTime === frameSeekTime(p.start) && played === 1, "seeked (on the frame holding its start) and playing");
   assert(store.getState().retakeReview.activeId === target.id, "preview focuses");
   store.getState().stopRetakePreview();
   assert(store.getState().retakePreview === null && paused === 1, "stop pauses");

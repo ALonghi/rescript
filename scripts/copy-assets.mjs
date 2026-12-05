@@ -10,8 +10,8 @@
  *   - assets/caption-fonts -> public/vendor/caption-fonts/ (burned-in caption fonts)
  * Runs automatically on `bun install` (postinstall).
  */
+import { replaceFile, syncRepoAssets } from "./sync-assets.mjs";
 import {
-  cpSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -28,7 +28,7 @@ function copyFfmpegCore(pkgName, dstName) {
   const dst = join(root, "public/vendor", dstName);
   mkdirSync(dst, { recursive: true });
   for (const f of readdirSync(src)) {
-    cpSync(join(src, f), join(dst, f));
+    replaceFile(join(src, f), join(dst, f));
   }
 }
 
@@ -46,7 +46,7 @@ const ffmpegClassDst = join(root, "public/vendor/ffmpeg-class");
 mkdirSync(ffmpegClassDst, { recursive: true });
 for (const f of readdirSync(ffmpegClassSrc)) {
   if (f.endsWith(".js") || f.endsWith(".mjs")) {
-    cpSync(join(ffmpegClassSrc, f), join(ffmpegClassDst, f));
+    replaceFile(join(ffmpegClassSrc, f), join(ffmpegClassDst, f));
   }
 }
 
@@ -54,7 +54,7 @@ function copyOrtWasm(srcDist, dst) {
   mkdirSync(dst, { recursive: true });
   for (const f of readdirSync(srcDist)) {
     if (/^ort-wasm-simd-threaded.*\.(wasm|mjs)$/.test(f)) {
-      cpSync(join(srcDist, f), join(dst, f));
+      replaceFile(join(srcDist, f), join(dst, f));
     }
   }
 }
@@ -114,27 +114,8 @@ function patchParakeetWasmPaths() {
 
 patchParakeetWasmPaths();
 
-// Metadata-only AAF scaffold for Pro Tools / Logic timeline export.
-const aafSrc = join(root, "assets/aaf");
-const aafDst = join(root, "public/vendor/aaf");
-mkdirSync(aafDst, { recursive: true });
-for (const f of readdirSync(aafSrc)) {
-  cpSync(join(aafSrc, f), join(aafDst, f));
-}
-
-// Video Editing .blend scaffold for Blender timeline export.
-const blendDst = join(root, "public/vendor/blend");
-mkdirSync(blendDst, { recursive: true });
-cpSync(join(root, "assets/blend/scaffold.blend"), join(blendDst, "scaffold.blend"));
-
-// OFL fonts for burned-in captions: written into ffmpeg.wasm's FS on export
-// and loaded by the preview overlay (lib/captionStyle.ts). Licenses go along.
-const captionFontsSrc = join(root, "assets/caption-fonts");
-const captionFontsDst = join(root, "public/vendor/caption-fonts");
-mkdirSync(captionFontsDst, { recursive: true });
-for (const f of readdirSync(captionFontsSrc)) {
-  if (/\.(ttf|ttc|txt)$/.test(f)) cpSync(join(captionFontsSrc, f), join(captionFontsDst, f));
-}
+// The repo's own assets: the AAF and Blender scaffolds, the caption fonts.
+syncRepoAssets(root);
 
 console.log(
   "[copy-assets] ffmpeg cores (mt+st) + onnxruntime wasm + aaf/blend scaffolds + caption fonts copied to public/"

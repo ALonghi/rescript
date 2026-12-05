@@ -7,30 +7,36 @@ import {
   FileText,
   Film,
   FolderOpen,
+  ListOrdered,
   Music,
 } from "lucide-react";
 import { useEditorStore, type ExportResult } from "@/lib/store";
 import { reportError } from "@/lib/sentry";
-import { formatTime, getCutRanges, getEditedDuration, getKeepRanges } from "@/lib/edits";
+import { formatTime } from "@/lib/edits";
+import { chaptersFromStart } from "@/lib/chapters";
+import { selectChapters, selectEditPlan } from "@/lib/editPlan";
 import {
   defaultExportResolution,
   type AudioExportFormat,
   type VideoExportFormat,
   type VideoExportResolution,
 } from "@/lib/exportArgs";
-import {
-  AUDIO_FORMATS,
-  DOC_FORMATS,
-  SUBTITLE_FORMATS,
-  TEXT_FORMATS,
-  TIMELINE_HELP_KEY,
-  VIDEO_FORMATS,
-  VIDEO_RESOLUTIONS,
-} from "./exportDialog/options";
+import { AUDIO_FORMATS, VIDEO_FORMATS, VIDEO_RESOLUTIONS } from "./exportDialog/options";
 import CaptionOptions, { useClearRenderOnCaptionChange } from "./exportDialog/CaptionOptions";
 import AudioOptions, { useClearRenderOnAudioChange } from "./exportDialog/AudioOptions";
-import { exportBaseName, exportView, mediaExportFileName, resolveExportTab, type ExportTab } from "./exportDialog/exportRules";
+import {
+  exportBaseName,
+  exportView,
+  mediaExportFileName,
+  resolveExportTab,
+  writesChapters,
+  type ExportTab,
+} from "./exportDialog/exportRules";
+import type { TimelineExportFormat } from "@/lib/serializeTimeline";
 import OptionGroup from "./exportDialog/OptionGroup";
+import ChaptersTab from "./exportDialog/ChaptersTab";
+import TimelineTab from "./exportDialog/TimelineTab";
+import TranscriptTab from "./exportDialog/TranscriptTab";
 import { exportAudioRequestWithCleanup } from "@/lib/audio/cleanupDerived";
 import { activeMediaEngine, exportMedia, type MediaEngine } from "@/lib/mediaEngine";
 import { measuredExportCaptions } from "@/lib/captionMeasure";
@@ -39,20 +45,7 @@ import {
   revealNativeExport,
   saveNativeExport,
 } from "@/lib/nativeMedia";
-import {
-  downloadTranscript,
-  type TranscriptFormat,
-} from "@/lib/serializeTranscript";
-import { speakersFromWords } from "@/lib/speakers";
-import {
-  downloadTimelineExport,
-  TIMELINE_FORMATS,
-  TIMELINE_FRAME_RATES,
-  type TimelineExportFormat,
-  type TimelineFrameRate,
-} from "@/lib/serializeTimeline";
-import { AAF_MAX_CLIPS } from "@/lib/aaf/patchAaf";
-import { videoFrameRateFor } from "@/lib/media";
+import { pictureEndFor, videoFrameRateFor } from "@/lib/media";
 import { useCutRanges } from "@/hooks/useCutRanges";
 import { useI18n } from "./I18nProvider";
 import ModalDialog from "./ModalDialog";
@@ -97,14 +90,8 @@ export default function ExportDialog() {
     pickedResolution ??
     defaultExportResolution(sourceVideo?.videoWidth ?? 0, sourceVideo?.videoHeight ?? 0);
   const [audioFormat, setAudioFormat] = useState<AudioExportFormat>("m4a");
-  const [textFormat, setTextFormat] = useState<TranscriptFormat>("txt");
-  const [includeTimestamps, setIncludeTimestamps] = useState(false);
-  const [shortCues, setShortCues] = useState(true);
-  const [speakerLabels, setSpeakerLabels] = useState(true);
-  const [timelineFormat, setTimelineFormat] =
-    useState<TimelineExportFormat>("resolve");
-  const [timelineFrameRate, setTimelineFrameRate] =
-    useState<TimelineFrameRate>("30");
+  // The timeline tab's format: here, as whether it writes markers decides the Chapters count above the tabs.
+  const [timelineFormat, setTimelineFormat] = useState<TimelineExportFormat>("resolve");
   const [timelineBusy, setTimelineBusy] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -113,27 +100,27 @@ export default function ExportDialog() {
   const [saving, setSaving] = useState(false);
 
   const cuts = useCutRanges();
-  const editedDuration = useMemo(
-    () => getEditedDuration(cuts, duration),
-    [cuts, duration]
-  );
-  const keepRangeCount = useMemo(
-    () => getKeepRanges(cuts, duration).length,
-    [cuts, duration]
-  );
-  const aafOverCap =
-    timelineFormat === "aaf" && keepRangeCount > AAF_MAX_CLIPS;
-  const timelineMeta = TIMELINE_FORMATS.find((f) => f.value === timelineFormat);
+  // Kept ranges with the pauses held around them, and the edit's length.
+  const { ranges: keeps, editedDuration } = useEditorStore(selectEditPlan);
   const sourceFrameRate = videoFile ? videoFrameRateFor(videoFile) : null;
-  const showTimelineFrameRate =
-    (timelineMeta?.needsFrameRate ?? true) ||
-    (timelineFormat === "blender" && !isAudioProject && !sourceFrameRate);
+  const pictureEnd = videoFile ? pictureEndFor(videoFile) : null;
   const exporting = status === "exporting";
   const dialogBusy = exporting || timelineBusy || saving;
   const hasWords = words.length > 0;
+  // The markers as chapters: written into rendered media and interchange files, or exported on their own.
+  const markers = useEditorStore((s) => s.markers);
+  const chapters = useMemo(
+    () => selectChapters(useEditorStore.getState(), (n) => t("chapters.untitled", { n })),
+    // The plan's ranges change with every edit that moves where a marker plays.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [markers, keeps, t]
+  );
+  const hasChapters = chapters.length > 0;
+  // Rendered media's chapters start at 0:00 (an intro when no marker is there).
+  const mediaChapters = useMemo(() => chaptersFromStart(chapters, t("chapters.intro")), [chapters, t]);
 
   // Fall back when the remembered tab isn't valid for this project.
-  const activeTab = resolveExportTab(tab, { isAudioProject, hasAudioTrack, hasWords });
+  const activeTab = resolveExportTab(tab, { isAudioProject, hasAudioTrack, hasWords, hasChapters });
   const baseName = exportBaseName(videoFile?.name);
   const mediaFileName = mediaExportFileName(baseName, activeTab, { video: videoFormat, audio: audioFormat });
 
@@ -198,7 +185,6 @@ export default function ExportDialog() {
     const stillCurrent = () => useEditorStore.getState().videoFile === videoFile;
     try {
       setRenderEngine(await activeMediaEngine());
-      const keeps = getKeepRanges(cuts, duration);
       const captions =
         activeTab === "video" ? await measuredExportCaptions(useEditorStore.getState(), cuts, sourceVideo) : null;
       // Leveling, selection volume and the loudness target, as the preview plays them.
@@ -209,8 +195,8 @@ export default function ExportDialog() {
         editedDuration,
         setProgress,
         activeTab === "audio"
-          ? { kind: "audio", format: audioFormat, audio }
-          : { kind: "video", withAudio: hasAudioTrack, format: videoFormat, resolution, captions, audio }
+          ? { kind: "audio", format: audioFormat, audio, chapters: mediaChapters }
+          : { kind: "video", withAudio: hasAudioTrack, format: videoFormat, resolution, duration, captions, audio, chapters: mediaChapters }
       );
       setRenderEngine(result.engine);
       if (!stillCurrent()) {
@@ -238,13 +224,15 @@ export default function ExportDialog() {
     activeTab,
     isAudioProject,
     hasAudioTrack,
-    cuts,
     duration,
+    cuts,
+    keeps,
     editedDuration,
     audioFormat,
     videoFormat,
     resolution,
     sourceVideo,
+    mediaChapters,
     setStatus,
     setExportResult,
   ]);
@@ -271,84 +259,6 @@ export default function ExportDialog() {
       setSaving(false);
     }
   }, [mediaFileName, setExportResult, t]);
-
-  const textSupportsTimestamps = DOC_FORMATS.has(textFormat);
-  const textSupportsShortCues = SUBTITLE_FORMATS.has(textFormat);
-  const textSupportsSpeakerLabels = textFormat !== "json";
-
-  const exportText = useCallback(() => {
-    // Read live store state at click time so a rename / replace-in-project
-    // that landed while this dialog was mounted can't export a stale snapshot.
-    const s = useEditorStore.getState();
-    if (s.words.length === 0) return;
-    const liveCuts = getCutRanges(s.words, s.duration, s.manualCuts);
-    try {
-      downloadTranscript(s.words, textFormat, baseName, {
-        duration: s.duration,
-        cuts: liveCuts,
-        speakers: speakersFromWords(s.words, s.speakers),
-        ...(textSupportsTimestamps ? { timestamps: includeTimestamps } : {}),
-        ...(textSupportsShortCues ? { shortCues } : {}),
-        ...(textSupportsSpeakerLabels ? { speakerLabels } : {}),
-      });
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : en["error.export"]);
-    }
-  }, [
-    textFormat,
-    textSupportsTimestamps,
-    textSupportsShortCues,
-    textSupportsSpeakerLabels,
-    includeTimestamps,
-    shortCues,
-    speakerLabels,
-    baseName,
-  ]);
-
-  const exportTimeline = useCallback(async () => {
-    if (!videoFile) return;
-    setTimelineBusy(true);
-    setError(null);
-    try {
-      const keeps = getKeepRanges(cuts, duration);
-      const videoEl = useEditorStore.getState().videoEl;
-      const width =
-        videoEl && "videoWidth" in videoEl
-          ? (videoEl as HTMLVideoElement).videoWidth || 1920
-          : 1920;
-      const height =
-        videoEl && "videoHeight" in videoEl
-          ? (videoEl as HTMLVideoElement).videoHeight || 1080
-          : 1080;
-      await downloadTimelineExport(timelineFormat, {
-        keepRanges: keeps,
-        duration,
-        mediaFileName: videoFile.name,
-        projectName: baseName,
-        frameRate: timelineFrameRate,
-        withVideo: !isAudioProject,
-        withAudio: hasAudioTrack,
-        width,
-        height,
-        sourceFrameRate,
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : en["error.timelineExport"]);
-    } finally {
-      setTimelineBusy(false);
-    }
-  }, [
-    videoFile,
-    cuts,
-    duration,
-    timelineFormat,
-    timelineFrameRate,
-    baseName,
-    isAudioProject,
-    hasAudioTrack,
-    sourceFrameRate,
-  ]);
 
   if (!open) return null;
 
@@ -388,7 +298,20 @@ export default function ExportDialog() {
       icon: Clapperboard,
       title: t("export.timelineTitle"),
     },
+    {
+      id: "chapters",
+      label: t("export.chapters"),
+      icon: ListOrdered,
+      disabled: !hasChapters,
+      title: !hasChapters ? t("export.noMarkers") : undefined,
+    },
   ];
+  const errorLine = error && (
+    <p className="mb-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600 dark:border-red-900/30 dark:bg-red-950/30 dark:text-red-900">
+      {localizeRuntimeMessage(error, t)}
+    </p>
+  );
+  const carriesChapters = hasChapters && writesChapters(activeTab, { audio: audioFormat, timeline: timelineFormat });
 
   return (
     <ModalDialog
@@ -399,7 +322,7 @@ export default function ExportDialog() {
       size="lg"
     >
         <div
-          className="mb-5 grid grid-cols-4 gap-0.5 rounded-xl bg-zinc-100 p-0.5 dark:bg-zinc-800"
+          className="mb-5 grid grid-cols-5 gap-0.5 rounded-xl bg-zinc-100 p-0.5 dark:bg-zinc-800"
           role="tablist"
           aria-label={t("export.type")}
         >
@@ -430,9 +353,10 @@ export default function ExportDialog() {
         {(activeTab === "video" ||
           activeTab === "audio" ||
           activeTab === "timeline") && (
-          <div className="mb-5 grid grid-cols-3 gap-2 text-center">
+          <div className={`mb-5 grid gap-2 text-center ${carriesChapters ? "grid-cols-4" : "grid-cols-3"}`}>
             <Stat label={t("export.statOriginal")} value={formatTime(duration)} />
             <Stat label={t("export.statCuts")} value={String(cuts.length)} />
+            {carriesChapters && <Stat label={t("export.chapters")} value={String(chapters.length)} />}
             <Stat label={t("export.statEdited")} value={formatTime(editedDuration)} accent />
           </div>
         )}
@@ -476,146 +400,35 @@ export default function ExportDialog() {
         )}
 
         {activeTab === "transcript" && (
-          <div className="mb-5 space-y-3">
-            <OptionGroup
-              label={t("export.format")}
-              value={textFormat}
-              options={TEXT_FORMATS.map((option) =>
-                option.value === "txt"
-                  ? { ...option, label: t("export.plainText") }
-                  : option.value === "md"
-                    ? { ...option, label: t("export.markdown") }
-                    : option
-              )}
-              columns={4}
-              onChange={setTextFormat}
-            />
-            {textSupportsTimestamps && (
-              <label className="flex cursor-pointer items-center gap-2.5 rounded-lg bg-zinc-50 px-3 py-2.5 text-sm text-zinc-700 dark:bg-zinc-800/60 dark:text-zinc-200">
-                <input
-                  type="checkbox"
-                  checked={includeTimestamps}
-                  onChange={(e) => setIncludeTimestamps(e.target.checked)}
-                  className="h-3.5 w-3.5 rounded border-zinc-300 text-zinc-900 focus:ring-zinc-400 dark:border-zinc-600 dark:bg-zinc-900"
-                />
-                <span>{t("export.includeTimestamps")}</span>
-              </label>
-            )}
-            {textSupportsSpeakerLabels && (
-              <label className="flex cursor-pointer items-center gap-2.5 rounded-lg bg-zinc-50 px-3 py-2.5 text-sm text-zinc-700 dark:bg-zinc-800/60 dark:text-zinc-200">
-                <input
-                  type="checkbox"
-                  checked={speakerLabels}
-                  onChange={(e) => setSpeakerLabels(e.target.checked)}
-                  className="h-3.5 w-3.5 rounded border-zinc-300 text-zinc-900 focus:ring-zinc-400 dark:border-zinc-600 dark:bg-zinc-900"
-                />
-                <span>{t("export.speakerLabels")}</span>
-              </label>
-            )}
-            {textSupportsShortCues && (
-              <label className="flex cursor-pointer items-center gap-2.5 rounded-lg bg-zinc-50 px-3 py-2.5 text-sm text-zinc-700 dark:bg-zinc-800/60 dark:text-zinc-200">
-                <input
-                  type="checkbox"
-                  checked={shortCues}
-                  onChange={(e) => setShortCues(e.target.checked)}
-                  className="h-3.5 w-3.5 rounded border-zinc-300 text-zinc-900 focus:ring-zinc-400 dark:border-zinc-600 dark:bg-zinc-900"
-                />
-                <span>{t("export.shortCues")}</span>
-              </label>
-            )}
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              {textFormat === "srt" || textFormat === "vtt"
-                ? shortCues
-                  ? t("export.subtitlesHelpShortCues")
-                  : t("export.subtitlesHelp")
-                : textFormat === "json"
-                  ? t("export.subtitlesHelp")
-                : includeTimestamps
-                  ? t("export.transcriptHelpTimestamps")
-                  : t("export.transcriptHelp")}
-              {textFormat === "pdf" ? ` ${t("export.transcriptHelpPdf")}` : ""}
-            </p>
-          </div>
+          <TranscriptTab baseName={baseName} hasWords={hasWords} errorLine={errorLine} onError={setError} />
         )}
 
         {activeTab === "timeline" && (
-          <div className="mb-5 space-y-4">
-            <div>
-              <p className="mb-2 text-[11px] font-medium tracking-wide text-zinc-400 dark:text-zinc-500">
-                {t("export.nle")}
-              </p>
-              <select
-                value={timelineFormat}
-                disabled={timelineBusy}
-                onChange={(e) =>
-                  setTimelineFormat(e.target.value as TimelineExportFormat)
-                }
-                aria-label={t("export.nle")}
-                className="h-10 w-full appearance-none rounded-lg border border-zinc-200 bg-white bg-[length:12px] bg-[right_0.75rem_center] bg-no-repeat px-3 pr-9 text-sm text-zinc-900 outline-none transition focus:border-zinc-400 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-50 dark:focus:border-zinc-500"
-                style={{
-                  backgroundImage:
-                    "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2371717a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E\")",
-                }}
-              >
-                {TIMELINE_FORMATS.map(({ value, label, ext }) => (
-                  <option key={value} value={value}>
-                    {label} (.{ext})
-                  </option>
-                ))}
-              </select>
-            </div>
-            {showTimelineFrameRate && (
-              <div>
-                <p className="mb-2 text-[11px] font-medium tracking-wide text-zinc-400 dark:text-zinc-500">
-                  {t("export.frameRate")}
-                </p>
-                <div
-                  className="grid grid-cols-4 gap-0.5 rounded-lg bg-zinc-100 p-0.5 dark:bg-zinc-800"
-                  role="radiogroup"
-                  aria-label={t("export.frameRate")}
-                >
-                  {TIMELINE_FRAME_RATES.map((opt) => {
-                    const selected = timelineFrameRate === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        role="radio"
-                        aria-checked={selected}
-                        disabled={timelineBusy}
-                        onClick={() => setTimelineFrameRate(opt.value)}
-                        className={`flex h-8 items-center justify-center rounded-md px-1 text-[11px] font-medium tabular-nums transition disabled:opacity-40 ${
-                          selected
-                            ? "bg-white text-zinc-900 shadow-sm dark:bg-zinc-700 dark:text-zinc-50"
-                            : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              {t("export.timelineHelp")} {t(TIMELINE_HELP_KEY[timelineFormat])}
-            </p>
-            {aafOverCap && (
-              <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
-                {t("export.aafOverCap", {
-                  count: keepRangeCount,
-                  max: AAF_MAX_CLIPS,
-                })}
-              </p>
-            )}
-          </div>
+          <TimelineTab
+            project={{
+              videoFile,
+              baseName,
+              keeps,
+              duration,
+              pictureEnd,
+              isAudioProject,
+              hasAudioTrack,
+              sourceFrameRate,
+              chapters,
+            }}
+            format={timelineFormat}
+            onFormat={setTimelineFormat}
+            errorLine={errorLine}
+            onError={setError}
+            onBusy={setTimelineBusy}
+          />
         )}
 
-        {error && (
-          <p className="mb-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600 dark:border-red-900/30 dark:bg-red-950/30 dark:text-red-900">
-            {localizeRuntimeMessage(error, t)}
-          </p>
+        {activeTab === "chapters" && (
+          <ChaptersTab chapters={chapters} editedDuration={editedDuration} baseName={baseName} errorLine={errorLine} onError={setError} />
         )}
+
+        {(activeTab === "video" || activeTab === "audio") && errorLine}
 
         {(activeTab === "video" || activeTab === "audio") &&
           (exporting ? (
@@ -723,31 +536,6 @@ export default function ExportDialog() {
             </button>
           ))}
 
-        {activeTab === "transcript" && (
-          <button
-            onClick={exportText}
-            disabled={!hasWords}
-            className="flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-zinc-900 text-sm font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
-          >
-            <Download size={15} />
-            {t("export.downloadFormat", { format: textFormat })}
-          </button>
-        )}
-
-        {activeTab === "timeline" && (
-          <button
-            onClick={exportTimeline}
-            disabled={timelineBusy || !videoFile || aafOverCap}
-            className="flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-zinc-900 text-sm font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
-          >
-            <Download size={15} />
-            {timelineBusy
-              ? t("export.preparing")
-              : t("export.downloadFormat", {
-                  format: timelineMeta?.ext ?? "xml",
-                })}
-          </button>
-        )}
     </ModalDialog>
   );
 }

@@ -16,7 +16,6 @@
 import {
   app,
   BrowserWindow,
-  dialog,
   ipcMain,
   shell,
   type IpcMainInvokeEvent,
@@ -26,6 +25,7 @@ import { randomUUID } from "node:crypto";
 import { open, rename, stat, unlink, type FileHandle } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { crc32Update } from "../lib/bundle/crc32";
+import { showSavePanel } from "./appMenu";
 import { ownedMediaPath } from "./media";
 
 type Fail = { ok: false; code: "invalid" | "cancelled" | "failed" | "no-space"; detail?: string };
@@ -133,9 +133,7 @@ export function registerBundleIpc(): void {
         defaultPath,
         filters: [{ name: "Rescript project", extensions: [EXTENSION] }],
       };
-      const result = win
-        ? await dialog.showSaveDialog(win, options)
-        : await dialog.showSaveDialog(options);
+      const result = await showSavePanel(win, options);
       if (result.canceled || !result.filePath) {
         return { ok: false, code: "cancelled" } satisfies Fail;
       }

@@ -21,6 +21,7 @@
  * `traceHeardWaveform` lays out.
  */
 import { gainSampler, type GainCurve } from "@/lib/audio/envelope";
+import type { TrackClock } from "@/lib/clocks";
 import type { TimeRange } from "@/lib/types";
 import { VAD_SAMPLE_RATE } from "@/lib/vad";
 import { peakBetween, type WaveformPeaks } from "@/lib/waveform";
@@ -122,6 +123,12 @@ export interface HeardWaveform {
   width: number;
   pps: number;
   scrollLeft: number;
+  /**
+   * The track's clock when insertions take room on it or speed changes it
+   * (lib/clocks.ts): the columns over a pause are left empty, for its own
+   * block to fill; those over a copy draw the media it plays, as heard.
+   */
+  clock?: TrackClock;
   duration: number;
   waveform: WaveformPeaks | null;
   /** The cut ranges, sorted. */
@@ -145,7 +152,7 @@ export type BarSink = (layer: WaveLayer, x: number, y: number, h: number) => voi
  * lib/waveform.ts).
  */
 export function traceHeardWaveform(input: HeardWaveform, bar: BarSink): void {
-  const { width, pps, scrollLeft, duration, waveform, cuts, curve, top, bottom } = input;
+  const { width, pps, scrollLeft, clock, duration, waveform, cuts, curve, top, bottom } = input;
   if (!waveform || !(pps > 0) || !(bottom > top)) return;
   const mid = (top + bottom) / 2;
   const shown = waveScale(referenceOf(waveform), (bottom - top) * WAVE_FILL);
@@ -158,17 +165,29 @@ export function traceHeardWaveform(input: HeardWaveform, bar: BarSink): void {
   };
   let c = 0;
   for (; x < width; x++) {
-    const t = (scrollLeft + x) / pps;
-    if (t > duration) break;
-    const i0 = Math.floor(t * VAD_SAMPLE_RATE);
-    const peak = peakBetween(waveform, i0, Math.floor(i0 + samplesPerPx) + 1);
-    const recorded = shown(peak);
-    while (c < cuts.length && cuts[c].end <= t) c++;
-    if (c < cuts.length && t >= cuts[c].start) {
-      emit("cut", recorded);
-      continue;
+    const u = (scrollLeft + x) / pps;
+    if (u > (clock ? clock.length : duration)) break;
+    const at = clock?.fromTrack(u);
+    let t = at ? at.t : u;
+    // A column covers more of the recording where it plays faster.
+    let rate = clock ? clock.rates.rateAt(t) : 1;
+    const fill = at?.span?.insertion.fill;
+    if (at?.span) {
+      if (fill?.kind !== "range") continue;
+      t = fill.start + at.offset * fill.rate;
+      rate = fill.rate;
     }
-    const g = gainAt ? gainAt(t + 0.5 / pps) : 1;
+    const i0 = Math.floor(t * VAD_SAMPLE_RATE);
+    const peak = peakBetween(waveform, i0, Math.floor(i0 + samplesPerPx * rate) + 1);
+    const recorded = shown(peak);
+    if (!at?.span) {
+      while (c < cuts.length && cuts[c].end <= t) c++;
+      if (c < cuts.length && t >= cuts[c].start) {
+        emit("cut", recorded);
+        continue;
+      }
+    }
+    const g = gainAt ? gainAt(t + (0.5 * rate) / pps) : 1;
     columnBars(recorded, g > SAME_LO && g < SAME_HI ? recorded : shown(peak * g), emit);
   }
 }
