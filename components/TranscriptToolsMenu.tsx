@@ -15,6 +15,7 @@ import { useI18n } from "./I18nProvider";
 import ShortenPauses from "./transcriptTools/ShortenPauses";
 import { suggestedPauseCount } from "./transcriptTools/pauseSettings";
 import type { MessageKey } from "@/lib/i18n";
+import { labelled } from "@/lib/store/history";
 
 /**
  * What every tool gets to work with: the targets it would act on, plus the
@@ -64,7 +65,7 @@ const TOOLS: ToolDef[] = [
     titleKey: "tools.removeFillersTitle",
     Icon: WandSparkles,
     count: (ctx) => ctx.fillerIds.length,
-    run: (ctx) => ctx.deleteWords(ctx.fillerIds),
+    run: (ctx) => labelled("history.removeFillers", () => ctx.deleteWords(ctx.fillerIds)),
   },
   {
     key: "restore-fillers",
@@ -72,7 +73,7 @@ const TOOLS: ToolDef[] = [
     titleKey: "tools.restoreFillersTitle",
     Icon: Undo2,
     count: (ctx) => ctx.deletedFillerIds.length,
-    run: (ctx) => ctx.restoreWords(ctx.deletedFillerIds),
+    run: (ctx) => labelled("history.restoreFillers", () => ctx.restoreWords(ctx.deletedFillerIds)),
   },
   {
     key: "remove-silences",
@@ -80,7 +81,7 @@ const TOOLS: ToolDef[] = [
     titleKey: "tools.removeSilencesTitle",
     Icon: VolumeX,
     count: (ctx) => ctx.silenceRanges.length,
-    run: (ctx) => ctx.cutRanges(ctx.silenceRanges),
+    run: (ctx) => labelled("history.removeSilences", () => ctx.cutRanges(ctx.silenceRanges)),
   },
   {
     key: "shorten-pauses",
@@ -96,7 +97,7 @@ const TOOLS: ToolDef[] = [
     titleKey: "tools.restoreSilencesTitle",
     Icon: Undo2,
     count: (ctx) => ctx.silenceCuts.length,
-    run: (ctx) => ctx.restoreRanges(ctx.silenceCuts),
+    run: (ctx) => labelled("history.restoreSilences", () => ctx.restoreRanges(ctx.silenceCuts)),
   },
   {
     // Opens a review instead of cutting outright: retakes are judgment calls.

@@ -1,4 +1,5 @@
 import type { MessageKey } from "./en";
+import { editFr } from "./edit/fr";
 
 /** French UI catalog. Every key in {@link en} must be present. */
 export const fr: Record<MessageKey, string> = {
@@ -226,6 +227,27 @@ export const fr: Record<MessageKey, string> = {
   "timeline.fit": "Adapter à la fenêtre",
   "timeline.zoomIn": "Zoomer — faites glisser les bords des mots pour affiner le timing",
   "timeline.joinClips": "Joindre ces clips (retirer la scission)",
+  "timeline.deletePauseTitle": "Supprimer la pause sélectionnée (Suppr)",
+  "timeline.pause": "Pause, {duration}",
+  "timeline.pauseGrip": "Faites glisser vers la droite pour ajouter une pause",
+  "timeline.pauseResize": "Faites glisser pour changer la durée de la pause",
+  "timeline.menu.label": "Actions de la timeline",
+  "timeline.menu.split": "Scinder ici",
+  "timeline.menu.addPause": "Ajouter une pause",
+  "timeline.menu.pauseLength": "Durée",
+  "timeline.menu.deletePause": "Supprimer la pause",
+  "timeline.menu.trimStart": "Rogner le début jusqu’à la tête de lecture",
+  "timeline.menu.trimEnd": "Rogner la fin jusqu’à la tête de lecture",
+  "timeline.menu.volume": "Volume",
+  "timeline.menu.quieter": "Moins fort",
+  "timeline.menu.louder": "Plus fort",
+  "timeline.menu.mute": "Couper le son",
+  "timeline.menu.bleep": "Biper",
+  "timeline.menu.deleteClip": "Supprimer le clip",
+  "timeline.menu.restore": "Restaurer",
+  "timeline.menu.join": "Joindre les clips",
+  "timeline.menu.deleteWord": "Supprimer le mot",
+  "timeline.menu.restoreWord": "Restaurer le mot",
   "timeline.trimStart": "Rogner le début du clip",
   "timeline.trimEnd": "Rogner la fin du clip",
   "timeline.hesitationAdjust": "… hésitation détectée — faites glisser les bords pour ajuster, ou coupez avec Retirer les mots de remplissage",
@@ -307,8 +329,6 @@ export const fr: Record<MessageKey, string> = {
     "EDL Samplitude (.edl) — s’ouvre aussi directement dans Reaper.",
   "export.timelineHelpBlender":
     "Projet de montage vidéo Blender (.blend, Blender 5.2+) — enregistrez-le dans le même dossier que le média d’origine.",
-  "export.aafOverCap":
-    "Ce montage a {count} clips ; AAF en prend en charge jusqu’à {max}. Utilisez Resolve, Premiere, Final Cut, Reaper ou EDL Samplitude.",
   "export.preparing": "Préparation…",
   "import.reading": "Lecture de la transcription…",
   "import.importing": "Importation…",
@@ -652,4 +672,5 @@ export const fr: Record<MessageKey, string> = {
   "export.audioChangeMany": "{count} changements de volume",
   "export.audioUntouched": "Ni nivellement ni changement de volume",
   "export.audioEdit": "Modifier l’audio",
+  ...editFr,
 };

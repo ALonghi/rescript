@@ -106,13 +106,17 @@ export function formatPlaybackRate(rate: number, locale = "en"): string {
 }
 
 /**
- * Set both rates on the element: `playbackRate` takes effect now, and
- * `defaultPlaybackRate` survives a source reload (which resets
- * `playbackRate`). Pitch is preserved so slowed speech stays natural.
+ * Set both rates on the element: `defaultPlaybackRate`, which survives a
+ * source reload (which resets `playbackRate`), and `playbackRate` while it's
+ * paused. Not on one playing: its speed changed under it froze its picture
+ * (42–62 ms going from 1× to 2×, measured on a Mac) while its sound went on,
+ * so the preview's player hands playback over to its other element at the
+ * new speed instead (lib/respeed.ts). Pitch is preserved so slowed speech
+ * stays natural.
  */
 export function applyPlaybackRate(media: HTMLMediaElement, rate: number): void {
   media.defaultPlaybackRate = rate;
-  media.playbackRate = rate;
+  if (media.paused) media.playbackRate = rate;
   media.preservesPitch = true;
 }
 

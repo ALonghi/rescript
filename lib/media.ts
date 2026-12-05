@@ -29,6 +29,18 @@ export function videoFrameRateFor(file: File): FrameRate | null {
   return frameRates.get(file) ?? null;
 }
 
+const pictureEnds = new WeakMap<File, number>();
+
+/** Remember where `file`'s picture ends (lib/pictureEnd.ts), measured while extracting its audio. */
+export function setPictureEnd(file: File, seconds: number | null): void {
+  if (seconds !== null && Number.isFinite(seconds) && seconds > 0) pictureEnds.set(file, seconds);
+}
+
+/** Where `file`'s picture ends, in seconds, once its audio has been extracted; null before, for no video, or if it couldn't be read. */
+export function pictureEndFor(file: File): number | null {
+  return pictureEnds.get(file) ?? null;
+}
+
 const channelScans = new WeakMap<File, ChannelStats[]>();
 
 /** Remember the per-channel scan (lib/audio/channelScan.ts) taken while extracting `file`'s audio. */

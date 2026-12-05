@@ -3,12 +3,13 @@
  * which cues and lines, and when (see `lib/captionAss.ts` for how a
  * {@link CaptionTrack} is rendered).
  *
- * Two clocks are involved. Cues are grouped on the **edited** timeline — a
+ * Everything runs on the **edited** timeline: cues are grouped there — a
  * pause that was cut out doesn't split a caption, and one that's left in
- * does — using the same cue builder as SRT / VTT export. Their display times
- * are then given in **original media** time, because that's the clock both
- * the export (captions are drawn onto source frames before the cuts) and the
- * preview (which plays the source and skips the cuts) run on.
+ * does — with the same cue builder as SRT / VTT export, and shown there. A
+ * section played twice (a duplicate) is captioned twice, each copy grouped
+ * with what plays around it; speed shortens or lengthens captions with the
+ * words. The preview shows cues by the playhead's edited time; the export
+ * times them by the frames of its render (lib/captionFrames.ts).
  */
 import {
   buildCues,
@@ -43,7 +44,10 @@ import {
   type FrameSize,
 } from "./captionStyle";
 import { isDisfluencyPlaceholder } from "./disfluencies";
-import type { TimeRange, Word } from "./types";
+import { placeInsertions, type PlacedInsertion } from "./insertions";
+import { playedWords, type WordTiming } from "./playedWords";
+import { NORMAL_SPEED, rateMap, type RateMap } from "./speed";
+import type { Insertion, SpeedRegion, TimeRange, Word } from "./types";
 
 /** Whether any of `text` falls back to `font` under `style`. */
 function fontNeeded(text: string, style: CaptionStyle, font: RunFont): boolean {
@@ -63,6 +67,8 @@ export interface CaptionWord {
   sourceEnd: number;
   /** The transcript word this came from. */
   source: Word;
+  /** The copy it's said in (a duplicated or moved section), or null for the recording's own place. */
+  insertion: number | null;
 }
 
 /** Pauses up to this long (edited time) keep the previous caption up until the next one. */
@@ -73,75 +79,38 @@ const LINGER = 0.4;
 const MAX_CUE_DURATION: Record<1 | 2, number> = { 1: 2.5, 2: 5 };
 
 /**
- * `originalToEdited` and "is this inside a cut" for many times at once:
- * binary search over prefix sums instead of a scan of every cut per word,
- * which matters once "Remove silences" has left thousands of cuts.
- * Same results as `originalToEdited` / `cutRangeAt` in lib/edits.ts.
+ * `originalToEdited` and "is this inside a cut" for many times at once, with
+ * the edit's insertions and speed (lib/clocks.ts `editClock`, which is this).
  */
-export function editedClock(cuts: TimeRange[]) {
-  const sorted = [...cuts].sort((a, b) => a.start - b.start);
-  const removedBefore: number[] = [];
-  let total = 0;
-  for (const c of sorted) {
-    removedBefore.push(total);
-    total += c.end - c.start;
-  }
-  /** Index of the last cut starting at or before `t`, or -1. */
-  const lastStartingBy = (t: number) => {
-    let lo = 0;
-    let hi = sorted.length - 1;
-    let found = -1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      if (sorted[mid].start <= t) {
-        found = mid;
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
-      }
-    }
-    return found;
-  };
-  return {
-    toEdited(t: number): number {
-      const i = lastStartingBy(t);
-      if (i < 0) return Math.max(0, t);
-      const c = sorted[i];
-      const removed = removedBefore[i] + Math.min(c.end, t) - c.start;
-      return Math.max(0, t - removed);
-    },
-    inCut(t: number): boolean {
-      const i = lastStartingBy(t);
-      return i >= 0 && t < sorted[i].end;
-    },
-  };
-}
+export { editClock as editedClock } from "./clocks";
 
 /**
- * The words captions show, on the edited timeline: not deleted, not a `...`
- * disfluency placeholder, and not inside a cut (by midpoint — a word half
- * trimmed away by a blade cut still reads as said, matching SRT / VTT export).
+ * The words captions show, on the edited timeline, in the order they're
+ * heard (lib/playedWords.ts): in their own place when kept — by midpoint, so
+ * a word half trimmed away by a blade cut still reads as said, matching SRT /
+ * VTT export — and again in every copy that plays them. Never a `...`
+ * disfluency placeholder.
  */
 export function captionWords(
   words: Word[],
   cuts: TimeRange[],
-  { uppercase = false }: { uppercase?: boolean } = {}
+  { uppercase = false, ...timing }: { uppercase?: boolean } & WordTiming = {}
 ): CaptionWord[] {
-  const clock = editedClock(cuts);
   const out: CaptionWord[] = [];
-  for (const w of words) {
-    if (w.deleted || isDisfluencyPlaceholder(w.text)) continue;
+  for (const p of playedWords(words, cuts, timing)) {
+    const w = p.word;
+    if (isDisfluencyPlaceholder(w.text)) continue;
     const text = w.text.trim().replace(/\s+/g, " ");
     if (!text) continue;
-    if (clock.inCut((w.start + w.end) / 2)) continue;
     out.push({
       text: uppercase ? text.toLocaleUpperCase() : text,
-      start: clock.toEdited(w.start),
-      end: clock.toEdited(w.end),
+      start: p.start,
+      end: p.end,
       speaker: w.speaker,
-      sourceStart: w.start,
-      sourceEnd: w.end,
+      sourceStart: p.sourceStart,
+      sourceEnd: p.sourceEnd,
       source: w,
+      insertion: p.insertion,
     });
   }
   return out;
@@ -212,9 +181,11 @@ export function buildCaptionTrack(
   words: Word[],
   cuts: TimeRange[],
   style: CaptionStyle,
-  frame: FrameSize
+  frame: FrameSize,
+  pauses: readonly PlacedInsertion[] = [],
+  rates: RateMap = NORMAL_SPEED
 ): CaptionTrack {
-  const kept = captionWords(words, cuts, style);
+  const kept = captionWords(words, cuts, { uppercase: style.uppercase, pauses, rates });
   const allText = kept.map((w) => w.text).join("");
   const layout = captionCueLayout(style, frame, { wide: hasWideChars(allText) });
   const cues = buildCues(splitLongWords(kept, layout.lineChars), layout);
@@ -224,13 +195,13 @@ export function buildCaptionTrack(
     const first = cue.words[0];
     const last = cue.words[cue.words.length - 1];
     const next = cues[i + 1];
-    const nextStart = next ? next.words[0].sourceStart : Infinity;
+    const nextStart = next ? next.words[0].start : Infinity;
     // Through a short pause the caption stays up until the next one replaces
     // it, rather than blinking off; after a long one it lingers briefly.
     const held = next && next.start - cue.end <= HOLD_GAP;
-    const start = Math.max(first.sourceStart, out.length > 0 ? out[out.length - 1].end : 0);
-    let end = held ? nextStart : Math.min(last.sourceEnd + LINGER, nextStart);
-    end = Math.max(end, last.sourceEnd, start + 0.02);
+    const start = Math.max(first.start, out.length > 0 ? out[out.length - 1].end : 0);
+    let end = held ? nextStart : Math.min(last.end + LINGER, nextStart);
+    end = Math.max(end, last.end, start + 0.02);
     if (end > nextStart) end = Math.max(start + 0.001, nextStart);
     if (end <= start) return;
 
@@ -247,7 +218,7 @@ export function buildCaptionTrack(
       lines: lines.map((line) =>
         line.map((w) => ({
           text: w.text,
-          start: Math.min(end, Math.max(start, w.sourceStart)),
+          start: Math.min(end, Math.max(start, w.start)),
         }))
       ),
     });
@@ -267,13 +238,13 @@ export function captionBurnIn(
   words: Word[],
   cuts: TimeRange[],
   style: CaptionStyle,
-  frame: FrameSize
+  frame: FrameSize,
+  pauses: readonly PlacedInsertion[] = [],
+  rates: RateMap = NORMAL_SPEED
 ): CaptionBurnIn | null {
   if (!(frame.width >= 2 && frame.height >= 2)) return null;
-  const track = buildCaptionTrack(words, cuts, style, {
-    width: Math.round(frame.width),
-    height: Math.round(frame.height),
-  });
+  const size = { width: Math.round(frame.width), height: Math.round(frame.height) };
+  const track = buildCaptionTrack(words, cuts, style, size, pauses, rates);
   return track.cues.length > 0 ? { style, track } : null;
 }
 
@@ -282,15 +253,20 @@ export function captionBurnIn(
  * out for the source frame — or null when they're off or there's no video.
  */
 export function exportCaptions(
-  { captions, words }: { captions: CaptionSettings; words: Word[] },
+  {
+    captions,
+    words,
+    insertions = [],
+    speedRegions = [],
+    duration = 0,
+  }: { captions: CaptionSettings; words: Word[]; insertions?: Insertion[]; speedRegions?: SpeedRegion[]; duration?: number },
   cuts: TimeRange[],
   video: { videoWidth: number; videoHeight: number } | null
 ): CaptionBurnIn | null {
   if (!captions.enabled || !video) return null;
-  return captionBurnIn(words, cuts, captions.style, {
-    width: video.videoWidth,
-    height: video.videoHeight,
-  });
+  const frame = { width: video.videoWidth, height: video.videoHeight };
+  const placed = placeInsertions(insertions, cuts, duration);
+  return captionBurnIn(words, cuts, captions.style, frame, placed, rateMap(speedRegions));
 }
 
 /**
@@ -317,8 +293,8 @@ const SAMPLE_REACH = 400;
  *
  * Only the stretch between the hard breaks either side of the playhead is
  * grouped into cues: grouping restarts at each, so that stretch comes out
- * exactly as in the whole track, without laying out an hour of transcript on
- * every change.
+ * exactly as in the whole track (given the same insertions and speed),
+ * without laying out an hour of transcript on every change.
  */
 export function captionSampleWords(
   words: Word[],
@@ -326,17 +302,22 @@ export function captionSampleWords(
   style: CaptionStyle,
   frame: FrameSize,
   time: number,
-  columns = 16
+  { columns = 16, ...timing }: { columns?: number } & WordTiming = {}
 ): string[] {
   // Original case; the line budget below still follows the style's capitals.
-  const kept = captionWords(words, cuts);
-  if (kept.length === 0) return [];
-  let at = kept.findIndex((w) => w.sourceEnd > time);
-  if (at < 0) at = kept.length - 1;
+  const kept = captionWords(words, cuts, timing);
+  // The word at `time` in its own place (a copy's words play elsewhere).
+  const own = kept.flatMap((w, i) => (w.insertion === null ? [i] : []));
+  if (own.length === 0) return [];
+  let k = own.findIndex((i) => kept[i].sourceEnd > time);
+  if (k < 0) k = own.length - 1;
   // Between two words, the one nearer in time.
-  if (at > 0 && time < kept[at].sourceStart && time - kept[at - 1].sourceEnd < kept[at].sourceStart - time) {
-    at -= 1;
+  if (k > 0) {
+    const next = kept[own[k]];
+    const prev = kept[own[k - 1]];
+    if (time < next.sourceStart && time - prev.sourceEnd < next.sourceStart - time) k -= 1;
   }
+  const at = own[k];
   const layout = captionCueLayout(style, frame, { wide: hasWideChars(joinCueWords(kept)) });
   let from = at;
   while (at - from < SAMPLE_REACH && !hardBreakBefore(kept, from, layout.gap)) from--;

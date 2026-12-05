@@ -86,8 +86,11 @@ export const REQUIRED_ENCODERS = [
 ];
 export const REQUIRED_FILTERS = [
   "trim", "atrim", "concat", "scale", "split", "ass",
+  // The frame grid (lib/videoGraph.ts): routing, timing and pacing.
+  "segment", "select", "setpts", "tpad", "fps", "anullsrc",
   // Audio tools (lib/audio/exportGraph.ts).
   "amultiply", "aresample", "pan", "asplit", "afade", "volume", "alimiter", "ebur128", "join",
+  "asetnsamples", "apad", "asetpts", "atempo", "adelay",
 ];
 
 const OS_NAME = { darwin: "mac", win32: "win", linux: "linux" };

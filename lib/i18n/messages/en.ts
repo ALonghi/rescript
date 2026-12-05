@@ -1,3 +1,4 @@
+import { editEn } from "./edit/en";
 /** English UI catalog. Runtime English emitters must match these values exactly
  *  when they flow through {@link localizeRuntimeMessage}. */
 export const en = {
@@ -227,6 +228,27 @@ export const en = {
   "timeline.fit": "Fit to window",
   "timeline.zoomIn": "Zoom in — drag word edges to refine timing",
   "timeline.joinClips": "Join these clips (remove split)",
+  "timeline.deletePauseTitle": "Delete selected pause (Delete)",
+  "timeline.pause": "Pause, {duration}",
+  "timeline.pauseGrip": "Drag right to add a pause",
+  "timeline.pauseResize": "Drag to change the pause’s length",
+  "timeline.menu.label": "Timeline actions",
+  "timeline.menu.split": "Split Here",
+  "timeline.menu.addPause": "Add Pause",
+  "timeline.menu.pauseLength": "Length",
+  "timeline.menu.deletePause": "Delete Pause",
+  "timeline.menu.trimStart": "Trim Start to Playhead",
+  "timeline.menu.trimEnd": "Trim End to Playhead",
+  "timeline.menu.volume": "Volume",
+  "timeline.menu.quieter": "Quieter",
+  "timeline.menu.louder": "Louder",
+  "timeline.menu.mute": "Mute",
+  "timeline.menu.bleep": "Bleep",
+  "timeline.menu.deleteClip": "Delete Clip",
+  "timeline.menu.restore": "Restore",
+  "timeline.menu.join": "Join Clips",
+  "timeline.menu.deleteWord": "Delete Word",
+  "timeline.menu.restoreWord": "Restore Word",
   "timeline.trimStart": "Trim clip start",
   "timeline.trimEnd": "Trim clip end",
   "timeline.hesitationAdjust": "… detected hesitation — drag edges to adjust, or Remove filler words to cut",
@@ -309,8 +331,6 @@ export const en = {
     "Samplitude EDL (.edl) — also opens directly in Reaper.",
   "export.timelineHelpBlender":
     "Blender video editing project (.blend, Blender 5.2+) — save it in the same folder as the original media.",
-  "export.aafOverCap":
-    "This edit has {count} clips; AAF supports up to {max}. Use Resolve, Premiere, Final Cut, Reaper, or Samplitude EDL instead.",
   "export.preparing": "Preparing…",
   "import.reading": "Reading transcript…",
   "import.importing": "Import…",
@@ -659,6 +679,7 @@ export const en = {
   "export.audioChangeMany": "{count} volume changes",
   "export.audioUntouched": "No leveling or volume changes",
   "export.audioEdit": "Edit audio",
+  ...editEn,
 } as const;
 
 export type MessageKey = keyof typeof en;

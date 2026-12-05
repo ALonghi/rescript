@@ -1,4 +1,5 @@
 import type { MessageKey } from "./en";
+import { editSv } from "./edit/sv";
 
 export const sv: Record<MessageKey, string> = {
   "app.title": "Rescript – redigera video som text",
@@ -224,6 +225,27 @@ export const sv: Record<MessageKey, string> = {
   "timeline.fit": "Anpassa till fönstret",
   "timeline.zoomIn": "Zooma in – dra ordens kanter för att justera tidspositionen",
   "timeline.joinClips": "Slå ihop klippen (ta bort delningen)",
+  "timeline.deletePauseTitle": "Radera markerad paus (Delete)",
+  "timeline.pause": "Paus, {duration}",
+  "timeline.pauseGrip": "Dra åt höger för att lägga till en paus",
+  "timeline.pauseResize": "Dra för att ändra pausens längd",
+  "timeline.menu.label": "Tidslinjeåtgärder",
+  "timeline.menu.split": "Dela här",
+  "timeline.menu.addPause": "Lägg till paus",
+  "timeline.menu.pauseLength": "Längd",
+  "timeline.menu.deletePause": "Radera paus",
+  "timeline.menu.trimStart": "Trimma början till uppspelningspositionen",
+  "timeline.menu.trimEnd": "Trimma slutet till uppspelningspositionen",
+  "timeline.menu.volume": "Volym",
+  "timeline.menu.quieter": "Tystare",
+  "timeline.menu.louder": "Högre",
+  "timeline.menu.mute": "Tysta",
+  "timeline.menu.bleep": "Pip",
+  "timeline.menu.deleteClip": "Radera klipp",
+  "timeline.menu.restore": "Återställ",
+  "timeline.menu.join": "Slå ihop klipp",
+  "timeline.menu.deleteWord": "Radera ord",
+  "timeline.menu.restoreWord": "Återställ ord",
   "timeline.trimStart": "Trimma klippets början",
   "timeline.trimEnd": "Trimma klippets slut",
   "timeline.hesitationAdjust": "… upptäckt tvekan – dra i kanterna för att justera eller välj Ta bort utfyllnadsord för att klippa bort",
@@ -298,7 +320,6 @@ export const sv: Record<MessageKey, string> = {
   "export.timelineHelpReaper": "Reaper-projekt (.rpp).",
   "export.timelineHelpSamplitude": "Samplitude EDL (.edl) – kan också öppnas direkt i Reaper.",
   "export.timelineHelpBlender": "Blender-videoredigeringsprojekt (.blend, Blender 5.2+) – spara det i samma mapp som originalmediet.",
-  "export.aafOverCap": "Redigeringen har {count} klipp; AAF stöder högst {max}. Använd Resolve, Premiere, Final Cut, Reaper eller Samplitude EDL i stället.",
   "export.preparing": "Förbereder…",
   "import.reading": "Läser transkript…",
   "import.importing": "Importera…",
@@ -640,4 +661,5 @@ export const sv: Record<MessageKey, string> = {
   "export.audioChangeMany": "{count} volymändringar",
   "export.audioUntouched": "Ingen utjämning eller volymändring",
   "export.audioEdit": "Redigera ljud",
+  ...editSv,
 };

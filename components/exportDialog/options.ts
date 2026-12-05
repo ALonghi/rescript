@@ -60,3 +60,23 @@ export const TIMELINE_HELP_KEY: Record<
   samplitude: "export.timelineHelpSamplitude",
   blender: "export.timelineHelpBlender",
 };
+
+/** What each timeline format carries of the edit: speed, pauses, markers (lib/serializeTimeline.ts). */
+export const TIMELINE_CARRIES_KEY: Record<
+  TimelineExportFormat,
+  | "export.carriesResolve"
+  | "export.carriesPremiere"
+  | "export.carriesFcpx"
+  | "export.carriesAaf"
+  | "export.carriesReaper"
+  | "export.carriesSamplitude"
+  | "export.carriesBlender"
+> = {
+  resolve: "export.carriesResolve",
+  premiere: "export.carriesPremiere",
+  fcpx: "export.carriesFcpx",
+  aaf: "export.carriesAaf",
+  reaper: "export.carriesReaper",
+  samplitude: "export.carriesSamplitude",
+  blender: "export.carriesBlender",
+};

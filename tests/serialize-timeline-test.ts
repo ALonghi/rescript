@@ -1,10 +1,7 @@
 /**
- * Unit tests for NLE timeline export (XML / FCPXML / AAF).
+ * Unit tests for NLE timeline export (XML / FCPXML, Reaper, Samplitude; AAF in ./aaf-test.ts).
  * Run: bun tests/serialize-timeline-test.ts
  */
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
-import { tmpdir } from "os";
-import { join, resolve } from "path";
 import {
   buildNleTimeline,
   mediaFileUrl,
@@ -13,25 +10,8 @@ import {
   serializeTimelineXml,
   stripFcpxmlModDate,
 } from "../lib/serializeTimeline";
-import {
-  AAF_MAX_CLIPS,
-  aafMediaFileUrl,
-  fitAafMediaName,
-  secondsToFrames,
-  writeAafComposition,
-} from "../lib/aaf/patchAaf";
-
-// Node 18+ has fetch; polyfill scaffold loading from disk for AAF tests.
-const scaffoldPath = resolve("assets/aaf/scaffold.aaf");
-const scaffoldBuf = readFileSync(scaffoldPath);
-const realFetch = globalThis.fetch;
-globalThis.fetch = (async (input: RequestInfo | URL) => {
-  const url = String(input);
-  if (url.includes("scaffold.aaf")) {
-    return new Response(scaffoldBuf, { status: 200 });
-  }
-  return realFetch(input);
-}) as typeof fetch;
+import type { HeldRange } from "../lib/exportArgs";
+import { frameSpine } from "../lib/interchange/nleExtras";
 
 function assert(cond: boolean, msg: string) {
   if (!cond) throw new Error(msg);
@@ -42,22 +22,8 @@ const keeps = [
   { start: 2, end: 3.5 },
 ];
 
-/** Its own directory: concurrent runs (bun run check, other checkouts) must not share the file. */
-const aafDir = mkdtempSync(join(tmpdir(), "rescript-aaf-"));
-const aafPath = join(aafDir, "timeline.aaf");
-
 async function main() {
 {
-  const width = "RESCRIPT_MEDIA_PLACEHOLDER".length;
-  assert(fitAafMediaName("a.mp4").length === width, "fit pads");
-  assert(fitAafMediaName("a".repeat(40)).length === width, "fit truncates");
-  const longNamed = fitAafMediaName("My Long Interview Recording Final.mp4");
-  assert(longNamed.length === width, "long name width");
-  assert(longNamed.trimEnd().endsWith(".mp4"), "long name keeps extension");
-  assert(
-    !fitAafMediaName("short.wav").includes("\0"),
-    "padded name has no nulls"
-  );
   assert(mediaFileUrl("clip.mp4").startsWith("file:///"), "file url");
   assert(
     mediaFileUrl("clip.mp4", true).startsWith("file://localhost/"),
@@ -67,12 +33,6 @@ async function main() {
     mediaFileUrl("my clip.mp4").includes("my%20clip.mp4"),
     "xml url encodes spaces"
   );
-  assert(
-    aafMediaFileUrl("my clip.mp4") === "file:///my%20clip.mp4",
-    "aaf url encodes spaces"
-  );
-  assert(secondsToFrames(1, "30") === 30, "30fps frames");
-  assert(secondsToFrames(1, "25") === 25, "25fps frames");
   console.log("helpers: ok");
 }
 
@@ -89,6 +49,57 @@ async function main() {
   assert(timeline.tracks[0].items.length === 2, "two video clips");
   assert(timeline.tracks[1].items.length === 2, "two audio clips");
   console.log("build timeline: ok");
+}
+
+{
+  // Ten 0.5 s pauses at 25 fps: 12.5 frames each. Rounded one by one they'd
+  // come out 13 frames and push every later clip 20 ms more each time; on the
+  // grid every clip starts on the frame its edited time rounds to.
+  const fps = 25;
+  const paused = Array.from({ length: 10 }, (_, i) => ({
+    start: i * 2 + 0.02,
+    end: i * 2 + 1.02,
+    ...(i < 9 ? { holdAfter: { seconds: 0.5 } } : {}),
+  }));
+  // A pause opening the edit, and a 2× clip (0.48 s of timeline) among them.
+  paused[0] = { ...paused[0], holdBefore: { seconds: 0.5 } } as (typeof paused)[number];
+  const sped = { ...paused[4], end: paused[4].start + 0.96, rate: 2 };
+  const ranges = [...paused.slice(0, 4), sped, ...paused.slice(5)];
+  const spine = frameSpine(ranges, { num: fps, den: 1 }, { duration: 25 });
+  let frames = 0;
+  let exact = 0.5;
+  let clip = 0;
+  for (const item of spine) {
+    assert(item.at === frames, "each item starts where the one before ends");
+    if (item.kind === "clip") {
+      assert(frames === Math.round(exact * fps), `clip ${clip + 1} starts on frame ${Math.round(exact * fps)}, not ${frames}`);
+      const r = ranges[clip++];
+      exact += (r.end - r.start) / (("rate" in r ? r.rate : 1) as number) + (r.holdAfter?.seconds ?? 0);
+    }
+    frames += item.frames;
+  }
+  assert(clip === 10, "ten clips");
+  assert(frames === Math.round(exact * fps), `timeline ends on frame ${Math.round(exact * fps)}, not ${frames}`);
+  // The writers' model: every item a whole number of frames, a clip its source range in source time.
+  const timeline = buildNleTimeline({
+    keepRanges: ranges,
+    duration: 25,
+    mediaFileName: "interview.mp4",
+    frameRate: "25",
+    withVideo: true,
+    withAudio: false,
+  });
+  timeline.tracks[0].items.forEach((item, i) => {
+    const d = item.kind === "transition" ? null : item.sourceRange?.duration;
+    assert(!!d && (d.num * fps) % d.den === 0, "every item a whole number of frames");
+    const placed = spine[i];
+    const want = placed.kind === "clip" ? placed.sourceFrames : placed.frames;
+    assert((d!.num * fps) / d!.den === want, `item ${i + 1}: ${want} frames`);
+  });
+  const fast = spine.filter((item) => item.kind === "clip")[4];
+  assert(fast.kind === "clip" && fast.frames === 12 && fast.sourceFrames === 24, "the 2× clip: 12 frames on the timeline, 24 of source");
+
+  console.log("record positions on the frame grid: ok");
 }
 
 {
@@ -285,115 +296,70 @@ async function main() {
 }
 
 {
-  const blob = await writeAafComposition({
-    keepRanges: keeps,
-    duration: 5,
-    mediaFileName: "interview.mp4",
-    frameRate: "30",
-    withVideo: true,
-    withAudio: true,
-  });
-  assert(blob.size > 100_000, `aaf size ${blob.size}`);
-  const buf = Buffer.from(await blob.arrayBuffer());
-  // Compound File magic / CFB signature often starts with D0 CF 11 E0
-  assert(buf[0] === 0xd0 && buf[1] === 0xcf, "cfb magic");
-  assert(buf.includes(Buffer.from("interview.mp4", "utf16le")), "aaf has filename");
-  assert(
-    buf.includes(Buffer.from("file:///interview.mp4", "utf16le")),
-    "aaf has encoded-safe url"
-  );
-  writeFileSync(aafPath, buf);
-  console.log("aaf write: ok");
-}
-
-{
-  const spaced = await writeAafComposition({
-    keepRanges: keeps,
-    duration: 5,
-    mediaFileName: "my clip.mp4",
-    frameRate: "24",
-    withVideo: true,
-    withAudio: true,
-  });
-  const spacedBuf = Buffer.from(await spaced.arrayBuffer());
-  assert(
-    spacedBuf.includes(Buffer.from("file:///my%20clip.mp4", "utf16le")),
-    "aaf encodes spaces in locator url"
-  );
-  console.log("aaf url encoding: ok");
-}
-
-{
-  const tooMany = Array.from({ length: AAF_MAX_CLIPS + 1 }, (_, i) => ({
-    start: i,
-    end: i + 0.5,
-  }));
-  let threw = false;
-  try {
-    await writeAafComposition({
-      keepRanges: tooMany,
-      duration: AAF_MAX_CLIPS + 2,
-      mediaFileName: "interview.mp4",
+  // RPP has no escapes: a quoted string runs to the next of its quote. Each takes one it doesn't
+  // hold, as REAPER writes them; with all three, backticks, its own made '. A backslash stays one.
+  const quoted: Array<[string, string]> = [
+    ['Intro "cold" open', `'Intro "cold" open'`],
+    ["Rock 'n' roll", `"Rock 'n' roll"`],
+    ["Take `two`", '"Take `two`"'],
+    [`He said "it's"`, "`He said \"it's\"`"],
+    ["all `three` \"kinds\" 'here'", "`all 'three' \"kinds\" 'here'`"],
+    ["C:\\Media\\take.wav", '"C:\\Media\\take.wav"'],
+    ["two\nlines", '"two lines"'],
+  ];
+  for (const [name, token] of quoted) {
+    const rpp = serializeReaperRpp({
+      keepRanges: keeps,
+      markers: [{ start: 0.5, name }],
+      duration: 5,
+      mediaFileName: name,
+      projectName: name,
       frameRate: "30",
-      withVideo: true,
+      withVideo: false,
       withAudio: true,
     });
-  } catch (err) {
-    threw = err instanceof Error && err.message.includes(String(AAF_MAX_CLIPS));
+    const line = (prefix: string) => rpp.split("\n").find((l) => l.startsWith(prefix));
+    assert(line("  MARKER") === `  MARKER 1 0.5 ${token} 0 0 1`, `marker ${JSON.stringify(name)}: ${line("  MARKER")}`);
+    assert(line("    NAME") === `    NAME ${token}`, `track name ${JSON.stringify(name)}: ${line("    NAME")}`);
+    assert(line("        FILE") === `        FILE ${token}`, `file ${JSON.stringify(name)}: ${line("        FILE")}`);
   }
-  assert(threw, "aaf rejects >64 clips");
-  console.log("aaf clip cap: ok");
+  console.log("reaper quoting: ok");
 }
 
-// Validate with pyaaf2 when available (optional — skip if not installed).
 {
-  const { spawnSync } = await import("child_process");
-  const probe = spawnSync(
-    "python3",
-    ["-c", "import aaf2"],
-    { encoding: "utf8" }
+  // A slowed clip at the media's end: at 1× its source would run 2 s past it (10 s, [8, 10] at 0.5×).
+  const slowedEnd: HeldRange[] = [{ start: 0, end: 8 }, { start: 8, end: 10, rate: 0.5 }];
+
+  // Samplitude, the same edit and a clip after it: the slowed clip's source to the media's last
+  // sample, then a gap for the rest of its place; what follows plays after it.
+  const sam = (keepRanges: HeldRange[], audioRate: number) =>
+    serializeSamplitudeEdl({ keepRanges, duration: 10, mediaFileName: "talk.wav", frameRate: "30", withVideo: false, withAudio: true, audioRate })
+      .split("\n")
+      .filter((l) => /^\s+1\s+1\s/.test(l))
+      .map((l) => l.trim().split(/\s+/).slice(2, 6).map(Number));
+  const rows = sam([...slowedEnd, { start: 0, end: 1 }], 48000);
+  assert(
+    JSON.stringify(rows) === JSON.stringify([[0, 384000, 0, 384000], [384000, 480000, 384000, 480000], [576000, 624000, 0, 48000]]),
+    `Samplitude: record-out at the media's 480000 samples, a 2 s gap: ${JSON.stringify(rows)}`
   );
-  if (probe.status !== 0) {
-    console.warn("SKIP: pyaaf2 not installed; AAF round-trip check skipped");
-  } else {
-    const py = spawnSync(
-      "python3",
-      [
-        "-c",
-        `
-import aaf2, sys
-with aaf2.open(sys.argv[1], "r") as f:
-    tops = list(f.content.toplevel())
-    assert len(tops) == 1, tops
-    comp = tops[0]
-    slots = list(comp.slots)
-    assert len(slots) == 2, len(slots)
-    for slot in slots:
-        comps = list(slot.segment.components)
-        assert len(comps) == 2, len(comps)
-        assert comps[0].length == 30, comps[0].length
-        assert comps[1].start == 60, comps[1].start
-        assert comps[1].length == 45, comps[1].length
-print("pyaaf2: ok")
-`,
-        aafPath,
-      ],
-      { encoding: "utf8" }
-    );
-    if (py.status !== 0) {
-      console.error(py.stdout, py.stderr);
-      throw new Error("pyaaf2 validation failed");
-    }
-    process.stdout.write(py.stdout);
-  }
+  // Only rounding past the end (1000 Hz: the last clip from sample 9499.7, rounded to 9500, 501 on
+  // the grid): it starts a sample earlier, its length and place kept.
+  const nudged = sam([{ start: 0, end: 2, holdAfter: { seconds: 0.5003 } }, { start: 9.4997, end: 10 }], 1000);
+  assert(JSON.stringify(nudged) === JSON.stringify([[0, 2000, 0, 2000], [2500, 3001, 9499, 10000]]), `Samplitude: rounding, nudged: ${JSON.stringify(nudged)}`);
+  // A slowed clip mid-source: its own 2 s of audio at 1×, then a gap for the rest of its 4 s place — not the
+  // 2 s after its cut-out, which the edit cut; the clip after it plays at its place.
+  const slowedMid = sam([{ start: 1, end: 3, rate: 0.5 }, { start: 6, end: 7 }], 1000);
+  assert(JSON.stringify(slowedMid) === JSON.stringify([[0, 2000, 1000, 3000], [4000, 5000, 6000, 7000]]), `Samplitude: slowed mid-source, its own audio: ${JSON.stringify(slowedMid)}`);
+  // Sped up: as much of its own audio as its place holds.
+  const spedMid = sam([{ start: 1, end: 5, rate: 2 }], 1000);
+  assert(JSON.stringify(spedMid) === JSON.stringify([[0, 2000, 1000, 3000]]), `Samplitude: sped up, its first part: ${JSON.stringify(spedMid)}`);
+  console.log("source never past the media's end: ok");
 }
 
 console.log("ALL SERIALIZE TIMELINE TESTS PASSED");
 }
 
-main()
-  .catch((err) => {
-    console.error(err);
-    process.exitCode = 1;
-  })
-  .finally(() => rmSync(aafDir, { recursive: true, force: true }));
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

@@ -1,5 +1,6 @@
 import type { UiLocale } from "@/lib/i18n/locales";
-import type { ExportRequest, FrameRate } from "@/lib/exportArgs";
+import type { FrameRate } from "@/lib/exportArgs";
+import type { ExportRequest } from "@/lib/exportRequest";
 
 /** Resting sizes the Electron shell switches between. */
 export type WindowMode = "compact" | "expanded";
@@ -16,7 +17,58 @@ export type MenuCommand =
   /** File › Show All Projects: save, then go back to the projects home screen. */
   | { type: "show-projects" }
   /** File › Export Project…: export the project open in this window as a .rescript bundle. */
-  | { type: "export-project" };
+  | { type: "export-project" }
+  /** Clip › …: an edit at the playhead or on the selection (components/timeline/clipActions.ts). */
+  | { type: "clip"; action: ClipMenuAction }
+  /** Edit › Undo / Redo (lib/editMenu.ts). */
+  | { type: "edit"; action: "undo" | "redo" };
+
+/** The Clip menu's items, by what they do (mirrors electron/menu.ts). */
+export type ClipMenuAction =
+  | "split"
+  | "add-pause"
+  | "add-marker"
+  | "trim-start"
+  | "trim-end"
+  | "mark-in"
+  | "mark-out"
+  | "select-clip"
+  | "duplicate"
+  | "move-to-start"
+  | "copy-to-start"
+  | "play-range"
+  | "play-around"
+  | "speed-0.5"
+  | "speed-0.75"
+  | "speed-1"
+  | "speed-1.25"
+  | "speed-1.5"
+  | "speed-2"
+  | "delete";
+
+/** The key each Clip item's action is on in the editor, as an Electron accelerator. Mirrors electron/menu.ts. */
+export type ClipShortcuts = Partial<Record<ClipMenuAction, string>>;
+
+/**
+ * Where a page's keys go: into a text field; into the editor's body, where
+ * its bare-key shortcuts act; anywhere else. Mirrors electron/menu.ts.
+ */
+export type MenuFocus = "typing" | "editor" | "other";
+
+/** What a window's page tells its menus (components/desktopMenuState.ts). Mirrors electron/menu.ts. */
+export interface PageMenuState {
+  focus: MenuFocus;
+  /** The step Edit › Undo would take back, named; null when it would do nothing. */
+  undo: string | null;
+  /** The step Edit › Redo would take again, named; null when it would do nothing. */
+  redo: string | null;
+  /** The Clip items that would act now. */
+  clip: ClipMenuAction[];
+  /** The speed what the Clip items act on plays at, for Speed's tick; null when mixed or nothing would change. */
+  speed: number | null;
+  /** The key each Clip item is on in the editor. */
+  keys: ClipShortcuts;
+}
 
 /** Why a native media call didn't succeed (mirrors `MediaFailure` in electron/media.ts). */
 export type NativeMediaFailure =
@@ -49,7 +101,10 @@ export interface RescriptDesktopMedia {
     onProgress?: (ratio: number) => void
   ) => Promise<NativeMediaResult<{ mediaId: string }>>;
   releaseMedia: (mediaId: string) => Promise<NativeMediaResult>;
-  /** `frameRate` is the video stream's rate, also reported when there's no audio. */
+  /**
+   * `frameRate` is the video stream's rate, and `pictureEnd` where its picture
+   * ends (lib/pictureEnd.ts), both also reported when there's no audio.
+   */
   extractAudio: (
     mediaId: string
   ) => Promise<
@@ -58,10 +113,11 @@ export interface RescriptDesktopMedia {
         pcmId: string;
         byteLength: number;
         frameRate: FrameRate | null;
+        pictureEnd?: number | null;
         /** Per-channel scan (lib/audio/channelScan.ts); null when it couldn't be read. */
         channels?: unknown;
       }
-    | { ok: false; code: NativeMediaFailure; detail?: string; frameRate?: FrameRate | null }
+    | { ok: false; code: NativeMediaFailure; detail?: string; frameRate?: FrameRate | null; pictureEnd?: number | null }
   >;
   readPcm: (
     pcmId: string,
@@ -152,6 +208,8 @@ export interface RescriptDesktop {
   setUiLocale: (locale: UiLocale) => void;
   /** Publish the saved-project list (newest first) for File › Recent Projects. */
   setRecentProjects: (projects: Array<{ id: string; name: string }>) => void;
+  /** Tell the menus what this page shows them (null: nothing; the shell forgets it). Older shells lack it. */
+  setMenuState?: (state: PageMenuState | null) => void;
   /**
    * Tell the main process which project this window is editing (null on the
    * home screen). Used to title the window, list it in the Window menu, and

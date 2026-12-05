@@ -61,9 +61,9 @@ name that says what it does.
 ### Grandfathered files (the ratchet)
 
 Six files were over the limit when the rule landed. `lib/align.ts`,
-`workers/transcription.worker.ts` and `components/Timeline.tsx` have since
-been split. Three remain: `lib/store.ts`, `components/ProjectLibrary.tsx`
-and `components/ExportDialog.tsx`.
+`workers/transcription.worker.ts`, `components/Timeline.tsx` and
+`components/ExportDialog.tsx` have since been split. Two remain:
+`lib/store.ts` and `components/ProjectLibrary.tsx`.
 `scripts/file-length-baseline.json` lists them with the most lines each one
 may have. That file is the source of truth, not this list.
 
@@ -194,11 +194,36 @@ composes the stages and exports only the public interface.
 These sit just under the limit. The next feature that touches one should
 extract something first instead of nudging it over:
 
-- `electron/main.ts` (743): move `app://` static serving into
-  `electron/appProtocol.ts` (`t3/project-file-export-import` is doing this),
-  or move the IPC handlers into their own module.
-- `lib/serializeTranscript.ts` (743): `t3/captions-burn-in` moves cue building
-  into `lib/captionCues.ts`, taking it to about 620. The binary document
-  writers (DOCX, PDF) are the next natural move.
-- `electron/media.ts` (691): two in-flight branches together take it to
-  about 740.
+- `electron/main.ts` (631): `app://` static serving went to
+  `electron/appProtocol.ts` and the application menu's window bookkeeping
+  to `electron/appMenu.ts`. The remaining IPC handlers are the next move.
+- `electron/media.ts` (547): the export render job went to
+  `electron/exportRender.ts` and the failure results to
+  `electron/mediaFailure.ts`. The PCM handlers (extract, read, release)
+  are the next move.
+- `lib/serializeTranscript.ts` (629): cue building went to
+  `lib/captionCues.ts`; the binary document writers (DOCX, PDF) are the
+  next natural move.
+- `lib/previewPlayer.ts` (633): the preview's player, out of
+  `hooks/useSequencePlayer.ts` (125), which keeps only the loop and the
+  React glue. The decisions are in `lib/sequencePlayback.ts`, the picture
+  handover's in `lib/pictureHandover.ts` and the early start's in
+  `lib/preroll.ts`. The two elements' bookkeeping is in
+  `lib/previewElements.ts`, the standby's picture (where it waits, when it
+  goes on screen, the vsync estimate) in `lib/standbyPicture.ts`, the
+  bridge's still over both (the export's first frame at a cut, and a switch
+  the compositor makes should the page be held up) in
+  `lib/pictureBridge.ts`, a speed change's handover in `lib/respeed.ts`, the
+  early start's timer in `lib/prerollTimer.ts`, the retake audition in
+  `lib/retakeAudition.ts`, what a stopped preview shows (the export's frame
+  at the playhead) in `lib/stoppedFrame.ts` and its still over a start in
+  `lib/stoppedStill.ts`. The element events (attach, play, pause, new
+  media) are the next move.
+- `lib/previewElements.ts` (675): the two elements' bookkeeping. What a
+  hidden page's last frame shows on return (`pageHidden`, `pageShown`, the
+  re-park just in time and the hidden tab's steps for it) and the early
+  start (`startEarly`, `cancelEarly`, turning the element it leaves down)
+  are the next moves.
+- `lib/pictureHandover.ts` (612): the picture handover's decisions. The
+  bridge's (`bridgeFrame`, `bridgeOver`, `frameNumber`) and the
+  compositor's deadline (`pictureDeadline`) are the next move.

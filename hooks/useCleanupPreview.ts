@@ -2,7 +2,12 @@
 
 import { useEffect, type RefObject } from "react";
 import { useEditorStore } from "@/lib/store";
-import { selectCleanupRequest, selectFillCurves, selectRenderedCleanup } from "@/lib/audio/cleanupDerived";
+import {
+  pausesPlayRoomTone,
+  selectCleanupRequest,
+  selectFillCurves,
+  selectRenderedCleanup,
+} from "@/lib/audio/cleanupDerived";
 import type { CleanupRequest } from "@/lib/audio/cleanupGraph";
 import { resumePreviewAudio } from "@/lib/audio/previewGain";
 import {
@@ -22,14 +27,14 @@ const DEBOUNCE_MS = 450;
 
 type Job = { key: string; request: CleanupRequest; sample?: { start: number; end: number } };
 
-/** What the settings call for: the clean-up track and the room-tone cycle, each null for none. */
+/** What the settings call for: the clean-up track and the room-tone cycle (mutes or pauses to fill), each null for none. */
 function wanted(s: ReturnType<typeof useEditorStore.getState>): { track: Job | null; room: Job | null } {
   if (!s.videoFile || !s.hasAudio) return { track: null, room: null };
   const rendered = selectRenderedCleanup(s);
   const track = rendered ? { key: JSON.stringify(rendered), request: rendered } : null;
   const request = selectCleanupRequest(s);
   const room =
-    request?.sample && selectFillCurves(s).roomTone
+    request?.sample && (selectFillCurves(s).roomTone || pausesPlayRoomTone(s))
       ? { key: JSON.stringify(request), request, sample: request.sample }
       : null;
   return { track, room };
@@ -54,7 +59,7 @@ function wanted(s: ReturnType<typeof useEditorStore.getState>): { track: Job | n
  * One render at a time, newest settings winning. Progress goes to the
  * store's `cleanupPreview` for the UI.
  */
-export function useCleanupPreview(mediaRef: RefObject<HTMLMediaElement | null>, mediaUrl: string | null) {
+export function useCleanupPreview(mediaRefs: ReadonlyArray<RefObject<HTMLMediaElement | null>>, mediaUrl: string | null) {
   useEffect(() => {
     let disposed = false;
     let busy = false;
@@ -74,10 +79,12 @@ export function useCleanupPreview(mediaRef: RefObject<HTMLMediaElement | null>, 
 
     // Load a new render into the graph now, so it's ready when (or while) the media plays.
     const prepare = () => {
-      const el = mediaRef.current;
-      if (!el) return;
-      prepareCleanupPreview(el);
-      if (!el.paused) resumePreviewAudio();
+      for (const ref of mediaRefs) {
+        const el = ref.current;
+        if (!el) continue;
+        prepareCleanupPreview(el);
+        if (!el.paused) resumePreviewAudio();
+      }
     };
     const installTrack = (next: { key: string; url: string } | null) => {
       if (track) URL.revokeObjectURL(track.url);
@@ -145,7 +152,7 @@ export function useCleanupPreview(mediaRef: RefObject<HTMLMediaElement | null>, 
             continue;
           }
 
-          const span = job ? previewWindow(mediaRef.current?.currentTime ?? 0, s.duration) : null;
+          const span = job ? previewWindow(s.currentTime, s.duration) : null;
           if (job && span && win?.key !== job.key && windowFailedKey !== job.key) {
             setStatus("rendering", 0);
             try {
@@ -230,7 +237,8 @@ export function useCleanupPreview(mediaRef: RefObject<HTMLMediaElement | null>, 
         s.channelStats !== prev.channelStats ||
         s.audioAnalysis !== prev.audioAnalysis ||
         s.words !== prev.words ||
-        s.volumeRegions !== prev.volumeRegions
+        s.volumeRegions !== prev.volumeRegions ||
+        s.insertions !== prev.insertions
       ) {
         schedule();
       }
@@ -243,5 +251,7 @@ export function useCleanupPreview(mediaRef: RefObject<HTMLMediaElement | null>, 
       installWindow(null);
       setPreviewRoomTone(null);
     };
-  }, [mediaRef, mediaUrl]);
+    // The refs are the preview's own two, fixed for its life.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mediaUrl]);
 }

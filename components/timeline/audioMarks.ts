@@ -136,6 +136,9 @@ function mainKind(pieces: readonly VolumePiece[]): VolumeKind {
   return best;
 }
 
+/** Track x of a time: plain `t × pps`, or the timeline's own scale when pauses take room on it. */
+export type TrackX = (t: number, side: "before" | "after") => number;
+
 /**
  * The volume regions as marks at `pps`, left to right, over the parts of
  * them `keep` still plays (`keep` is the edit's kept ranges).
@@ -143,7 +146,8 @@ function mainKind(pieces: readonly VolumePiece[]): VolumeKind {
 export function layoutVolumeMarks(
   regions: readonly VolumeRegion[],
   keep: readonly TimeRange[],
-  pps: number
+  pps: number,
+  trackX: TrackX = (t) => t * pps
 ): VolumeMark[] {
   if (!(pps > 0)) return [];
   const marks: VolumeMark[] = [];
@@ -155,7 +159,10 @@ export function layoutVolumeMarks(
     if (!kind) continue;
     const parts = clipToRanges(region.start, region.end, keep);
     if (parts.length === 0) continue;
-    const pieces = parts.map((p) => ({ x: p.start * pps, width: (p.end - p.start) * pps, kind }));
+    const pieces = parts.map((p) => {
+      const left = trackX(p.start, "after");
+      return { x: left, width: Math.max(0, trackX(p.end, "before") - left), kind };
+    });
     const x = pieces[0].x;
     const width = rightOf(pieces[pieces.length - 1]) - x;
 
@@ -313,9 +320,10 @@ export const MARK_ROOM_PX = labelWidth({ icon: true, text: null }, MARK_LABEL) +
 export function layoutChangeMarks(
   regions: readonly VolumeRegion[],
   keep: readonly TimeRange[],
-  pps: number
+  pps: number,
+  trackX?: TrackX
 ): VolumeMark[] {
-  return gatherClose(layoutVolumeMarks(regions, keep, pps), MARK_ROOM_PX);
+  return gatherClose(layoutVolumeMarks(regions, keep, pps, trackX), MARK_ROOM_PX);
 }
 
 /**

@@ -1,4 +1,5 @@
 import type { MessageKey } from "./en";
+import { editZhCN } from "./edit/zh-CN";
 
 /** Simplified Chinese UI catalog. Every key in {@link en} must be present. */
 export const zhCN: Record<MessageKey, string> = {
@@ -228,6 +229,27 @@ export const zhCN: Record<MessageKey, string> = {
   "timeline.fit": "适合窗口",
   "timeline.zoomIn": "放大 — 拖动文字边缘可微调时间",
   "timeline.joinClips": "合并片段（移除分割点）",
+  "timeline.deletePauseTitle": "删除所选停顿（Delete）",
+  "timeline.pause": "停顿，{duration}",
+  "timeline.pauseGrip": "向右拖动以添加停顿",
+  "timeline.pauseResize": "拖动以更改停顿时长",
+  "timeline.menu.label": "时间线操作",
+  "timeline.menu.split": "在此分割",
+  "timeline.menu.addPause": "添加停顿",
+  "timeline.menu.pauseLength": "时长",
+  "timeline.menu.deletePause": "删除停顿",
+  "timeline.menu.trimStart": "将开头修剪到播放位置",
+  "timeline.menu.trimEnd": "将结尾修剪到播放位置",
+  "timeline.menu.volume": "音量",
+  "timeline.menu.quieter": "调低",
+  "timeline.menu.louder": "调高",
+  "timeline.menu.mute": "静音",
+  "timeline.menu.bleep": "加哔声",
+  "timeline.menu.deleteClip": "删除片段",
+  "timeline.menu.restore": "恢复",
+  "timeline.menu.join": "合并片段",
+  "timeline.menu.deleteWord": "删除词语",
+  "timeline.menu.restoreWord": "恢复词语",
   "timeline.trimStart": "修剪片段开头",
   "timeline.trimEnd": "修剪片段结尾",
   "timeline.hesitationAdjust": "检测到停顿语气 — 可拖动边缘调整，或用“移除语气词”剪除",
@@ -308,8 +330,6 @@ export const zhCN: Record<MessageKey, string> = {
     "Samplitude EDL（.edl）— 也可在 Reaper 中直接打开。",
   "export.timelineHelpBlender":
     "Blender 视频编辑工程（.blend，Blender 5.2 及以上）— 请保存在与原始媒体相同的文件夹中。",
-  "export.aafOverCap":
-    "此编辑有 {count} 个片段；AAF 最多支持 {max} 个。请改用 Resolve、Premiere、Final Cut、Reaper 或 Samplitude EDL。",
   "export.preparing": "正在准备…",
   "import.reading": "正在读取转录文本…",
   "import.importing": "正在导入…",
@@ -658,4 +678,5 @@ export const zhCN: Record<MessageKey, string> = {
   "export.audioChangeMany": "{count} 处音量调整",
   "export.audioUntouched": "没有人声均衡或音量调整",
   "export.audioEdit": "编辑音频",
+  ...editZhCN,
 };

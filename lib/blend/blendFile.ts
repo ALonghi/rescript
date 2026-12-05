@@ -202,16 +202,19 @@ export class BlendFile {
   }
 }
 
-/** Typed access to one struct instance inside a block. */
+/** Typed access to one struct instance inside a block (its `index`-th, in a block holding an array of them). */
 export class StructView {
   private readonly view: DataView;
+  private readonly base: number;
 
   constructor(
     private readonly sdna: Sdna,
     readonly type: string,
-    readonly block: BlendBlock
+    readonly block: BlendBlock,
+    index = 0
   ) {
     this.view = new DataView(block.data.buffer, block.data.byteOffset, block.data.byteLength);
+    this.base = index * sdna.sizeOf(type);
   }
 
   private at(path: string, kind: string) {
@@ -219,7 +222,7 @@ export class StructView {
     if (f.pointer ? kind !== "ptr" : !f.type.includes(kind) && kind !== "str") {
       throw new Error(`${this.type}.${path} is ${f.pointer ? "a pointer" : f.type}, not ${kind}`);
     }
-    return f.offset;
+    return this.base + f.offset;
   }
 
   getInt(path: string): number {
@@ -240,6 +243,12 @@ export class StructView {
   setFloat(path: string, v: number): void {
     this.view.setFloat32(this.at(path, "float"), v, true);
   }
+  getDouble(path: string): number {
+    return this.view.getFloat64(this.at(path, "double"), true);
+  }
+  setDouble(path: string, v: number): void {
+    this.view.setFloat64(this.at(path, "double"), v, true);
+  }
   getPointer(path: string): bigint {
     return this.view.getBigUint64(this.at(path, "ptr"), true);
   }
@@ -248,7 +257,8 @@ export class StructView {
   }
   getString(path: string): string {
     const f = this.sdna.field(this.type, path);
-    const bytes = this.block.data.subarray(f.offset, f.offset + f.size);
+    const offset = this.base + f.offset;
+    const bytes = this.block.data.subarray(offset, offset + f.size);
     const end = bytes.indexOf(0);
     return new TextDecoder().decode(end < 0 ? bytes : bytes.subarray(0, end));
   }
@@ -260,7 +270,8 @@ export class StructView {
     if (encoded.byteLength >= f.size) {
       throw new Error(`"${value}" is too long for ${this.type}.${path} (${f.size - 1} bytes)`);
     }
-    const target = this.block.data.subarray(f.offset, f.offset + f.size);
+    const offset = this.base + f.offset;
+    const target = this.block.data.subarray(offset, offset + f.size);
     target.fill(0);
     target.set(encoded);
   }

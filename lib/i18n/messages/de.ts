@@ -1,4 +1,5 @@
 import type { MessageKey } from "./en";
+import { editDe } from "./edit/de";
 
 /** German UI catalog. Every key in {@link en} must be present. */
 export const de: Record<MessageKey, string> = {
@@ -226,6 +227,27 @@ export const de: Record<MessageKey, string> = {
   "timeline.fit": "An Fenster anpassen",
   "timeline.zoomIn": "Vergrößern — Wortkanten ziehen, um Timing zu verfeinern",
   "timeline.joinClips": "Diese Clips verbinden (Teilung entfernen)",
+  "timeline.deletePauseTitle": "Ausgewählte Pause löschen (Delete)",
+  "timeline.pause": "Pause, {duration}",
+  "timeline.pauseGrip": "Nach rechts ziehen, um eine Pause einzufügen",
+  "timeline.pauseResize": "Ziehen, um die Länge der Pause zu ändern",
+  "timeline.menu.label": "Zeitleisten-Aktionen",
+  "timeline.menu.split": "Hier teilen",
+  "timeline.menu.addPause": "Pause einfügen",
+  "timeline.menu.pauseLength": "Länge",
+  "timeline.menu.deletePause": "Pause löschen",
+  "timeline.menu.trimStart": "Anfang bis Abspielposition trimmen",
+  "timeline.menu.trimEnd": "Ende bis Abspielposition trimmen",
+  "timeline.menu.volume": "Lautstärke",
+  "timeline.menu.quieter": "Leiser",
+  "timeline.menu.louder": "Lauter",
+  "timeline.menu.mute": "Stummschalten",
+  "timeline.menu.bleep": "Überpiepen",
+  "timeline.menu.deleteClip": "Clip löschen",
+  "timeline.menu.restore": "Wiederherstellen",
+  "timeline.menu.join": "Clips verbinden",
+  "timeline.menu.deleteWord": "Wort löschen",
+  "timeline.menu.restoreWord": "Wort wiederherstellen",
   "timeline.trimStart": "Clip-Anfang trimmen",
   "timeline.trimEnd": "Clip-Ende trimmen",
   "timeline.hesitationAdjust": "… Zögern erkannt — Kanten ziehen zum Anpassen oder mit Füllwörter entfernen schneiden",
@@ -307,8 +329,6 @@ export const de: Record<MessageKey, string> = {
     "Samplitude-EDL (.edl) — öffnet sich auch direkt in Reaper.",
   "export.timelineHelpBlender":
     "Blender-Videoschnittprojekt (.blend, Blender 5.2+) — im selben Ordner wie die Originaldatei speichern.",
-  "export.aafOverCap":
-    "Dieser Schnitt hat {count} Clips; AAF unterstützt bis zu {max}. Nutze Resolve, Premiere, Final Cut, Reaper oder Samplitude-EDL.",
   "export.preparing": "Wird vorbereitet…",
   "import.reading": "Transkript wird gelesen…",
   "import.importing": "Import läuft…",
@@ -652,4 +672,5 @@ export const de: Record<MessageKey, string> = {
   "export.audioChangeMany": "{count} Lautstärkeänderungen",
   "export.audioUntouched": "Keine Angleichung oder Lautstärkeänderung",
   "export.audioEdit": "Audio bearbeiten",
+  ...editDe,
 };

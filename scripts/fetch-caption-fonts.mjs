@@ -22,7 +22,8 @@
  * panel and Export dialog warn about them.
  */
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { replaceFile } from "./sync-assets.mjs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -95,7 +96,7 @@ async function fetchFont({ file, url, sha256: expected }) {
   }
   // copy-assets ran at install time, possibly before this; serve it too.
   mkdirSync(PUBLIC_DIR, { recursive: true });
-  copyFileSync(dst, join(PUBLIC_DIR, file));
+  replaceFile(dst, join(PUBLIC_DIR, file));
 }
 
 /**
@@ -107,7 +108,7 @@ async function fetchFont({ file, url, sha256: expected }) {
 function syncCommittedFonts() {
   mkdirSync(PUBLIC_DIR, { recursive: true });
   for (const file of readdirSync(FONT_DIR)) {
-    if (/\.(ttf|ttc|txt)$/.test(file)) copyFileSync(join(FONT_DIR, file), join(PUBLIC_DIR, file));
+    if (/\.(ttf|ttc|txt)$/.test(file)) replaceFile(join(FONT_DIR, file), join(PUBLIC_DIR, file));
   }
 }
 

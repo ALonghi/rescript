@@ -1,7 +1,7 @@
 /**
  * Burned-in captions as an ASS (Advanced SubStation Alpha) script for
  * ffmpeg's libass `ass` filter — in ffmpeg.wasm (`lib/ffmpeg.ts`) and in the
- * desktop app's native ffmpeg (`electron/media.ts`).
+ * desktop app's native ffmpeg (`electron/exportRender.ts`).
  *
  * The renderer lays the captions out (`lib/captionTrack.ts`: which words, which
  * lines, when) and sends a {@link CaptionBurnIn}; the script itself is built
@@ -9,10 +9,10 @@
  * preview (`components/CaptionOverlay.tsx`) walks the same {@link captionEvents},
  * so what plays in the editor is what gets burned in.
  *
- * Times are in **original media** seconds, not edited-timeline seconds: the
- * export renders captions onto the source frames before they're trimmed and
- * concatenated (see `buildVideoExport`), so each caption stays on exactly the
- * frames it was spoken over however the cuts round to frame boundaries.
+ * A track's times are on the edited timeline, as the preview plays them. An
+ * export moves them onto the frames of its render (lib/captionFrames.ts:
+ * frame k at k cs) and burns the script onto the finished frames, so each
+ * frame shows the caption of the moment its picture is from.
  */
 import { wordSeparator } from "./captionCues";
 import {
@@ -38,7 +38,7 @@ import {
   type FrameSize,
 } from "./captionStyle";
 
-/** One word of a caption, timed in original media seconds. */
+/** One word of a caption, timed on its track's clock (the edited timeline; a render's frames, lib/captionFrames.ts). */
 export interface CaptionTrackWord {
   /** Display text (already upper-cased when the style asks for capitals). */
   text: string;
@@ -48,7 +48,7 @@ export interface CaptionTrackWord {
 
 /** One on-screen caption. */
 export interface CaptionTrackCue {
-  /** Shown over [start, end) in original media seconds. */
+  /** Shown over [start, end) on its track's clock. */
   start: number;
   end: number;
   /** Words, wrapped into display lines. */

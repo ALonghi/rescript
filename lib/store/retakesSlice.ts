@@ -13,6 +13,8 @@ import {
   type RetakeSuggestion,
 } from "../retakes";
 import type { TimeRange, Word } from "../types";
+import { labelled } from "./history";
+import { frameSeekTime } from "../sequencePlayback";
 
 /**
  * A suggestion being auditioned. Playback runs from `start` to `end`, jumping
@@ -175,7 +177,7 @@ export const createRetakesSlice: StateCreator<RetakesHost, [], [], RetakesSlice>
     if (!target) return;
     const nextActive = neighborRetakeId(s, id);
     if (s.retakePreview?.id === id) s.stopRetakePreview();
-    get().deleteWords(target.cutWordIds);
+    labelled("history.removeRetake", () => get().deleteWords(target.cutWordIds));
     set((st) => ({
       retakeReview: { ...st.retakeReview, activeId: activeAfter(st, nextActive, target.cutStart) },
     }));
@@ -200,13 +202,13 @@ export const createRetakesSlice: StateCreator<RetakesHost, [], [], RetakesSlice>
     const visible = selectRetakeSuggestions(s);
     if (visible.length === 0) return;
     s.stopRetakePreview();
-    s.deleteWords(visible.flatMap((r) => r.cutWordIds));
+    labelled("history.removeRetakes", () => s.deleteWords(visible.flatMap((r) => r.cutWordIds)));
     set((st) => ({ retakeReview: { ...st.retakeReview, activeId: null } }));
   },
   restoreRetakes: () => {
     const ids = findRemovedRetakeWordIds(get().words);
     if (ids.length === 0) return;
-    get().restoreWords(ids);
+    labelled("history.restoreRetake", () => get().restoreWords(ids));
   },
   previewRetake: (id, mode = "original") => {
     const s = get();
@@ -220,7 +222,7 @@ export const createRetakesSlice: StateCreator<RetakesHost, [], [], RetakesSlice>
       mode === "result" && target.keepStart > target.cutStart
         ? [{ start: target.cutStart, end: target.keepStart }]
         : [];
-    media.currentTime = start;
+    media.currentTime = frameSeekTime(start);
     set({
       currentTime: start,
       retakePreview: { id, mode, start, end, skip },

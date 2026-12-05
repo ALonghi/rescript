@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
 import { useEditorStore } from "@/lib/store";
 import { hydratePlaybackRatePreference } from "@/lib/store/preferences";
-import { getCutRanges, isWordCutOut } from "@/lib/edits";
 import { getFFmpeg, releaseFFmpeg } from "@/lib/ffmpeg";
 import { activeMediaEngine, extractAudio } from "@/lib/mediaEngine";
 import { VAD_SAMPLE_RATE } from "@/lib/vad";
@@ -14,6 +13,7 @@ import { reportError } from "@/lib/sentry";
 import { syncTelemetryPref } from "@/lib/telemetry";
 import { useMediaEngineSupport } from "@/hooks/useMediaEngineSupport";
 import { useDesktopMenu } from "@/hooks/useDesktopMenu";
+import { useEditorShortcuts } from "@/hooks/useEditorShortcuts";
 import { useProjectSession } from "@/hooks/useProjectSession";
 import { useIsDesktopLayout } from "@/hooks/useIsDesktopLayout";
 import { cancelTranscription, useTranscriber } from "@/hooks/useTranscriber";
@@ -25,8 +25,9 @@ import TranscriptPanel from "./TranscriptPanel";
 import MediaPreview from "./MediaPreview";
 import Timeline from "./Timeline";
 import ExportDialog from "./ExportDialog";
+import HistoryButtons from "./HistoryButtons";
 import ProjectBundleDialog from "./bundle/ProjectBundleDialog";
-import { Download, Redo2, Undo2 } from "lucide-react";
+import { Download } from "lucide-react";
 import LogoLoader from "./LogoLoader";
 import SettingsMenu from "./SettingsMenu";
 import ModelSelector, {
@@ -39,7 +40,6 @@ import { isModelId, loadModelPreference, MODEL_ORDER } from "@/lib/models";
 import { BUNDLE_ACCEPT, isProjectBundleFile } from "@/lib/projectBundle";
 import { useBundleRequests } from "@/lib/bundleRequests";
 import { prepareToLeaveProject } from "@/lib/projectNavigation";
-import { isInModalDialog, isTypingTarget } from "@/lib/keyboard";
 import { en } from "@/lib/i18n/messages/en";
 import { useI18n } from "./I18nProvider";
 
@@ -50,7 +50,16 @@ const WINDOW_MODE_OVERLAY_MS = 380;
 
 /** Transcript and preview split, resizable in both orientations. Wide screens
  *  put the transcript first (left of the preview); stacked screens lead with
- *  the preview on top. Each orientation remembers its own sizes. */
+ *  the preview on top. Each orientation remembers its own sizes.
+ *
+ *  One group for both, never mounted again when the orientation changes
+ *  (crossing the breakpoint, docking DevTools): that would make new media
+ *  elements, at the start of the media, and a fresh transcript scrolled to
+ *  its top. The panels keep their places in the DOM, so nothing in them is
+ *  even moved: stacked, CSS `order` puts the preview on top, and the group,
+ *  which sizes panels by where they are on screen, takes them in that order.
+ *  It restores each orientation's layout as its panel order changes (the
+ *  last one this session, else the saved one, else the defaults). */
 function SplitWorkspace({ orientation }: { orientation: "horizontal" | "vertical" }) {
   const horizontal = orientation === "horizontal";
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({
@@ -58,55 +67,35 @@ function SplitWorkspace({ orientation }: { orientation: "horizontal" | "vertical
     storage: typeof window !== "undefined" ? localStorage : undefined,
   });
 
-  const preview = (
-    <Panel
-      id="media"
-      defaultSize={horizontal ? "44%" : "34vh"}
-      minSize={horizontal ? 320 : 140}
-      className="flex min-h-0 min-w-0 flex-col"
-    >
-      <MediaPreview />
-    </Panel>
-  );
-  const transcript = (
-    <Panel
-      id="transcript"
-      defaultSize={horizontal ? "56%" : "66%"}
-      minSize={horizontal ? "20%" : 160}
-      className="flex min-h-0 min-w-0 flex-col"
-    >
-      <TranscriptPanel />
-    </Panel>
-  );
-  const separator = (
-    <Separator
-      className={`${horizontal ? "w-px" : "h-px"} bg-zinc-200 outline-none transition-colors hover:bg-zinc-300 data-[separator=active]:bg-zinc-300 data-[separator=focus]:bg-zinc-300 dark:bg-zinc-800 dark:hover:bg-zinc-700 dark:data-[separator=active]:bg-zinc-700 dark:data-[separator=focus]:bg-zinc-700`}
-    />
-  );
-
   return (
     <Group
       orientation={orientation}
-      className="min-h-0 flex-1"
+      className={`min-h-0 flex-1 ${horizontal ? "" : "[&>#media]:-order-1 [&>#transcript]:order-1"}`}
       defaultLayout={defaultLayout}
       onLayoutChanged={onLayoutChanged}
       // The hairline divider is too small to hit with a finger; widen the
       // touch target well past its visual size.
       resizeTargetMinimumSize={{ coarse: 32, fine: 10 }}
     >
-      {horizontal ? (
-        <>
-          {transcript}
-          {separator}
-          {preview}
-        </>
-      ) : (
-        <>
-          {preview}
-          {separator}
-          {transcript}
-        </>
-      )}
+      <Panel
+        id="transcript"
+        defaultSize={horizontal ? "56%" : "66%"}
+        minSize={horizontal ? "20%" : 160}
+        className="flex min-h-0 min-w-0 flex-col"
+      >
+        <TranscriptPanel />
+      </Panel>
+      <Separator
+        className={`${horizontal ? "w-px" : "h-px"} bg-zinc-200 outline-none transition-colors hover:bg-zinc-300 data-[separator=active]:bg-zinc-300 data-[separator=focus]:bg-zinc-300 dark:bg-zinc-800 dark:hover:bg-zinc-700 dark:data-[separator=active]:bg-zinc-700 dark:data-[separator=focus]:bg-zinc-700`}
+      />
+      <Panel
+        id="media"
+        defaultSize={horizontal ? "44%" : "34vh"}
+        minSize={horizontal ? 320 : 140}
+        className="flex min-h-0 min-w-0 flex-col"
+      >
+        <MediaPreview />
+      </Panel>
     </Group>
   );
 }
@@ -127,13 +116,7 @@ function EditorWorkspace() {
       </>
     );
   }
-  // Keyed so crossing the breakpoint remounts the group and restores that
-  // orientation's saved layout instead of carrying sizes across.
-  return isDesktop ? (
-    <SplitWorkspace key="horizontal" orientation="horizontal" />
-  ) : (
-    <SplitWorkspace key="vertical" orientation="vertical" />
-  );
+  return <SplitWorkspace orientation={isDesktop ? "horizontal" : "vertical"} />;
 }
 
 export default function Editor() {
@@ -147,10 +130,6 @@ export default function Editor() {
   const loadVideo = useEditorStore((s) => s.loadVideo);
   const { transcribe } = useTranscriber();
 
-  const canUndo = useEditorStore((s) => s.past.length > 0);
-  const canRedo = useEditorStore((s) => s.future.length > 0);
-  const undo = useEditorStore((s) => s.undo);
-  const redo = useEditorStore((s) => s.redo);
   const setExportOpen = useEditorStore((s) => s.setExportOpen);
 
   const [modeTransitioning, setModeTransitioning] = useState(false);
@@ -337,101 +316,8 @@ export default function Editor() {
     return () => window.clearTimeout(timer);
   }, [modeTransitioning]);
 
-  // Global shortcuts: space = play/pause, < / > = slower / faster,
-  // ⌘Z / ⇧⌘Z = undo / redo, S = split,
-  // Delete/Backspace = delete selected clip or restore selected cut / cut words.
-  // Capture phase so Space is ours before a focused <button> synthesizes a click
-  // (which would double-toggle playback and look like the hotkey "didn't work").
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (isTypingTarget(e.target)) return;
-      // Keys pressed in an open menu belong to it: Space picks the focused
-      // item, and S / Delete mustn't edit the transcript behind it.
-      const popup =
-        e.target instanceof Element
-          ? e.target.closest('[role="menu"], [role="dialog"]')
-          : null;
-      if (popup?.getAttribute("role") === "menu") return;
-      // A modal dialog owns the keyboard: Space presses its buttons, and the
-      // project behind it can't be edited (or undone) from there.
-      if (isInModalDialog(e.target)) return;
-      // A panel of controls (the caption panel) keeps Space for the focused
-      // button / radio / switch, as a keyboard user expects.
-      if (e.code === "Space" && popup?.hasAttribute("data-own-space")) return;
-      // A popup panel (e.g. the speed control) keeps transport keys — Space,
-      // < / > — but must not edit the transcript behind it either.
-      const inPopup = popup != null;
-      const s = useEditorStore.getState();
-      if (e.code === "Space" && s.videoEl && !s.exportOpen) {
-        e.preventDefault();
-        e.stopPropagation();
-        s.togglePlayback();
-      } else if (
-        (e.key === "<" || e.key === ">") &&
-        // Some layouts (e.g. Windows AltGr = Ctrl+Alt) need modifiers to type
-        // < or >; only a bare Ctrl / ⌘ chord belongs to something else.
-        !e.metaKey &&
-        !(e.ctrlKey && !e.altKey) &&
-        s.videoEl &&
-        !s.exportOpen
-      ) {
-        e.preventDefault();
-        s.stepPlaybackRate(e.key === ">" ? 1 : -1);
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
-        e.preventDefault();
-        if (e.shiftKey) s.redo();
-        else s.undo();
-      } else if (
-        e.key.toLowerCase() === "s" &&
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.altKey &&
-        !inPopup &&
-        s.status === "ready" &&
-        !s.exportOpen
-      ) {
-        e.preventDefault();
-        s.splitAtPlayhead();
-      } else if (
-        (e.key === "Delete" || e.key === "Backspace") &&
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.altKey &&
-        !inPopup &&
-        s.status === "ready" &&
-        !s.exportOpen
-      ) {
-        // Cut region selected → restore it (also covers cut words clicked on
-        // the timeline, which select their cut). Kept words → cut them. Clip
-        // selected with no words → delete the clip.
-        if (s.selectedCutIndex != null) {
-          e.preventDefault();
-          e.stopPropagation();
-          s.restoreSelectedCut();
-          return;
-        }
-        if (s.selectedWordIds.length > 0) {
-          e.preventDefault();
-          e.stopPropagation();
-          const cuts = getCutRanges(s.words, s.duration, s.manualCuts);
-          const selected = s.words.filter((w) => s.selectedWordIds.includes(w.id));
-          const allCutOut =
-            selected.length > 0 && selected.every((w) => isWordCutOut(w, cuts));
-          if (allCutOut) s.restoreWords(s.selectedWordIds);
-          else s.deleteWords(s.selectedWordIds);
-          s.setSelectedWords([]);
-          return;
-        }
-        if (s.selectedClipIndex != null) {
-          e.preventDefault();
-          e.stopPropagation();
-          s.deleteSelectedClip();
-        }
-      }
-    };
-    document.addEventListener("keydown", handler, true);
-    return () => document.removeEventListener("keydown", handler, true);
-  }, []);
+  // The editor's keyboard shortcuts (components/editorKeys.ts).
+  useEditorShortcuts();
 
   // Flush pending autosave when the tab hides or unloads.
   useEffect(() => {
@@ -472,22 +358,7 @@ export default function Editor() {
       ) : (
         <>
           <TopBar>
-            <button
-              onClick={undo}
-              disabled={!canUndo}
-              title={t("editor.undo")}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-800 cursor-pointer disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-            >
-              <Undo2 size={16} />
-            </button>
-            <button
-              onClick={redo}
-              disabled={!canRedo}
-              title={t("editor.redo")}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-800 cursor-pointer disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-            >
-              <Redo2 size={16} />
-            </button>
+            <HistoryButtons />
             <div className="mx-1 h-5 w-px bg-zinc-200 dark:bg-zinc-700" />
             <button
               // Focused first (Safari doesn't focus a pressed button), so the dialog hands focus back here.

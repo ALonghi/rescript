@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import { useEditorStore } from "@/lib/store";
+import { behindModal } from "@/lib/editMenu";
 import { isTypingTarget } from "@/lib/keyboard";
 import {
   retakeKeyAction,
@@ -46,6 +47,8 @@ function otherPopupOpen(): boolean {
  * `enabled`. Listens on the document in the bubble phase, after the editor's
  * capture-phase shortcuts, so Space, S, ⌘Z and Delete on a selection keep
  * doing what they always do; text fields and other popups keep their keys.
+ * D and P are the editor's too (duplicate, add a pause): while the review is
+ * open the editor leaves them to it (components/editorKeys.ts).
  */
 export function useRetakeReviewKeys(
   enabled: boolean,
@@ -61,7 +64,8 @@ export function useRetakeReviewKeys(
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
       const s = useEditorStore.getState();
-      if (s.exportOpen || s.status !== "ready") return;
+      // A modal dialog has the keyboard, even with focus left on the page behind it.
+      if (behindModal(s.exportOpen) || s.status !== "ready") return;
       const action = retakeKeyAction(e, {
         target: keyTarget(e.target),
         hasSelection: s.selectedWordIds.length > 0,

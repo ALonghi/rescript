@@ -13,6 +13,7 @@ import {
   normalizeVolumeRegions,
   sameRegions,
   selectionSpans,
+  volumeOfSpans,
   type VolumeChange,
   type VolumeRegion,
 } from "../audio/regions";
@@ -24,7 +25,19 @@ import {
   type LoudnessTargetId,
 } from "../audio/settings";
 import type { AudioSuggestion } from "../audio/suggestions";
-import { commitEdit } from "./history";
+import type { TimeRange } from "../types";
+import { commitEdit, type EditLabel } from "./history";
+
+/**
+ * What a volume change over `spans` of the recording is called in the undo
+ * history, wherever it's made (words, the timeline's volume line, a range):
+ * Mute or Bleep; Unmute when it takes the mute off what's muted there; else
+ * Change Volume.
+ */
+export function volumeLabel(change: VolumeChange, regions: readonly VolumeRegion[], spans: readonly TimeRange[]): EditLabel {
+  if (change.muted) return change.bleep ? "history.bleep" : "history.mute";
+  return volumeOfSpans(regions, spans).muted ? "history.unmute" : "history.volume";
+}
 
 export interface AudioSlice {
   /** Leveling on/off and amount, loudness target. Saved with the project. */
@@ -120,7 +133,8 @@ export function createAudioSlice(
     get: () => EditorState,
     set: (partial: Partial<EditorState>) => void,
     regions: VolumeRegion[],
-    nextVolumeRegionId: number
+    nextVolumeRegionId: number,
+    label: EditLabel
   ) => {
     const s = get();
     if (regions === s.volumeRegions) return;
@@ -129,7 +143,7 @@ export function createAudioSlice(
     // leaving an undo step that does nothing.
     const start = s.gestureActive ? s.past[s.past.length - 1]?.volumeRegions : undefined;
     const next = start && sameRegions(start, regions) ? start : regions;
-    set(commitEdit(s, { volumeRegions: next, nextVolumeRegionId }));
+    set(commitEdit(s, { volumeRegions: next, nextVolumeRegionId }, label));
     onChange();
   };
 
@@ -154,18 +168,19 @@ export function createAudioSlice(
       const spans = selectionSpans(s.words, wordIds, s.duration);
       if (spans.length === 0) return;
       const next = applyVolumeChange(s.volumeRegions, spans, change, s.nextVolumeRegionId);
-      setRegions(get, set, next.regions, next.nextId);
+      setRegions(get, set, next.regions, next.nextId, volumeLabel(change, s.volumeRegions, spans));
     },
     setRangeVolume: ({ start, end }, change) => {
       if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || !(end > start)) return;
       const s = get();
-      const next = applyVolumeChange(s.volumeRegions, [{ start, end }], change, s.nextVolumeRegionId);
-      setRegions(get, set, next.regions, next.nextId);
+      const spans = [{ start, end }];
+      const next = applyVolumeChange(s.volumeRegions, spans, change, s.nextVolumeRegionId);
+      setRegions(get, set, next.regions, next.nextId, volumeLabel(change, s.volumeRegions, spans));
     },
     removeVolumeRegion: (id) => {
       const s = get();
       if (!s.volumeRegions.some((r) => r.id === id)) return;
-      setRegions(get, set, s.volumeRegions.filter((r) => r.id !== id), s.nextVolumeRegionId);
+      setRegions(get, set, s.volumeRegions.filter((r) => r.id !== id), s.nextVolumeRegionId, "history.resetVolume");
     },
     applyAudioSuggestion: (suggestion) => {
       if (suggestion.kind === "level-voice") get().setLevelingEnabled(true);

@@ -8,7 +8,6 @@ import {
   ChevronLast,
   Eye,
   EyeOff,
-  Merge,
   Pencil,
   RotateCcw,
   Scissors,
@@ -46,13 +45,17 @@ import { useTranscriptPlayheadFollow } from "@/hooks/useTranscriptPlayheadFollow
 import { useWordAnchorFloating } from "@/hooks/useWordAnchorFloating";
 import { useCutRanges } from "@/hooks/useCutRanges";
 import { findActiveWordId, groupWordsBySpeaker } from "@/lib/transcript";
-import { isInModalDialog, isTypingTarget } from "@/lib/keyboard";
+import { isTypingTarget, modalOpen } from "@/lib/keyboard";
 import { useI18n } from "./I18nProvider";
 import { localizeRuntimeMessage } from "@/lib/i18n";
 import RetakeReviewPanel from "./retakes/RetakeReviewPanel";
 import { RETAKE_KEEP_UNDERLINE, retakeWordClass, underlinesOwnText } from "./retakes/retakeStyles";
 import { useRetakeTranscriptMarks } from "@/hooks/useRetakeTranscriptMarks";
 import { useAudioTranscriptMarks } from "@/hooks/useAudioTranscriptMarks";
+import { selectPlacedInsertions } from "@/lib/editPlan";
+import { END_OF_TRANSCRIPT, mapPausesToWords } from "@/lib/insertions";
+import TranscriptInsertionMarks from "./TranscriptInsertionMarks";
+import TranscriptSplitMarker from "./TranscriptSplitMarker";
 
 const WordSpan = memo(function WordSpan({
   word,
@@ -109,36 +112,6 @@ const WordSpan = memo(function WordSpan({
   );
 });
 
-/**
- * Descript-style edit boundary: the "|" between two clips created by a split.
- * Click it to join them back together (the inverse of Split / S).
- */
-const SplitMarker = memo(function SplitMarker({
-  boundaryId,
-  onJoin,
-}: {
-  boundaryId: number;
-  onJoin: (id: number) => void;
-}) {
-  const { t } = useI18n();
-  return (
-    <button
-      type="button"
-      title={t("transcript.joinSplit")}
-      aria-label={t("transcript.joinClips")}
-      onMouseDown={(e) => e.preventDefault()}
-      onClick={() => onJoin(boundaryId)}
-      className="group relative mx-0.5 inline-flex h-4 w-2 cursor-pointer select-none items-center justify-center align-middle"
-    >
-      <span className="h-4 w-0.5 rounded-full bg-zinc-300 transition-colors group-hover:bg-zinc-600 dark:bg-zinc-600 dark:group-hover:bg-zinc-300" />
-      <span className="pointer-events-none absolute -top-5 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-md bg-zinc-900 px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap text-white opacity-0 transition-opacity group-hover:opacity-100 dark:bg-zinc-100 dark:text-zinc-900">
-        <Merge size={9} />
-        {t("transcript.joinClips")}
-      </span>
-    </button>
-  );
-});
-
 export default function TranscriptPanel() {
   const { t } = useI18n();
   const words = useEditorStore((s) => s.words);
@@ -170,6 +143,12 @@ export default function TranscriptPanel() {
 
   // Splits get a joinable edit boundary in the transcript, like the timeline's
   // marker. Splits at the edge of a skipped region are inert and hidden in both.
+  // Pauses the edit adds sit in front of the word they come before (the next one shown).
+  const placedPauses = useEditorStore(selectPlacedInsertions);
+  const pausesBeforeWordId = useMemo(
+    () => mapPausesToWords(showDeleted ? words : words.filter((w) => !cutOutIds.has(w.id)), placedPauses),
+    [words, placedPauses, showDeleted, cutOutIds]
+  );
   const splitBeforeWordId = useMemo(
     () =>
       mapSplitsToWords(
@@ -367,7 +346,8 @@ export default function TranscriptPanel() {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (isTypingTarget(e.target) || isInModalDialog(e.target)) return;
+      // A modal dialog has the keyboard, even with focus left on the page behind it.
+      if (isTypingTarget(e.target) || modalOpen()) return;
       if (selectedWordIds.length === 0) return;
       e.preventDefault();
       clearSelection();
@@ -380,7 +360,8 @@ export default function TranscriptPanel() {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.key !== "@" || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (isTypingTarget(e.target) || isInModalDialog(e.target)) return;
+      // A modal dialog has the keyboard, even with focus left on the page behind it.
+      if (isTypingTarget(e.target) || modalOpen()) return;
       if (!selection || picker || correcting) return;
       e.preventDefault();
       openPicker("speaker");
@@ -531,8 +512,13 @@ export default function TranscriptPanel() {
                         const mark = retakeMarks?.get(w.id);
                         return (
                           <React.Fragment key={w.id}>
+                            {pausesBeforeWordId.has(w.id) && <TranscriptInsertionMarks marks={pausesBeforeWordId.get(w.id)!} />}
                             {split && (
-                              <SplitMarker boundaryId={split.id} onJoin={removeSceneBoundary} />
+                              <TranscriptSplitMarker
+                                title={t("transcript.joinSplit")}
+                                label={t("transcript.joinClips")}
+                                onJoin={() => removeSceneBoundary(split.id)}
+                              />
                             )}
                             <WordSpan
                               word={w}
@@ -552,6 +538,11 @@ export default function TranscriptPanel() {
                   </div>
                 );
               })}
+              {pausesBeforeWordId.has(END_OF_TRANSCRIPT) && (
+                <p className="text-[15px] leading-8">
+                  <TranscriptInsertionMarks marks={pausesBeforeWordId.get(END_OF_TRANSCRIPT)!} />
+                </p>
+              )}
             </div>
           )}
 

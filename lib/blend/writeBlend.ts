@@ -3,23 +3,22 @@
  * ranges by patching the vendored scaffold (assets/blend/scaffold.blend).
  *
  * The scaffold is Blender's Video Editing startup file with one movie strip
- * and one sound strip (see scripts/generate-blend-scaffold.py). Each keep range
- * gets a clone of those strips, linked to the original media by name relative
- * to the .blend (`//<file name>`), so the project must sit next to the source.
+ * and one sound strip (see scripts/generate-blend-scaffold.py). Each strip of
+ * the plan gets a clone of one of those, linked to the original media by name
+ * relative to the .blend (`//<file name>`), so the project must sit next to
+ * the source.
  *
- * The timeline mirrors the rendered export: video keeps exactly the frames
- * ffmpeg's `trim` keeps, and each clip starts where ffmpeg's `concat` starts
- * it — once the longer of its video and audio has ended — rounded to a whole
- * frame. Where the audio outlasts the frames, the render holds the last frame;
- * so does a hold strip here. Blender cuts audio on whole frames only, so each
- * sound strip starts exactly on the cut (shifted by a sub-frame sound offset)
- * and stops on the last frame boundary before its cut-out: deleted audio is
- * never played, at the cost of under a frame of kept audio at each cut-out.
+ * The timeline is the rendered export's (./blendPlan.ts): every frame the
+ * render shows, a pause holding the frame next to it, a clip at another speed
+ * retimed by retiming keys (its sound too, its pitch kept), the scene exactly
+ * as long as the render, and the edit's markers as the scene's timeline
+ * markers.
  */
 
 import { BlendFile, StructView, truncateUtf8, type BlendBlock } from "./blendFile";
-import type { FrameRate } from "../exportArgs";
-import type { TimeRange } from "../types";
+import { audioOnlyRate, BLENDER_MAX_FRAME, blendMarkerFrames, planBlend, type BlendStripPlan, type BlendStripRole } from "./blendPlan";
+import type { FrameRate, HeldRange } from "../exportArgs";
+import type { NleMarker } from "../interchange/nleExtras";
 
 const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
 const SCAFFOLD_URL = `${BASE_PATH}/vendor/blend/scaffold.blend`;
@@ -30,16 +29,26 @@ const SOUND_STRIP = "SQRESCRIPT_A";
 const VIDEO_CHANNEL = 2;
 const AUDIO_CHANNEL = 1;
 
-/** Audio-only projects have no frame rate; on a 1 ms grid every cut lands on a frame. */
-const AUDIO_ONLY_FRAME_RATE: FrameRate = { num: 1000, den: 1 };
+/** DNA `SEQ_SHOW_RETIMING`: a strip's retiming keys drawn, as Blender sets it on every strip it retimes. */
+const SEQ_SHOW_RETIMING = 1 << 19;
+/** DNA `SEQ_CACHE_STORE_RAW`: the sequencer's source image cache (see `noSourceCache` in ./blendPlan.ts). */
+const SEQ_CACHE_STORE_RAW = 1 << 0;
 
 /** Pointer fields that link strips together rather than to data they own. */
 const LINK_POINTERS = new Set(["next", "prev", "seq1", "seq2", "seq3"]);
 
 export interface BlendExportInput {
-  keepRanges: TimeRange[];
-  /** Original media duration in seconds. */
+  /**
+   * The ranges in play order, at their speed (lib/sequence.ts `exportRanges`);
+   * a pause held around one holds its frame here too (lib/insertions.ts).
+   */
+  keepRanges: HeldRange[];
+  /** Markers on the edited timeline (seconds), in order. */
+  markers?: readonly NleMarker[];
+  /** Original media duration in seconds: the container's, its sound's. */
   duration: number;
+  /** Where its picture ends, in seconds (lib/pictureEnd.ts); its duration when absent or null. */
+  pictureEnd?: number | null;
   mediaFileName: string;
   /** The source video's frame rate; ignored without video. */
   frameRate: FrameRate;
@@ -47,75 +56,6 @@ export interface BlendExportInput {
   withAudio: boolean;
   width: number;
   height: number;
-}
-
-export interface BlendStripPlan {
-  /** First source frame kept. */
-  sourceIn: number;
-  /** One past the last source frame kept (equal to sourceIn for a keep holding no frame). */
-  sourceOut: number;
-  /** Timeline frame the clip's video starts on (the scene starts at frame 1). */
-  timelineStart: number;
-  /** Frames the clip's last frame is held until the next clip's video. */
-  holdFrames: number;
-  /** Source position (fractional frame) of the cut the audio starts on. */
-  soundIn: number;
-  /** Whole frames of audio, starting with the clip. */
-  soundFrames: number;
-}
-
-export interface BlendTimelinePlan {
-  clips: BlendStripPlan[];
-  /** Timeline length in frames. */
-  frames: number;
-}
-
-/**
- * Frame-accurate placement of each keep range, mirroring buildVideoExport.
- * The cut times are rounded to milliseconds as ffmpeg receives them; `trim`
- * keeps the frames whose timestamp t satisfies start ≤ t < end, never past the
- * source's last frame; `concat` starts each segment when the longer of its
- * streams ends, and the encoder rounds that onto the output frame grid.
- */
-export function planBlendStrips(
-  keepRanges: TimeRange[],
-  rate: FrameRate,
-  sourceFrames: number,
-  withAudio: boolean
-): BlendTimelinePlan {
-  const fps = rate.num / rate.den;
-  const firstFrameAtOrAfter = (seconds: number) => Math.ceil(seconds * fps - 1e-6);
-  const clips: BlendStripPlan[] = [];
-  let elapsed = 0; // concat's output position, in fractional frames
-  for (const r of keepRanges) {
-    const start = Number(r.start.toFixed(3));
-    const end = Number(r.end.toFixed(3));
-    const sourceIn = Math.max(0, firstFrameAtOrAfter(start));
-    const sourceOut = Math.max(sourceIn, Math.min(sourceFrames, firstFrameAtOrAfter(end)));
-    const frames = sourceOut - sourceIn;
-    const audioFrames = withAudio ? (end - start) * fps : 0;
-    if (frames === 0 && audioFrames <= 0) continue;
-    clips.push({
-      sourceIn,
-      sourceOut,
-      timelineStart: 1 + Math.round(elapsed + 1e-6),
-      holdFrames: 0,
-      soundIn: start * fps,
-      soundFrames: Math.floor(audioFrames + 1e-6),
-    });
-    elapsed += Math.max(frames, audioFrames);
-  }
-  const length = Math.ceil(elapsed - 1e-6);
-  // Each clip's last frame stays up until the next clip with video starts.
-  let nextVideo = 1 + length;
-  for (let i = clips.length - 1; i >= 0; i--) {
-    const c = clips[i];
-    if (c.sourceOut === c.sourceIn) continue;
-    const videoEnd = c.timelineStart + c.sourceOut - c.sourceIn;
-    c.holdFrames = Math.max(0, nextVideo - videoEnd);
-    nextVideo = c.timelineStart;
-  }
-  return { clips, frames: length };
 }
 
 /** Blender stores fps as an integer rate over a float base. */
@@ -204,6 +144,16 @@ class Patcher {
     return copy;
   }
 
+  /** A new zeroed DATA block holding `nr` of struct `type`, appended to `out`. */
+  add(type: string, nr: number, out: BlendBlock[]): BlendBlock {
+    const sdna = this.file.sdna.structNames.indexOf(type);
+    if (sdna < 0) throw new Error(`Blender scaffold has no ${type}`);
+    const block: BlendBlock = { code: "DATA", sdna, old: this.allocate(), nr, data: new Uint8Array(this.file.sdna.sizeOf(type) * nr) };
+    out.push(block);
+    this.byAddress.set(block.old, block);
+    return block;
+  }
+
   /** The block saved at `address` (scaffold or clone). */
   block(address: bigint): BlendBlock {
     const b = this.byAddress.get(address);
@@ -217,10 +167,9 @@ class Patcher {
   }
 }
 
-type StripKind = "video" | "hold" | "audio";
-
-function stripName(fileName: string, index: number, kind: StripKind): string {
-  const suffix = ` ${index + 1}${kind === "video" ? "" : ` ${kind}`}`;
+/** A strip's name: the file's, the clip's number, its role, and which of those it is in the clip after the first. */
+function stripName(fileName: string, clip: number, role: BlendStripRole, nth: number): string {
+  const suffix = ` ${clip + 1}${role === "video" ? "" : ` ${role}`}${nth > 1 ? ` (${nth})` : ""}`;
   // Sequence.name is char[64] and carries the 2-byte "SQ" ID-style prefix.
   return truncateUtf8(fileName, 63 - 2 - suffix.length) + suffix;
 }
@@ -253,43 +202,48 @@ export async function writeBlendProject(input: BlendExportInput): Promise<Blob> 
   const editing = file.blocks.find((b) => b.code === "DATA" && file.typeOf(b) === "Editing");
   if (!scene || !sound || !editing) throw new Error("Unexpected Blender scaffold");
 
-  const rate = withVideo ? input.frameRate : AUDIO_ONLY_FRAME_RATE;
+  const rate = withVideo ? input.frameRate : audioOnlyRate(keepRanges, duration);
   const fps = rate.num / rate.den;
-  const sourceFrames = Math.max(1, Math.round(duration * fps));
-  const { clips, frames: timelineFrames } = planBlendStrips(
-    keepRanges,
-    rate,
-    sourceFrames,
-    withAudio
-  );
+  const plan = planBlend(keepRanges, rate, { duration, pictureEnd: input.pictureEnd }, { video: withVideo, audio: withAudio });
+  if (plan.frames > BLENDER_MAX_FRAME) {
+    throw new Error(`This edit is too long for a Blender scene at ${Math.round(fps * 1000) / 1000} fps (Blender's timeline ends at frame ${BLENDER_MAX_FRAME}).`);
+  }
   const linkedPath = `//${mediaFileName}`;
 
   const created: BlendBlock[] = [];
   const strips: BlendBlock[] = [];
-  const addStrip = (
-    kind: StripKind,
-    index: number,
-    span: { len: number; start: number; sourceIn: number; frames: number }
-  ) => {
-    const block = patcher.clone(kind === "audio" ? soundTemplate : movieTemplate, created);
+  const named = new Map<string, number>();
+  const addStrip = (p: BlendStripPlan) => {
+    const block = patcher.clone(p.role === "audio" ? soundTemplate : movieTemplate, created);
     strips.push(block);
     const s = patcher.view("Sequence", block);
-    s.setString("name", `SQ${stripName(mediaFileName, index, kind)}`);
-    // Blender places a strip's content on a whole frame; a sound strip's
-    // sub-frame remainder goes into its sound offset instead.
-    const contentStart = Math.floor(span.start - span.sourceIn + 1e-6);
-    const startofs = span.start - contentStart;
-    s.setInt("len", span.len);
-    s.setFloat("start", contentStart);
-    s.setFloat("startofs", startofs);
-    s.setFloat("endofs", span.len - startofs - span.frames);
-    s.setInt("startdisp", span.start);
-    s.setInt("enddisp", span.start + span.frames);
-    s.setInt("machine", kind === "audio" ? AUDIO_CHANNEL : VIDEO_CHANNEL);
+    const nth = (named.get(`${p.clip} ${p.role}`) ?? 0) + 1;
+    named.set(`${p.clip} ${p.role}`, nth);
+    s.setString("name", `SQ${stripName(mediaFileName, p.clip, p.role, nth)}`);
+    s.setInt("len", p.len);
+    s.setInt("anim_startofs", p.animStartofs);
+    s.setInt("anim_endofs", p.animEndofs);
+    s.setFloat("start", p.start);
+    s.setFloat("startofs", p.startofs);
+    s.setFloat("endofs", p.endofs);
+    s.setInt("startdisp", p.left);
+    s.setInt("enddisp", p.right);
+    s.setInt("machine", p.role === "audio" ? AUDIO_CHANNEL : VIDEO_CHANNEL);
+    if (p.keys.length > 0) {
+      const keys = patcher.add("SeqRetimingHandle", p.keys.length, created);
+      p.keys.forEach((key, i) => {
+        const k = new StructView(file.sdna, "SeqRetimingHandle", keys, i);
+        k.setDouble("strip_frame_index", key.frame);
+        k.setFloat("retiming_factor", key.factor);
+      });
+      s.setPointer("retiming_handles", keys.old);
+      s.setInt("retiming_handle_num", p.keys.length);
+      s.setInt("flag", s.getInt("flag") | SEQ_SHOW_RETIMING);
+    }
     // Media sits next to the .blend; also clears the scaffold's temp folder.
     const strip = patcher.view("Strip", patcher.block(s.getPointer("strip")));
     strip.setString("dir", "//");
-    if (kind !== "audio") {
+    if (p.role !== "audio") {
       s.setFloat("media_playback_rate", fps);
       const elem = patcher.view("StripElem", patcher.block(strip.getPointer("stripdata")));
       elem.setString("name", mediaFileName);
@@ -297,38 +251,10 @@ export async function writeBlendProject(input: BlendExportInput): Promise<Blob> 
       elem.setInt("orig_height", height);
       elem.setFloat("orig_fps", fps);
     } else {
-      s.setFloat("sound_offset", (startofs - span.sourceIn) / fps);
+      s.setFloat("sound_offset", p.soundOffset);
     }
   };
-  clips.forEach((clip, index) => {
-    const frames = clip.sourceOut - clip.sourceIn;
-    if (withVideo && frames > 0) {
-      addStrip("video", index, {
-        len: sourceFrames,
-        start: clip.timelineStart,
-        sourceIn: clip.sourceIn,
-        frames,
-      });
-      if (clip.holdFrames > 0) {
-        // Content cut off after the last kept frame: Blender holds a strip's
-        // last frame when the strip runs past its content.
-        addStrip("hold", index, {
-          len: clip.sourceOut,
-          start: clip.timelineStart + frames,
-          sourceIn: clip.sourceOut - 1,
-          frames: clip.holdFrames,
-        });
-      }
-    }
-    if (withAudio && clip.soundFrames > 0) {
-      addStrip("audio", index, {
-        len: sourceFrames,
-        start: clip.timelineStart,
-        sourceIn: clip.soundIn,
-        frames: clip.soundFrames,
-      });
-    }
-  });
+  plan.strips.forEach(addStrip);
 
   if (strips.length === 0) {
     throw new Error("Everything has been deleted — nothing to export.");
@@ -342,6 +268,7 @@ export async function writeBlendProject(input: BlendExportInput): Promise<Blob> 
   ed.setPointer("seqbase.first", strips[0].old);
   ed.setPointer("seqbase.last", strips[strips.length - 1].old);
   ed.setPointer("act_seq", BigInt(0));
+  if (plan.noSourceCache) ed.setInt("cache_flag", ed.getInt("cache_flag") & ~SEQ_CACHE_STORE_RAW);
 
   // The template's file browsers remember the folder the scaffold was made in.
   for (const b of file.blocks) {
@@ -359,7 +286,24 @@ export async function writeBlendProject(input: BlendExportInput): Promise<Blob> 
     sc.setInt("r.ysch", height);
   }
   sc.setInt("r.sfra", 1);
-  sc.setInt("r.efra", timelineFrames);
+  sc.setInt("r.efra", plan.frames);
+
+  // The edit's markers as the scene's timeline markers.
+  if (sc.getPointer("markers.first") !== BigInt(0)) throw new Error("Unexpected Blender scaffold");
+  const markers = blendMarkerFrames(input.markers ?? [], rate, plan.frames).map(({ frame, name }) => {
+    const block = patcher.add("TimeMarker", 1, created);
+    const m = patcher.view("TimeMarker", block);
+    m.setInt("frame", frame);
+    m.setString("name", truncateUtf8(name, 63));
+    return block;
+  });
+  markers.forEach((block, i) => {
+    const m = patcher.view("TimeMarker", block);
+    m.setPointer("prev", i > 0 ? markers[i - 1].old : BigInt(0));
+    m.setPointer("next", i + 1 < markers.length ? markers[i + 1].old : BigInt(0));
+  });
+  sc.setPointer("markers.first", markers.length > 0 ? markers[0].old : BigInt(0));
+  sc.setPointer("markers.last", markers.length > 0 ? markers[markers.length - 1].old : BigInt(0));
 
   const removed = new Set<BlendBlock>([
     ...patcher.ownedClosure(movieTemplate),

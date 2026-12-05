@@ -28,14 +28,18 @@
  *
  * Room tone and the bleep are mixed after the gain curve, as in the export,
  * each scheduled by the same function as the gain curve so cut skips and
- * speed treat them alike.
+ * speed treat them alike. Through a pause the edit adds, room tone plays at
+ * the pause's level instead, faded in and out at its edges as the export
+ * fades it; and a fill that stops (playback paused, a pause over) ramps down.
  *
  * The renders are set from useCleanupPreview; the media element's tick
- * (hooks/usePreviewAudio.ts) calls {@link tickCleanupPreview} every frame.
+ * (hooks/usePreviewAudio.ts) calls {@link tickCleanupPreview} after each of
+ * the player's ticks: every frame, and on its timer in a hidden tab.
  */
 import { attachPreviewGraph, schedulePreviewGain, type PreviewFrame, type PreviewGraph } from "./previewGain";
 import type { GainCurve } from "./envelope";
 import { BLEEP_HZ, type FillCurves } from "./muteFill";
+import { wakeAfter } from "../wakeTimer";
 
 /** Drift (seconds) a render is allowed before its speed is nudged… */
 const NUDGE_DRIFT_S = 0.012;
@@ -61,8 +65,6 @@ const STEP_GRACE_S = 0.25;
 /** A seek landing up to this far behind the media still starts there; the rest is nudged out. */
 const START_TOLERANCE_S = 0.03;
 
-const SILENT: GainCurve = { times: [0], gains: [0] };
-
 /** A rendered stretch of the recording, in media time; the whole one ends at Infinity. */
 export interface RenderedSpan {
   url: string;
@@ -87,8 +89,8 @@ interface Shadow {
   leadS: number;
   /** When the seek under way started (performance.now()), 0 for none. */
   seekStarted: number;
-  /** The timer starting it as the media arrives. */
-  startTimer: ReturnType<typeof setTimeout> | null;
+  /** Cancels the timer starting it as the media arrives; null for none. */
+  startTimer: (() => void) | null;
   /** Since when (audio clock) it's been out of step with the media, or null. */
   outOfStepSince: number | null;
 }
@@ -102,6 +104,8 @@ interface Playback {
   roomToneGain: GainNode;
   roomToneSource: AudioBufferSourceNode | null;
   roomToneBuffer: AudioBuffer | null;
+  /** Where the pause playing ends on the audio clock, pinned ({@link holdEnd}); null out of one. */
+  holdEnd: HoldEnd | null;
   bleepGain: GainNode;
   bleep: OscillatorNode | null;
 }
@@ -129,9 +133,9 @@ export function setPreviewRoomTone(wav: Blob | null): void {
   roomToneWav = wav;
 }
 
-/** Whether clean-up needs the Web Audio graph: a render to play, or mutes to fill. */
-export function cleanupPreviewActive(curves: FillCurves): boolean {
-  return fullTrack !== null || windowTrack !== null || curves.roomTone !== null || curves.bleep !== null;
+/** Whether clean-up needs the Web Audio graph: a render to play, or mutes (or pauses) to fill. */
+export function cleanupPreviewActive(curves: FillCurves, pauses = false): boolean {
+  return fullTrack !== null || windowTrack !== null || curves.roomTone !== null || curves.bleep !== null || pauses;
 }
 
 function shadowFor(ctx: AudioContext, into: AudioNode, media: HTMLMediaElement): Shadow {
@@ -149,14 +153,17 @@ function shadowFor(ctx: AudioContext, into: AudioNode, media: HTMLMediaElement):
 }
 
 function cancelStart(sh: Shadow): void {
-  if (sh.startTimer) clearTimeout(sh.startTimer);
+  sh.startTimer?.();
   sh.startTimer = null;
 }
 
 /**
  * Start `sh` in `wait` seconds, when the media reaches where it's parked.
- * A timer rather than the next frames: frames can be far enough apart (a
- * busy or background tab) to miss the moment every time.
+ * A timer rather than the next frames, which can be far enough apart (a busy
+ * tab) to miss the moment every time, or stop (a hidden one); and a worker's
+ * timer (lib/wakeTimer.ts), as the player's, since a hidden tab holds the
+ * page's own back to about once a second — a render starting that late after
+ * a pause never catches up.
  */
 function startIn(sh: Shadow, wait: number): void {
   cancelStart(sh);
@@ -167,7 +174,7 @@ function startIn(sh: Shadow, wait: number): void {
     void sh.el.play().catch(() => {});
   };
   if (wait <= 0) go();
-  else sh.startTimer = setTimeout(go, wait * 1000);
+  else sh.startTimer = wakeAfter(wait * 1000, go);
 }
 
 /** A seek ahead has landed: learn how long it took, and start when the media gets here. */
@@ -203,7 +210,7 @@ function playbackFor(el: HTMLMediaElement, graph: PreviewGraph): Playback {
     full: shadowFor(ctx, graph.gain, el),
     window: shadowFor(ctx, graph.gain, el),
     heard: "media",
-    roomToneGain, roomToneSource: null, roomToneBuffer: null,
+    roomToneGain, roomToneSource: null, roomToneBuffer: null, holdEnd: null,
     bleepGain, bleep: null,
   };
   playbacks.set(el, p);
@@ -234,7 +241,7 @@ function load(sh: Shadow, span: RenderedSpan | null): void {
  * Build `el`'s graph and start loading the current renders now, rather than
  * on the next play: otherwise the first second of that play is the
  * unprocessed recording while they load. Safe before any user gesture — the
- * context then starts suspended, and the media's `play` resumes it.
+ * context then starts suspended, and playback starting resumes it.
  */
 export function prepareCleanupPreview(el: HTMLMediaElement): void {
   const graph = attachPreviewGraph(el);
@@ -368,19 +375,95 @@ function syncRoomTone(p: Playback, graph: PreviewGraph): void {
   }
 }
 
-/** Schedule a fill's level: its curve while playing, silence while paused. */
-function scheduleFill(graph: PreviewGraph, gain: GainNode, curve: GainCurve | null, frame: PreviewFrame): void {
-  if (!frame.playing || !curve) {
-    gain.gain.cancelScheduledValues(graph.ctx.currentTime);
-    gain.gain.setValueAtTime(0, graph.ctx.currentTime);
-    return;
-  }
-  schedulePreviewGain({ ...graph, gain }, curve ?? SILENT, frame);
+/**
+ * How fast a fill comes up and goes when it isn't following its curve: at a
+ * pause's edges (the export's fade at each end of a pause's room tone,
+ * lib/audio/exportGraph.ts), and wherever playback stops.
+ */
+export const HOLD_RAMP_S = 0.01;
+/** The shortest ramp: a level change any quicker is a step, which clicks. */
+const MIN_RAMP_S = 0.002;
+/**
+ * The most the audio clock's steps can put a pause's end, worked out afresh,
+ * off the one pinned for it: the clock moves a callback at a time (20 ms or
+ * so, more at the playback latency it's asked for). Further off, the clock
+ * stood still (a suspended context) and the end is pinned again.
+ */
+const CLOCK_SLACK_S = 0.25;
+
+/** Where a pause's room tone ends: `at` on the audio clock, for the end at `ms` by the player's. */
+export interface HoldEnd {
+  ms: number;
+  at: number;
 }
 
 /**
- * Per frame, from the media element's tick: keep the renders in step with
- * the media, pick the one to hear, and schedule the room tone and bleep levels.
+ * Where the pause playing ends on the audio clock, at `now` on it, for one
+ * that ends `endsIn` seconds from now: at `endsAt` by the player's clock
+ * (performance.now() ms; the same on every tick through the pause). Pinned
+ * while the player's end stands: the audio clock moves in steps while the
+ * player's runs on, so an end worked out afresh lands earlier on every tick
+ * between two steps, and the fade before it would be cut short — a click.
+ * It only moves later (to the latest of those, the one a step behind the
+ * least), and not once its fade has begun. Pinned again where the end moves
+ * (a seek, the speed, a loop), or the audio clock didn't.
+ */
+export function holdEnd(pinned: HoldEnd | null, now: number, endsIn: number, endsAt: number): HoldEnd {
+  const at = now + endsIn;
+  if (!pinned || Math.abs(pinned.ms - endsAt) >= 1 || Math.abs(pinned.at - at) >= CLOCK_SLACK_S) return { ms: endsAt, at };
+  return at > pinned.at && now < pinned.at - HOLD_RAMP_S ? { ms: endsAt, at } : pinned;
+}
+
+/** A level to ramp to (linearly), reached at `at` on the audio clock. */
+export interface LevelPoint {
+  at: number;
+  level: number;
+}
+
+/**
+ * A fill's levels from `now` (audio-clock seconds) when it isn't following
+ * its curve. Through a pause (`hold`): up to its tone over
+ * {@link HOLD_RAMP_S} from wherever the level is, and down to silence over
+ * the last {@link HOLD_RAMP_S} before it ends at `end` (nearer its end than
+ * that: down by its end), as the export fades it. Scheduled ahead, so the
+ * fade lands on the pause's end however late the next tick comes. Otherwise
+ * silence, ramped to: stopped mid-pause, or a pause that's over, never steps.
+ */
+export function fillLevels(now: number, hold: { tone: number; end: number } | null): LevelPoint[] {
+  if (!hold) return [{ at: now + HOLD_RAMP_S, level: 0 }];
+  const end = Math.max(hold.end, now + MIN_RAMP_S);
+  const down = end - HOLD_RAMP_S;
+  if (down <= now) return [{ at: end, level: 0 }];
+  const up = Math.min(now + HOLD_RAMP_S, down);
+  return [{ at: up, level: hold.tone }, ...(down > up ? [{ at: down, level: hold.tone }] : []), { at: end, level: 0 }];
+}
+
+/**
+ * Schedule a fill's level: its curve while playing; for room tone through a
+ * pause the edit adds, the pause's; else silence (see {@link fillLevels}).
+ */
+function scheduleFill(
+  graph: PreviewGraph,
+  gain: GainNode,
+  curve: GainCurve | null,
+  frame: PreviewFrame,
+  hold: { tone: number; end: number } | null
+): void {
+  if (!hold && frame.playing && curve) {
+    schedulePreviewGain({ ...graph, gain }, curve, frame);
+    return;
+  }
+  const param = gain.gain;
+  const now = graph.ctx.currentTime;
+  param.cancelScheduledValues(now);
+  param.setValueAtTime(param.value, now);
+  for (const { at, level } of fillLevels(now, hold)) param.linearRampToValueAtTime(level, at);
+}
+
+/**
+ * Per tick, from the media element's (after each of the player's): keep the
+ * renders in step with the media, pick the one to hear, and schedule the room
+ * tone and bleep levels.
  */
 export function tickCleanupPreview(
   el: HTMLMediaElement,
@@ -398,8 +481,11 @@ export function tickCleanupPreview(
     osc.start();
     p.bleep = osc;
   }
-  scheduleFill(graph, p.roomToneGain, p.roomToneBuffer ? curves.roomTone : null, frame);
-  scheduleFill(graph, p.bleepGain, curves.bleep, frame);
+  const pause = p.roomToneBuffer ? frame.hold : undefined;
+  p.holdEnd = pause ? holdEnd(p.holdEnd, graph.ctx.currentTime, pause.endsIn, pause.endsAt) : null;
+  const hold = pause && p.holdEnd ? { tone: pause.tone, end: p.holdEnd.at } : null;
+  scheduleFill(graph, p.roomToneGain, p.roomToneBuffer ? curves.roomTone : null, frame, hold);
+  scheduleFill(graph, p.bleepGain, curves.bleep, frame, null);
 }
 
 // DevTools / Playwright: inspect the clean-up playback, as lib/store.ts exposes the store.
@@ -420,6 +506,7 @@ if (typeof window !== "undefined" && process.env.NODE_ENV === "development") {
         rate: sh.el.playbackRate,
         seekLead: { full: p.full.leadS, window: p.window.leadS },
         roomTone: p.roomToneBuffer?.duration ?? null,
+        roomToneLevel: p.roomToneGain.gain.value,
         bleep: p.bleep !== null,
       };
     },

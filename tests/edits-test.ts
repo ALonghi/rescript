@@ -4,6 +4,8 @@
  */
 
 import {
+  formatTickTime,
+  formatTime,
   applyWordBounds,
   canSplitAt,
   carrySceneBoundaries,
@@ -15,6 +17,7 @@ import {
   mapSplitsToWords,
   MIN_CLIP_DURATION,
   restoreRangesResult,
+  shrinkManualCuts,
   trimEdgeBounds,
   trimEdgeResult,
 } from "../lib/edits";
@@ -296,6 +299,23 @@ function nearly(a: number, b: number, eps = 1e-3) {
   assert(nearly(next![0].end, 0.55), "hello keeps its audio");
 }
 
+// --- A word-edge drag replaces only the words it moves (the rest stay the same objects) ---
+{
+  const words = [word(1, "a", 0, 0.4), word(2, "b", 0.5, 0.9), word(3, "c", 1.0, 1.4), word(4, "d", 1.5, 1.9)];
+  // b's end dragged into c: c's start gives way.
+  const next = applyWordBounds(words, 2, 0.5, 1.2, 2)!;
+  assert(next !== null && next !== words, "a new array");
+  assert(next[0] === words[0] && next[3] === words[3], "the words it leaves alone are the same objects");
+  assert(next[1] !== words[1] && nearly(next[1].end, 1.2), "the dragged word is new");
+  assert(next[2] !== words[2] && nearly(next[2].start, 1.2), "and so is the neighbour it pushed");
+  assert(words[1].end === 0.9 && words[2].start === 1.0, "the words passed in are left as they were");
+  // Its own bounds as they were, a neighbour still overlapping it: only that neighbour changes.
+  const bleed = [word(1, "hello", 0, 0.55), word(2, "uh", 0.45, 0.7), word(3, "x", 0.8, 1)];
+  const tidied = applyWordBounds(bleed, 2, 0.45, 0.7, 2)!;
+  assert(tidied[1] === bleed[1] && tidied[2] === bleed[2], "the dragged word itself unchanged: kept");
+  assert(tidied[0] !== bleed[0] && nearly(tidied[0].end, 0.45), "hello's end given back");
+}
+
 // --- Restoring a cut range undeletes words and shrinks manual cuts ---
 {
   const words = [
@@ -359,6 +379,49 @@ function nearly(a: number, b: number, eps = 1e-3) {
       .length === 1,
     "fully restored keep"
   );
+}
+
+// --- Restoring what can't come back is nothing (no empty undo step, no Restore that does nothing) ---
+{
+  // Part of a deleted word: words come back whole or not at all, and no manual cut is there.
+  const words = [word(1, "keep", 0, 1), word(2, "gone", 1, 2, true), word(3, "end", 2, 3)];
+  assert(restoreRangesResult(words, [], [{ start: 1.2, end: 1.8 }], 1) === null, "part of a deleted word: nothing");
+  // A manual cut elsewhere is left alone, and the list with it.
+  const manual: ManualCut[] = [{ id: 1, start: 2.2, end: 2.6 }];
+  assert(restoreRangesResult(words, manual, [{ start: 1.2, end: 1.8 }], 2) === null, "a cut elsewhere: still nothing");
+  const shrunk = shrinkManualCuts(manual, 1.2, 1.8, 2);
+  assert(shrunk.cuts === manual && shrunk.nextId === 2, "nothing reached: the same list");
+  assert(shrinkManualCuts(manual, 2.4, 3, 2).cuts !== manual, "one reached: a new list");
+}
+
+// --- Keeps and clips: the same arguments give the same (shared, read-only) result; new ones are worked out ---
+{
+  const cuts = [{ start: 2, end: 3 }];
+  const keeps = getKeepRanges(cuts, 10);
+  assert(getKeepRanges(cuts, 10) === keeps, "the same cuts: the same keeps");
+  assert(JSON.stringify(getKeepRanges(cuts, 12)) === JSON.stringify([{ start: 0, end: 2 }, { start: 3, end: 12 }]), "a new length: worked out");
+  assert(JSON.stringify(getKeepRanges([{ start: 2, end: 3 }], 10)) === JSON.stringify(keeps), "equal cuts, another list: the same answer");
+  const splits: SceneBoundary[] = [{ id: 1, time: 5 }];
+  const clips = getClipSegments(keeps, splits);
+  assert(getClipSegments(keeps, splits) === clips && clips.length === 3, "the same keeps and splits: the same clips");
+  assert(getClipSegments(keeps, [{ id: 1, time: 6 }])[1].end === 6, "a split moved: worked out again");
+}
+
+// Times as the readout and the ruler write them: rounded before they're split, so 9.97 doesn't read 0:010.0.
+{
+  const cases: Array<[number, number, string]> = [
+    [9.97, 1, "0:10.0"], [9.94, 1, "0:09.9"], [59.96, 1, "1:00.0"], [0, 1, "0:00.0"], [65.25, 2, "1:05.25"],
+    [9.25, 2, "0:09.25"], [12, 0, "0:12"], [3599.96, 1, "1:00:00"], [3725.4, 1, "1:02:05"], [-1, 1, "0:00.0"],
+  ];
+  for (const [t, d, want] of cases) assert(formatTime(t, d) === want, `formatTime(${t}, ${d}): ${formatTime(t, d)}, not ${want}`);
+  // A ruler tick keeps its decimals past the hour, so half-second ticks there don't repeat a label.
+  const ticks: Array<[number, number, string]> = [
+    [3600, 1, "1:00:00.0"], [3600.5, 1, "1:00:00.5"], [3601, 1, "1:00:01.0"], [3601.5, 1, "1:00:01.5"], [3609.25, 2, "1:00:09.25"],
+    [3725, 0, "1:02:05"], [3599.95, 1, "1:00:00.0"], [3599.94, 1, "59:59.9"], [9.25, 2, "0:09.25"], [-0.01, 1, "0:00.0"],
+  ];
+  for (const [t, d, want] of ticks) assert(formatTickTime(t, d) === want, `formatTickTime(${t}, ${d}): ${formatTickTime(t, d)}, not ${want}`);
+  const { tickDecimals } = await import("../components/timeline/paintTimeline");
+  assert(tickDecimals(0.1) === 1 && tickDecimals(0.25) === 2 && tickDecimals(0.5) === 1 && tickDecimals(1) === 0 && tickDecimals(15) === 0, "tick decimals");
 }
 
 console.log("edits-test: all passed");

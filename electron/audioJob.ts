@@ -6,7 +6,8 @@
  * curve and target (`parseAudioRequest`), never a path or an argument.
  */
 import { open, unlink, writeFile } from "node:fs/promises";
-import { progressRatio, type TimeRange } from "../lib/exportArgs";
+import { type HeldRange } from "../lib/exportArgs";
+import { progressRatio } from "../lib/ffmpegProgress";
 import type { AudioRequest } from "../lib/audio/exportGraph";
 import { prepareAudioGraph, type PreparedAudio } from "../lib/audio/exportJob";
 import { floatWavHeader } from "../lib/audio/wav";
@@ -29,7 +30,7 @@ export interface NativeAudioOptions {
   bin: string;
   /** The source on disk. */
   input: string;
-  keepRanges: TimeRange[];
+  keepRanges: HeldRange[];
   editedDuration: number;
   request: AudioRequest | undefined;
   /** A fresh temp path with the given extension. */
@@ -90,7 +91,10 @@ export async function prepareNativeAudio(options: NativeAudioOptions): Promise<N
           const outcome = await runFFmpeg(bin, nativeExportArgs(input, graphPath, plan, "-"), {
             signal,
             onStderrLine: (l) => lines.push(l),
-            onProgress: (seconds) => onRatio(progressRatio(seconds, editedDuration)),
+            // Audio alone: its output time is the measured audio's.
+            onProgress: ({ seconds }) => {
+              if (seconds !== null) onRatio(progressRatio(seconds, editedDuration));
+            },
           });
           if (!outcome.ok) throw new AudioJobError(outcome);
           return lines.join("\n");

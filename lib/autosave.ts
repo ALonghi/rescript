@@ -98,6 +98,9 @@ function capture(s: EditorState): Snapshot | null {
       captions: s.captions,
       audio: s.audioSettings,
       volumeRegions: s.volumeRegions,
+      insertions: s.insertions,
+      speedRegions: s.speedRegions,
+      markers: s.markers,
       media: s.videoFile,
       mediaType: s.videoFile.type,
       ...(source

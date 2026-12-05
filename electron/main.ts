@@ -2,7 +2,6 @@ import {
   app,
   autoUpdater as nativeUpdater,
   BrowserWindow,
-  dialog,
   ipcMain,
   protocol,
   screen,
@@ -15,12 +14,8 @@ import { initAutoUpdater } from "./updater";
 import { registerMediaIpc } from "./media";
 import { registerBundleIpc } from "./bundle";
 import { clearCachesIfUpdated, registerAppProtocol } from "./appProtocol";
-import {
-  buildAppMenu,
-  setRecentProjects,
-  type MenuCommand,
-  type RecentProject,
-} from "./menu";
+import { opensWindow, type MenuCommand } from "./menu";
+import { forgetPage, installAppMenu, refreshAppMenu, registerAppMenuIpc, showMessageBox } from "./appMenu";
 import {
   desktopText,
   isDesktopLocale,
@@ -139,8 +134,9 @@ const quitFlush = createQuitFlush(
   confirmQuitUnsaved
 );
 
-/** Some window couldn't save its edits: quit anyway (true), or stay? */
-function confirmQuitUnsaved(): boolean {
+/** Some window couldn't save its edits: quit anyway (true), or stay? An alert like any other, not
+ *  the modal box, inside which the menu can't be redrawn (./panels.ts). */
+async function confirmQuitUnsaved(): Promise<boolean> {
   const opts = {
     type: "warning" as const,
     buttons: [desktopText("quitAnyway"), desktopText("cancel")],
@@ -149,11 +145,7 @@ function confirmQuitUnsaved(): boolean {
     message: desktopText("quitUnsavedMessage"),
     detail: desktopText("quitUnsavedDetail"),
   };
-  const win = preferredWindow();
-  const response = win
-    ? dialog.showMessageBoxSync(win, opts)
-    : dialog.showMessageBoxSync(opts);
-  return response === 0;
+  return (await showMessageBox(preferredWindow() ?? null, opts)).response === 0;
 }
 
 function liveWindows(): BrowserWindow[] {
@@ -217,23 +209,13 @@ function setActiveProject(win: BrowserWindow, project: ActiveProject | null): vo
   }
   win.setTitle(windowTitle(project ?? undefined));
   // File › Export Project… follows whether the focused window has a project.
-  refreshProjectMenu();
+  refreshAppMenu();
 }
 
 /** Whether the focused window has a project open, for File › Export Project…. */
 function focusedWindowHasProject(): boolean {
   const win = preferredWindow();
   return win !== undefined && activeProjects.has(win.webContents);
-}
-
-/**
- * Redraw the menu for the focused window's project. Always rebuilt rather than
- * diffed against a cache: other rebuilds (recent projects, locale) also read
- * the current state, so a cache could disagree with what's on screen. Cheap,
- * and only runs on focus and project changes.
- */
-function refreshProjectMenu(): void {
-  buildAppMenu();
 }
 
 /** Validate an `{ id, name }` the renderer sent. Names become window titles,
@@ -290,8 +272,9 @@ function sendCommand(win: BrowserWindow, command: MenuCommand): void {
   pendingCommands.set(contents, queued);
 }
 
-/** Deliver a File-menu command, launching a window if the app is running
- *  window-less (macOS keeps the menu bar after the last window closes). A
+/** Deliver a menu command, launching a window for a File command if the app
+ *  is running window-less (macOS keeps the menu bar after the last window
+ *  closes); one for a window's open project (Edit, Clip) is dropped then. A
  *  project that is already open somewhere is brought forward instead. */
 function dispatchMenuCommand(command: MenuCommand): void {
   if (command.type === "open-project") {
@@ -301,7 +284,8 @@ function dispatchMenuCommand(command: MenuCommand): void {
       return;
     }
   }
-  const win = preferredWindow() ?? createWindow();
+  const win = preferredWindow() ?? (opensWindow(command) ? createWindow() : undefined);
+  if (!win) return;
   // Every command acts on (or asks to confirm in) the window it lands in.
   if (!win.isFocused()) focusWindow(win);
   sendCommand(win, command);
@@ -442,12 +426,15 @@ function createWindow(cascadeFrom?: BrowserWindow): BrowserWindow {
   });
   win.on("closed", () => {
     if (lastFocusedWindow === win) lastFocusedWindow = null;
+    // Only now is it out of the window list: the menu has no page left to
+    // act on if it was the last (macOS keeps the menu bar).
+    refreshAppMenu();
   });
   contents.once("destroyed", () => {
     activeProjects.delete(contents);
-    refreshProjectMenu();
     pendingProjects.delete(contents);
     flushReadyRenderers.delete(contents);
+    forgetPage(contents);
   });
 
   // The shell owns the title (the open project's name, which macOS lists in the
@@ -455,14 +442,16 @@ function createWindow(cascadeFrom?: BrowserWindow): BrowserWindow {
   win.on("page-title-updated", (event) => event.preventDefault());
 
   // A reload tears down the listener the renderer registered; make it re-announce,
-  // and forget the project until the new page reports one. Commands still queued
-  // for a page that never got to run them are kept for the next one.
+  // and forget the project and what the page told the menus (its undo steps,
+  // its Clip items, where its keys go) until the new page reports them.
+  // Commands still queued for a page that never got to run them are kept for
+  // the next one.
   contents.on("did-start-navigation", (event) => {
     if (event.isSameDocument || !event.isMainFrame) return;
     readyRenderers.delete(contents);
     flushReadyRenderers.delete(contents);
     activeProjects.delete(contents);
-    refreshProjectMenu();
+    forgetPage(contents);
     if (!win.isDestroyed()) win.setTitle(APP_TITLE);
   });
 
@@ -536,21 +525,10 @@ if (!gotLock) {
   ipcMain.on("ui:set-locale", (_event, value: unknown) => {
     if (!isDesktopLocale(value)) return;
     setDesktopLocale(value);
-    buildAppMenu();
+    refreshAppMenu();
   });
-  // The saved projects live in the renderer's IndexedDB; it pushes a snapshot
-  // whenever the list changes so the File menu can list them.
-  ipcMain.on("menu:set-recents", (_event, value: unknown) => {
-    if (!Array.isArray(value)) return;
-    const recents: RecentProject[] = [];
-    for (const entry of value) {
-      if (!entry || typeof entry !== "object") continue;
-      const { id, name } = entry as { id?: unknown; name?: unknown };
-      if (typeof id !== "string" || typeof name !== "string") continue;
-      recents.push({ id, name });
-    }
-    setRecentProjects(recents);
-  });
+  // What each page tells the menus, and the recent projects (see ./appMenu.ts).
+  registerAppMenuIpc();
   // Which project a window is editing (null on the home screen): titles the
   // window and routes "open project X" to the window that already has X.
   ipcMain.on("window:set-project", (event, value: unknown) => {
@@ -631,12 +609,12 @@ if (!gotLock) {
       await clearCachesIfUpdated();
       registerAppProtocol();
     }
-    buildAppMenu({
+    installAppMenu({
       dispatch: dispatchMenuCommand,
       newWindow: () => openWindow(null),
       canExportProject: focusedWindowHasProject,
+      preferredWindow,
     });
-    app.on("browser-window-focus", refreshProjectMenu);
     createWindow();
     // Installing quits the app itself (and on macOS closes the windows before
     // before-quit can hold anything), so the windows save first.

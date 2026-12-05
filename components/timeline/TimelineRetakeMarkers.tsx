@@ -5,7 +5,7 @@ import { selectRetakeSuggestions, useEditorStore } from "@/lib/store";
 import { useI18n } from "../I18nProvider";
 import { focusRetake } from "../retakes/reviewCommands";
 import { RETAKE_KIND_LABEL, retakeReasonMessage } from "../retakes/reviewModel";
-import { RULER_H, SELECTION_INSET } from "./geometry";
+import { RULER_H, SELECTION_INSET, type TrackScale } from "./geometry";
 
 /** Narrowest marker, so a stutter stays clickable when zoomed out. */
 const MIN_MARKER_PX = 6;
@@ -17,16 +17,16 @@ const VIEW_PAD_PX = 32;
  * along the bottom of the ruler for each one (click to focus it), and for the
  * focused one a dashed wash over its cut, with its kept take in emerald.
  * Washes don't take clicks, so seeking and selecting clips work as usual.
- * Rendered inside the scrolling track, in its coordinates (x = time × pps).
+ * Rendered inside the scrolling track, in its coordinates (`scale`: pauses take room).
  */
 function TimelineRetakeMarkers({
-  pps,
+  scale,
   scrollLeft,
   width,
   playing,
   scrollRef,
 }: {
-  pps: number;
+  scale: TrackScale;
   scrollLeft: number;
   /** Visible width, for culling. */
   width: number;
@@ -37,6 +37,7 @@ function TimelineRetakeMarkers({
   const open = useEditorStore((s) => s.retakeReview.open);
   const activeId = useEditorStore((s) => s.retakeReview.activeId);
   const suggestions = useEditorStore(selectRetakeSuggestions);
+  const { pps } = scale;
 
   // Bring a newly focused suggestion into view. While playing, following the
   // playhead (which the focus just moved there) owns the scroll position.
@@ -51,25 +52,25 @@ function TimelineRetakeMarkers({
     if (!target || !el || pps <= 0 || scrolledForRef.current === target.id) return;
     scrolledForRef.current = target.id;
     if (playing) return;
-    const x0 = target.cutStart * pps;
-    const x1 = target.keepEnd * pps;
+    const x0 = scale.x(target.cutStart, "after");
+    const x1 = scale.x(target.keepEnd, "before");
     const view = el.clientWidth;
     if (x0 >= el.scrollLeft + VIEW_PAD_PX && x1 <= el.scrollLeft + view - VIEW_PAD_PX) return;
     el.scrollLeft =
       x1 - x0 > view - VIEW_PAD_PX * 2 ? x0 - VIEW_PAD_PX : (x0 + x1) / 2 - view / 2;
-  }, [open, activeId, suggestions, pps, playing, scrollRef]);
+  }, [open, activeId, suggestions, pps, scale, playing, scrollRef]);
 
   if (!open || pps <= 0) return null;
-  const t0 = scrollLeft / pps - 1;
-  const t1 = (scrollLeft + width) / pps + 1;
+  const t0 = scale.at(scrollLeft).t - 1;
+  const t1 = scale.at(scrollLeft + width).t + 1;
 
   return (
     <>
       {suggestions.map((s) => {
         if (s.keepEnd < t0 || s.cutStart > t1) return null;
         const active = s.id === activeId;
-        const x0 = s.cutStart * pps;
-        const x1 = s.cutEnd * pps;
+        const x0 = scale.x(s.cutStart, "after");
+        const x1 = scale.x(s.cutEnd, "before");
         const markerW = Math.max(MIN_MARKER_PX, x1 - x0);
         const reason = retakeReasonMessage(s.reason);
         return (
@@ -110,8 +111,8 @@ function TimelineRetakeMarkers({
                 <div
                   className="pointer-events-none absolute z-[7] h-[3px] rounded-full bg-emerald-500/80 dark:bg-emerald-400/70"
                   style={{
-                    left: s.keepStart * pps,
-                    width: Math.max(MIN_MARKER_PX / 2, (s.keepEnd - s.keepStart) * pps),
+                    left: scale.x(s.keepStart, "after"),
+                    width: Math.max(MIN_MARKER_PX / 2, scale.x(s.keepEnd, "before") - scale.x(s.keepStart, "after")),
                     top: RULER_H - 5,
                   }}
                 />

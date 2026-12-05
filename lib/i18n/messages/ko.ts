@@ -1,4 +1,5 @@
 import type { MessageKey } from "./en";
+import { editKo } from "./edit/ko";
 
 /** Korean UI catalog. Every key in {@link en} must be present. */
 export const ko: Record<MessageKey, string> = {
@@ -226,6 +227,27 @@ export const ko: Record<MessageKey, string> = {
   "timeline.fit": "창에 맞추기",
   "timeline.zoomIn": "확대 — 단어 가장자리를 드래그해 타이밍 조정",
   "timeline.joinClips": "이 클립들 합치기(분할 제거)",
+  "timeline.deletePauseTitle": "선택한 쉼 삭제(Delete)",
+  "timeline.pause": "쉼, {duration}",
+  "timeline.pauseGrip": "오른쪽으로 끌어 쉼 추가",
+  "timeline.pauseResize": "끌어서 쉼 길이 변경",
+  "timeline.menu.label": "타임라인 동작",
+  "timeline.menu.split": "여기서 분할",
+  "timeline.menu.addPause": "쉼 추가",
+  "timeline.menu.pauseLength": "길이",
+  "timeline.menu.deletePause": "쉼 삭제",
+  "timeline.menu.trimStart": "시작을 재생 위치까지 자르기",
+  "timeline.menu.trimEnd": "끝을 재생 위치까지 자르기",
+  "timeline.menu.volume": "음량",
+  "timeline.menu.quieter": "작게",
+  "timeline.menu.louder": "크게",
+  "timeline.menu.mute": "음소거",
+  "timeline.menu.bleep": "삐 처리",
+  "timeline.menu.deleteClip": "클립 삭제",
+  "timeline.menu.restore": "복원",
+  "timeline.menu.join": "클립 합치기",
+  "timeline.menu.deleteWord": "단어 삭제",
+  "timeline.menu.restoreWord": "단어 복원",
   "timeline.trimStart": "클립 시작 자르기",
   "timeline.trimEnd": "클립 끝 자르기",
   "timeline.hesitationAdjust": "… 머뭇거림 감지됨 — 가장자리를 드래그해 조정하거나 필러 단어 제거로 컷",
@@ -307,8 +329,6 @@ export const ko: Record<MessageKey, string> = {
     "Samplitude EDL (.edl) — Reaper에서도 바로 열립니다.",
   "export.timelineHelpBlender":
     "Blender 동영상 편집 프로젝트 (.blend, Blender 5.2 이상) — 원본 미디어와 같은 폴더에 저장하세요.",
-  "export.aafOverCap":
-    "이 편집에는 클립이 {count}개입니다. AAF는 최대 {max}개까지 지원합니다. Resolve, Premiere, Final Cut, Reaper 또는 Samplitude EDL을 사용하세요.",
   "export.preparing": "준비 중…",
   "import.reading": "자막 읽는 중…",
   "import.importing": "가져오는 중…",
@@ -652,4 +672,5 @@ export const ko: Record<MessageKey, string> = {
   "export.audioChangeMany": "음량 변경 {count}개",
   "export.audioUntouched": "레벨링이나 음량 변경 없음",
   "export.audioEdit": "오디오 편집",
+  ...editKo,
 };

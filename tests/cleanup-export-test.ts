@@ -152,7 +152,7 @@ async function wasmEngine(dir: string): Promise<Engine> {
         { measureShare: 0.1, onProgress: () => {} }
       );
       const plan = planFor(graph);
-      const r = exec(["-i", "/input.wav", ...plan.inputArgs, "-filter_complex", plan.filter, ...plan.streamArgs, ...plan.codecArgs, "-y", "/out.wav"]);
+      const r = exec(["-i", "/input.wav", ...plan.inputArgs, "-filter_complex", plan.filter, ...plan.streamArgs, ...plan.codecArgs, "-y", "/out.wav", ...(plan.extraOutputs ?? [])]);
       assert(r.code === 0, `wasm render failed:\n${r.log.slice(-3000)}`);
       const file = join(dir, "wasm.wav");
       writeFileSync(file, core.FS.readFile("/out.wav"));

@@ -1,10 +1,36 @@
 /**
- * Build NLE / DAW timeline interchange files from the editor's keep ranges.
+ * Build NLE / DAW timeline interchange files from the edit: its ranges in
+ * play order (a section duplicated or moved is a clip referencing its source
+ * range, wherever it plays), each at its speed, with pauses as gaps.
  *
  * XML / FCPXML go through @chatoctopus/timeline writers (imported from dist
  * subpaths to avoid pulling the Node-only ffprobe helper into the browser
- * bundle). AAF and Blender `.blend` are produced by patching vendored
- * scaffolds. Reaper `.rpp` and Samplitude `.edl` are written as plain text.
+ * bundle), given each clip's source range in source time; then every clip
+ * and gap is put where it plays, with the speed and markers those writers
+ * don't write (lib/interchange/nleExtras.ts). AAF and Blender `.blend` are
+ * produced by patching vendored scaffolds. Reaper `.rpp` and Samplitude
+ * `.edl` are written as plain text.
+ *
+ * What each format carries:
+ * - FCPXML: speed as a `timeMap` over the media, pauses as gaps, markers as
+ *   chapter markers.
+ * - Premiere / Resolve XML: speed as the Time Remap effect, pauses as gaps,
+ *   markers on the sequence.
+ * - In both, a clip's frames that would show one past the picture's last
+ *   (lib/pictureEnd.ts) are one-frame clips holding its last frame, as the
+ *   render does, the clip's sound playing on under them.
+ * - Reaper: speed as the item's play rate (pitch kept), pauses as gaps,
+ *   markers as project markers.
+ * - Blender: speed as retiming keys (sound time-stretched, its pitch kept),
+ *   pauses holding the frame next to them, markers as timeline markers; every
+ *   frame the render's (lib/blend/blendPlan.ts).
+ * - AAF (Pro Tools, Media Composer): speed on the picture as Media Composer's
+ *   Motion Control effect; the sound, which AAF has no speed for, each clip's
+ *   own audio at 1× from its start (lib/aaf/aafPlan.ts); pauses as Filler;
+ *   markers as Media Composer's.
+ * - Samplitude EDL: no speed (it has none that keeps the pitch); each clip's
+ *   own audio at 1× from its start; pauses leave gaps; no markers (how the
+ *   format writes them is published nowhere).
  */
 
 import { writeFCPXML } from "../node_modules/@chatoctopus/timeline/dist/fcpxml/writer.js";
@@ -15,13 +41,22 @@ import {
   ZERO,
 } from "../node_modules/@chatoctopus/timeline/dist/time.js";
 import type { Timeline } from "@chatoctopus/timeline";
-import {
-  writeAafComposition,
-  type AafFrameRate,
-} from "@/lib/aaf/patchAaf";
+import { aafPlan } from "@/lib/aaf/aafPlan";
+import { writeAafComposition, type AafFrameRate } from "@/lib/aaf/patchAaf";
 import { writeBlendProject } from "@/lib/blend/writeBlend";
-import type { FrameRate } from "@/lib/exportArgs";
-import type { TimeRange } from "@/lib/types";
+import type { FrameRate, HeldRange } from "@/lib/exportArgs";
+import {
+  addFcpxmlExtras,
+  addXmemlExtras,
+  frameSpine,
+  mediaFrames,
+  spineOf,
+  type FrameItem,
+  type NleMarker,
+  type NleSampling,
+} from "@/lib/interchange/nleExtras";
+import { gridLengths } from "@/lib/interchange/recordGrid";
+import { isNormalRate } from "@/lib/speed";
 
 export type TimelineExportFormat =
   | "resolve"
@@ -71,8 +106,21 @@ export const TIMELINE_FORMATS: {
 ];
 
 export interface TimelineExportOptions {
-  keepRanges: TimeRange[];
+  /**
+   * The ranges in play order, at their speed, with the pauses held around
+   * them (lib/sequence.ts `exportRanges`). A pause is a gap in every format
+   * but Blender (which holds the frame through it) and AAF (Filler).
+   */
+  keepRanges: HeldRange[];
+  /** Markers, on the edited timeline, in order (formats that have them). */
+  markers?: NleMarker[];
+  /** The media's duration in seconds: the container's, its sound's. */
   duration: number;
+  /**
+   * Where its picture ends, in seconds (lib/pictureEnd.ts): no format points
+   * at a frame past it. Its duration when absent or null (or for sound alone).
+   */
+  pictureEnd?: number | null;
   mediaFileName: string;
   projectName?: string;
   frameRate: TimelineFrameRate;
@@ -90,10 +138,12 @@ function frameRateRational(frameRate: TimelineFrameRate) {
   return FRAME_RATES[frameRate] ?? FRAME_RATES["30"];
 }
 
-function secondsToRational(seconds: number, frameRate: TimelineFrameRate) {
-  const fr = frameRateRational(frameRate);
-  const frames = Math.max(0, Math.round(seconds * (fr.num / fr.den)));
-  return rational(frames * fr.den, fr.num);
+/**
+ * The edit's clips, holds and gaps on the frame grid of `options.frameRate`, as an editor sampling the way
+ * `sampling` says shows them (lib/interchange/nleExtras.ts).
+ */
+function spineFor(options: TimelineExportOptions, sampling: NleSampling = "exact"): FrameItem[] {
+  return frameSpine(options.keepRanges, frameRateRational(options.frameRate), options, sampling);
 }
 
 /** file:// URL that NLEs can attempt to resolve; users usually relink by name. */
@@ -107,7 +157,18 @@ export function mediaFileUrl(fileName: string, forResolve = false): string {
     : `file:///${encoded}`;
 }
 
+/**
+ * The edit as @chatoctopus/timeline's model has it: each clip with its source
+ * range in source time, each gap its length. That model has no speed — a
+ * clip's source length is also its length on the timeline — so where a
+ * retimed clip plays, and everything after it, is put right in the written
+ * file (lib/interchange/nleExtras.ts).
+ */
 export function buildNleTimeline(options: TimelineExportOptions): Timeline {
+  return timelineOf(options, spineFor(options));
+}
+
+function timelineOf(options: TimelineExportOptions, spine: readonly FrameItem[]): Timeline {
   const {
     keepRanges,
     duration,
@@ -126,55 +187,45 @@ export function buildNleTimeline(options: TimelineExportOptions): Timeline {
   }
 
   const fr = frameRateRational(frameRate);
-  const available = {
-    startTime: ZERO,
-    duration: secondsToRational(Math.max(duration, 0.001), frameRate),
-  };
+  const onFrames = (frames: number) => rational(frames * fr.den, fr.num);
+  const available = { startTime: ZERO, duration: onFrames(mediaFrames(duration, fr)) };
 
-  const makeClip = (range: TimeRange, index: number, kind: "video" | "audio") => {
-    const startTime = secondsToRational(range.start, frameRate);
-    const clipDur = secondsToRational(
-      Math.max(range.end - range.start, 1 / 120),
-      frameRate
-    );
-    return {
-      kind: "clip" as const,
-      name: `${mediaFileName} ${index + 1}`,
-      mediaReference: {
-        type: "external" as const,
-        name: mediaFileName,
-        targetUrl: mediaFileUrl(mediaFileName, false),
-        mediaKind: kind === "video" ? ("video" as const) : ("audio" as const),
-        availableRange: available,
-        streamInfo: {
-          hasVideo: withVideo,
-          hasAudio: withAudio,
-          width,
-          height,
-          frameRate: fr,
-          audioRate,
-          audioChannels: withAudio ? 2 : 0,
-        },
+  /** A clip of the media, `frames` of its source from `sourceIn`; a hold has its picture alone. */
+  const makeClip = (name: string, sourceIn: number, frames: number, kind: "video" | "audio" | "hold") => ({
+    kind: "clip" as const,
+    name,
+    mediaReference: {
+      type: "external" as const,
+      name: mediaFileName,
+      targetUrl: mediaFileUrl(mediaFileName, false),
+      mediaKind: kind === "audio" ? ("audio" as const) : ("video" as const),
+      availableRange: available,
+      streamInfo: {
+        hasVideo: withVideo,
+        hasAudio: withAudio && kind !== "hold",
+        width,
+        height,
+        frameRate: fr,
+        audioRate,
+        audioChannels: withAudio ? 2 : 0,
       },
-      sourceRange: { startTime, duration: clipDur },
-    };
-  };
+    },
+    sourceRange: { startTime: onFrames(sourceIn), duration: onFrames(frames) },
+  });
 
+  // The picture's clips and the holds after them; the sound's clips, each its whole place.
+  const items = (kind: "video" | "audio") => {
+    let clip = 0;
+    return spine.flatMap((item): Timeline["tracks"][number]["items"] => {
+      if (item.kind === "gap") return [{ kind: "gap" as const, sourceRange: { startTime: ZERO, duration: onFrames(item.frames) } }];
+      if (item.kind === "hold") return kind === "video" ? [makeClip(`${mediaFileName} ${clip} (held)`, item.source, 1, "hold")] : [];
+      const name = `${mediaFileName} ${++clip}`;
+      return [kind === "video" ? makeClip(name, item.sourceIn, item.sourceFrames, kind) : makeClip(name, item.sourceIn, item.soundSourceFrames, kind)];
+    });
+  };
   const tracks: Timeline["tracks"] = [];
-  if (withVideo) {
-    tracks.push({
-      kind: "video",
-      name: "V1",
-      items: keepRanges.map((r, i) => makeClip(r, i, "video")),
-    });
-  }
-  if (withAudio) {
-    tracks.push({
-      kind: "audio",
-      name: "A1",
-      items: keepRanges.map((r, i) => makeClip(r, i, "audio")),
-    });
-  }
+  if (withVideo) tracks.push({ kind: "video", name: "V1", items: items("video") });
+  if (withAudio) tracks.push({ kind: "audio", name: "A1", items: items("audio") });
   if (tracks.length === 0) {
     throw new Error("Nothing to put on the timeline.");
   }
@@ -192,6 +243,11 @@ export function buildNleTimeline(options: TimelineExportOptions): Timeline {
     },
     tracks,
   };
+}
+
+/** Seconds a range takes on the timeline: its source length over its speed. */
+function timelineLength(range: HeldRange): number {
+  return (range.end - range.start) / (range.rate ?? 1);
 }
 
 export function timelineExtension(format: TimelineExportFormat): string {
@@ -221,7 +277,11 @@ export function serializeTimelineXml(
   options: TimelineExportOptions,
   format: TimelineXmlFormat
 ): string {
-  const timeline = buildNleTimeline(options);
+  // FCPXML retimes through the render's own positions; FCP7 XML steps whole source frames (lib/interchange/nleExtras.ts).
+  const spine = spineFor(options, format === "fcpx" ? "exact" : "stepped");
+  const timeline = timelineOf(options, spine);
+  const fps = frameRateRational(options.frameRate);
+  const markers = options.markers ?? [];
   if (format === "resolve") {
     for (const track of timeline.tracks) {
       for (const item of track.items) {
@@ -232,9 +292,9 @@ export function serializeTimelineXml(
         }
       }
     }
-    return writeXMEML(timeline);
+    return addXmemlExtras(writeXMEML(timeline), spine, markers, fps);
   }
-  if (format === "premiere") return writeXMEML(timeline);
+  if (format === "premiere") return addXmemlExtras(writeXMEML(timeline), spine, markers, fps);
 
   // A single FCP asset-clip carries both the video and the audio of its asset.
   // Our parallel V1/A1 tracks are the same media over the same ranges, so
@@ -243,11 +303,22 @@ export function serializeTimelineXml(
   if (timeline.tracks.length > 1) {
     timeline.tracks = timeline.tracks.filter((t) => t.kind === "video");
   }
-  return stripFcpxmlModDate(writeFCPXML(timeline));
+  const asset = { frames: mediaFrames(options.duration, fps), withAudio: options.withAudio };
+  return addFcpxmlExtras(stripFcpxmlModDate(writeFCPXML(timeline)), spine, markers, fps, asset);
 }
 
-function escapeRppString(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+/**
+ * A string as one RPP token, quoted the way REAPER writes it (WDL's
+ * `makeEscapedConfigString`). RPP has no escapes: a quoted token runs to the
+ * next of its own quote, and a backslash is just a backslash. So it takes
+ * `"`, or `'` when it holds a `"`, or a backtick when it holds both; holding
+ * all three, it's backticked with its own backticks made `'`. A line break
+ * would end the line, so it's a space.
+ */
+function rppString(value: string): string {
+  const text = value.replace(/[\r\n]+/g, " ");
+  const quote = ['"', "'", "`"].find((q) => !text.includes(q));
+  return quote ? `${quote}${text}${quote}` : `\`${text.replace(/`/g, "'")}\``;
 }
 
 function makeGuid(): string {
@@ -295,7 +366,7 @@ export function serializeReaperRpp(options: TimelineExportOptions): string {
     `  <NOTES 0 0`,
     `  >`,
     `  <TRACK ${trackGuid}`,
-    `    NAME "${escapeRppString(name)}"`,
+    `    NAME ${rppString(name)}`,
     `    PEAKCOL 16576`,
     `    BEAT -1`,
     `    AUTOMODE 0`,
@@ -318,9 +389,15 @@ export function serializeReaperRpp(options: TimelineExportOptions): string {
     `    MAINSEND 1 0`,
   ];
 
+  // Project markers, ahead of the track.
+  (options.markers ?? []).forEach((m, i) => {
+    lines.splice(6 + i, 0, `  MARKER ${i + 1} ${m.start} ${rppString(m.name)} 0 0 1`);
+  });
   let timelinePos = 0;
   keepRanges.forEach((range, index) => {
-    const length = Math.max(range.end - range.start, 1 / 120);
+    timelinePos += range.holdBefore?.seconds ?? 0;
+    const rate = range.rate ?? 1;
+    const length = Math.max(timelineLength(range), 1 / 120);
     const itemGuid = makeGuid();
     const itemName = `${mediaFileName} ${index + 1}`;
     lines.push(
@@ -336,18 +413,18 @@ export function serializeReaperRpp(options: TimelineExportOptions): string {
       `      SEL 0`,
       `      IGUID ${itemGuid}`,
       `      IID ${index + 1}`,
-      `      NAME "${escapeRppString(itemName)}"`,
+      `      NAME ${rppString(itemName)}`,
       `      VOLPAN 1 0 1 -1`,
       `      SOFFS ${range.start}`,
-      `      PLAYRATE 1 1 0 -1 0 0.0025`,
+      `      PLAYRATE ${rate} 1 0 -1 0 0.0025`,
       `      CHANMODE 0`,
       `      GUID ${itemGuid}`,
       `      <SOURCE ${sourceKind}`,
-      `        FILE "${escapeRppString(mediaFileName)}"`,
+      `        FILE ${rppString(mediaFileName)}`,
       `      >`,
       `    >`
     );
-    timelinePos += length;
+    timelinePos += length + (range.holdAfter?.seconds ?? 0);
   });
 
   lines.push(`  >`, `>`);
@@ -361,14 +438,24 @@ function padSample(n: number, width = 12): string {
 /**
  * Build a Samplitude EDL (v1.5) cut list.
  * Reaper can open these directly (File → Open project); times are in samples.
+ *
+ * No speed: the format carries a change of speed only as resampling, its
+ * pitch changing with it — it can't tell a time stretch from a pitch shift
+ * (Pro-Convert's guide to Samplitude EDL 1.5) — and the edit keeps the pitch.
+ * So each clip plays its own audio at 1× from its start: a slowed one's, then
+ * a gap for the rest of its place; a sped-up one's, as much as its place
+ * holds. Never audio the edit cut. No markers: Samplitude's manuals list
+ * markers among an EDL's contents, but nothing published says how they're
+ * written.
  */
 export function serializeSamplitudeEdl(options: TimelineExportOptions): string {
-  const { keepRanges, mediaFileName, projectName, audioRate = 48000 } = options;
+  const { mediaFileName, projectName, audioRate = 48000, keepRanges } = options;
   if (keepRanges.length === 0) {
     throw new Error("Everything has been deleted — nothing to export.");
   }
 
   const rate = Math.round(audioRate);
+  const mediaSamples = Math.max(1, Math.round(options.duration * rate));
   const title =
     projectName || mediaFileName.replace(/\.[^.]+$/, "") || "Rescript Edit";
   const lines: string[] = [
@@ -385,13 +472,31 @@ export function serializeSamplitudeEdl(options: TimelineExportOptions): string {
     `#------ ----- ------------ ------------ ------------ ------------ -------- -- -- ------------ ----- ---------------------------------- ------------ ----- ---------------------------------- -----`,
   ];
 
+  // Clips and gaps where they play, on the sample grid (lib/interchange/recordGrid.ts).
+  const spine = spineOf(keepRanges);
+  const samples = gridLengths(
+    spine.map((item) => ({ seconds: item.length, min: item.kind === "clip" ? 1 : 0 })),
+    rate
+  );
   let playIn = 0;
-  keepRanges.forEach((range, index) => {
-    const lengthSec = Math.max(range.end - range.start, 1 / rate);
-    const lengthSamples = Math.max(1, Math.round(lengthSec * rate));
-    const recordIn = Math.round(range.start * rate);
-    const playOut = playIn + lengthSamples;
-    const recordOut = recordIn + lengthSamples;
+  let clipIndex = 0;
+  spine.forEach((item, i) => {
+    if (item.kind === "gap") {
+      playIn += samples[i];
+      return;
+    }
+    const { range } = item;
+    const index = clipIndex++;
+    const lengthSamples = samples[i];
+    // Its own audio at 1× from its start, as much as its place holds (at 1×, all of it), never past the
+    // media's last sample: where only rounding reaches past it, the clip starts that much earlier; where
+    // its audio runs out before its place does (slowed, or at the media's end), the rest is a gap.
+    const first = Math.round(range.start * rate);
+    const heard = isNormalRate(range.rate ?? 1) ? lengthSamples : Math.min(lengthSamples, Math.max(1, Math.round(range.end * rate) - first));
+    const inside = range.end <= options.duration + 1e-6;
+    const recordIn = Math.max(0, Math.min(first, inside ? mediaSamples - heard : mediaSamples - 1));
+    const recordOut = Math.min(recordIn + heard, mediaSamples);
+    const playOut = playIn + (recordOut - recordIn);
     const clipName = `${mediaFileName} ${index + 1}`.replace(/"/g, "'");
     lines.push(
       [
@@ -405,18 +510,18 @@ export function serializeSamplitudeEdl(options: TimelineExportOptions): string {
         `"${clipName}"`,
       ].join(" ")
     );
-    playIn = playOut;
+    playIn += lengthSamples;
   });
 
   return lines.join("\n") + "\n";
 }
 
-export async function serializeTimelineAaf(
-  options: TimelineExportOptions
-): Promise<Blob> {
+/** An AAF composition of the edit on the grid of `options.frameRate` (lib/aaf/aafPlan.ts). */
+export async function serializeTimelineAaf(options: TimelineExportOptions): Promise<Blob> {
   return writeAafComposition({
-    keepRanges: options.keepRanges,
+    plan: aafPlan(options.keepRanges, frameRateRational(options.frameRate), options, options.markers ?? []),
     duration: options.duration,
+    pictureEnd: options.pictureEnd,
     mediaFileName: options.mediaFileName,
     frameRate: options.frameRate,
     withVideo: options.withVideo,
@@ -433,7 +538,9 @@ export async function serializeTimelineBlend(
 ): Promise<Blob> {
   return writeBlendProject({
     keepRanges: options.keepRanges,
+    markers: options.markers,
     duration: options.duration,
+    pictureEnd: options.pictureEnd,
     mediaFileName: options.mediaFileName,
     frameRate: options.sourceFrameRate ?? frameRateRational(options.frameRate),
     withVideo: options.withVideo,

@@ -44,7 +44,7 @@ export function startAudition(key: string, start: number, end: number): void {
   cancelAnimationFrame(frame);
   const audition: Audition = { key, start, end, media };
   useAuditionStore.setState({ active: audition });
-  s.seekTo(start);
+  s.seekTo(start, { play: true });
   media.play().catch(() => {
     if (useAuditionStore.getState().active === audition) finish(false);
   });

@@ -30,7 +30,7 @@ else ifeq ($(OS),Linux)
   APP_PATH := dist/Rescript-linux.AppImage
 endif
 
-.PHONY: help node-check setup update dev desktop app install latest check security ci clean
+.PHONY: help node-check setup update dev desktop app install latest check security ci clean aaf-venv
 
 help: ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | \
@@ -105,3 +105,8 @@ ci: setup ## Every check from a clean install, incl. native ffmpeg tests and bui
 
 clean: ## Remove build output (keeps node_modules)
 	rm -rf .next out electron-dist dist
+
+aaf-venv: ## Install pyaaf2 and OpenTimelineIO (in ~/.cache/rescript-aaf-venv) for the AAF read-back test and scaffold
+	@python3 -m venv $(HOME)/.cache/rescript-aaf-venv
+	@$(HOME)/.cache/rescript-aaf-venv/bin/pip install --quiet pyaaf2 opentimelineio otio-aaf-adapter
+	@echo "pyaaf2 and OpenTimelineIO ready: tests/aaf-test.ts now reads AAF files back with them."
