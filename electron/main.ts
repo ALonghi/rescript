@@ -15,7 +15,7 @@ import { registerMediaIpc } from "./media";
 import { registerBundleIpc } from "./bundle";
 import { clearCachesIfUpdated, registerAppProtocol } from "./appProtocol";
 import { opensWindow, type MenuCommand } from "./menu";
-import { forgetPage, installAppMenu, refreshAppMenu, registerAppMenuIpc, showMessageBoxSync } from "./appMenu";
+import { forgetPage, installAppMenu, refreshAppMenu, registerAppMenuIpc, showMessageBox } from "./appMenu";
 import {
   desktopText,
   isDesktopLocale,
@@ -134,8 +134,9 @@ const quitFlush = createQuitFlush(
   confirmQuitUnsaved
 );
 
-/** Some window couldn't save its edits: quit anyway (true), or stay? */
-function confirmQuitUnsaved(): boolean {
+/** Some window couldn't save its edits: quit anyway (true), or stay? An alert like any other, not
+ *  the modal box, inside which the menu can't be redrawn (./panels.ts). */
+async function confirmQuitUnsaved(): Promise<boolean> {
   const opts = {
     type: "warning" as const,
     buttons: [desktopText("quitAnyway"), desktopText("cancel")],
@@ -144,7 +145,7 @@ function confirmQuitUnsaved(): boolean {
     message: desktopText("quitUnsavedMessage"),
     detail: desktopText("quitUnsavedDetail"),
   };
-  return showMessageBoxSync(preferredWindow() ?? null, opts) === 0;
+  return (await showMessageBox(preferredWindow() ?? null, opts)).response === 0;
 }
 
 function liveWindows(): BrowserWindow[] {

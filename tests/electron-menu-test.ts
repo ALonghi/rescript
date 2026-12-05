@@ -7,8 +7,9 @@
  *   folds in); the built-in roles while a text field has the keys (in the
  *   page, in DevTools, in one of the app's Save or Open panels:
  *   tests/electron-panels-test.ts tells when one has them); off and plainly
- *   named with no page to act on (every window minimized or closed, an alert
- *   or the About panel in front: Electron draws the roles on even there);
+ *   named with no page to act on (an alert of the app's in front, every
+ *   window minimized or closed, the About panel in front: Electron draws the
+ *   roles on even there);
  * - Clip: each item on exactly as the page says its click would act, every
  *   item off with no page; Speed's radio items tick the page's speed, none
  *   when it's mixed, and a click leaves the tick to the page;
@@ -38,8 +39,8 @@ import {
   type ClipMenuAction,
   type MenuCommand,
   type PageMenuState,
+  drawnPage,
   ELSEWHERE_PAGE,
-  unfocusedPage,
   withKeysWhere,
 } from "../electron/menu";
 
@@ -413,18 +414,28 @@ console.log("clip keys: ok");
     eq(withKeysWhere({ ...live, focus: "typing" }, at(false, false), platform).focus, "typing", `${platform}: typing stays typing`);
     eq(withKeysWhere(live, at(false, true), platform).undo, "Add Pause", `${platform}: the rest as it said`);
   }
-  // Neither has them: on macOS something else in the window (not a sheet, which takes the keys from the window), so
-  // the roles act there; on Linux and Windows the window's own menu bar (Alt), where Edit › Undo has to stay the editor's.
+  // Neither has them: on macOS something else in the window (a sheet is the panels' to say, below), so the roles act
+  // there; on Linux and Windows the window's own menu bar (Alt), where Edit › Undo has to stay the editor's.
   eq(withKeysWhere(live, at(false, false), "darwin").focus, "typing", "macOS, neither: typing");
   eq(withKeysWhere(live, at(false, false), "linux"), live, "Linux, the menu bar has them: as the page said");
   eq(withKeysWhere(live, at(false, false), "win32"), live, "Windows: the same");
-  // macOS with no window of the app focused: one of its Save or Open panels (electron/panels.ts tells), or its DevTools,
-  // may have the keys; otherwise nothing of the app does (every window closed or minimized, an alert or the About panel
-  // in front).
-  eq(unfocusedPage(true, false), ELSEWHERE_PAGE, "a Save or Open panel has the keys: the roles");
-  eq(unfocusedPage(false, true), ELSEWHERE_PAGE, "only DevTools: the roles");
-  eq(unfocusedPage(true, true), ELSEWHERE_PAGE, "a panel and DevTools: the roles");
-  eq(unfocusedPage(false, false), null, "no window left, all minimized, an alert or the About panel: Undo and Redo off");
+  // Who the menu is drawn for: one of the app's Save or Open panels or alerts (electron/panels.ts tells) before any page;
+  // then the page in the window it's drawn for; with no window, the app's DevTools, or nothing of the app's (every
+  // window closed or minimized, the About panel in front).
+  const shown = { page: live, contents: at(true, false) };
+  const noDevTools = () => false;
+  const devTools = () => true;
+  for (const platform of PLATFORMS) {
+    eq(drawnPage(shown, null, platform, noDevTools), live, `${platform}: the page, as it said`);
+    eq(drawnPage(shown, "panel", platform, noDevTools), ELSEWHERE_PAGE, `${platform}: a panel in front of it: the roles`);
+    eq(drawnPage(shown, "alert", platform, noDevTools), null, `${platform}: an alert in front of it: Undo, Redo and Clip off`);
+    eq(drawnPage({ page: null, contents: at(true, false) }, null, platform, devTools), null, `${platform}: a page that hasn't said: none`);
+  }
+  eq(drawnPage(null, "panel", "darwin", noDevTools), ELSEWHERE_PAGE, "no window focused, a Save or Open panel has the keys: the roles");
+  eq(drawnPage(null, null, "darwin", devTools), ELSEWHERE_PAGE, "only DevTools: the roles");
+  eq(drawnPage(null, "panel", "darwin", devTools), ELSEWHERE_PAGE, "a panel and DevTools: the roles");
+  eq(drawnPage(null, "alert", "darwin", devTools), null, "an alert has them, not DevTools: off");
+  eq(drawnPage(null, null, "darwin", noDevTools), null, "no window left, all minimized or the About panel: Undo and Redo off");
   console.log("page states at the IPC boundary: ok");
 }
 

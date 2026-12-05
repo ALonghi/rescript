@@ -34,26 +34,38 @@ export interface QuitFlush {
  *   out of time — false if any of them answered that its edits aren't saved.
  * @param quit Resume the held quit (`app.quit()`).
  * @param confirmQuitUnsaved Ask whether to quit anyway when edits weren't
- *   saved; true quits.
+ *   saved; resolves true to quit. While it's asking, the app goes on (a
+ *   flush or quit meanwhile waits for the same answer).
  */
 export function createQuitFlush(
   requestFlush: () => Promise<boolean>,
   quit: () => void,
-  confirmQuitUnsaved: () => boolean
+  confirmQuitUnsaved: () => Promise<boolean>
 ): QuitFlush {
   let flushing: Promise<boolean> | null = null;
   let approved = false;
   let quitHeld = false;
+
+  /** Saved, or the user chose to lose the edits; staying when the question couldn't even be asked. */
+  async function mayQuit(saved: boolean): Promise<boolean> {
+    if (saved) return true;
+    try {
+      return await confirmQuitUnsaved();
+    } catch {
+      return false;
+    }
+  }
 
   function flush(): Promise<boolean> {
     if (approved) return Promise.resolve(true);
     flushing ??= requestFlush()
       // A renderer that failed to answer has nothing we could ask about.
       .catch(() => true)
-      .then((saved) => {
+      .then(mayQuit)
+      .then((go) => {
         flushing = null;
-        approved = saved || confirmQuitUnsaved();
-        return approved;
+        approved = go;
+        return go;
       });
     return flushing;
   }

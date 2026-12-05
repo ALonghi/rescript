@@ -5,6 +5,7 @@
  */
 import type { MenuItemConstructorOptions } from "electron";
 import { desktopText as t } from "./locale";
+import type { KeysHolder } from "./panels";
 import { cutText } from "../lib/cutText";
 
 /** Mirror of the renderer's ProjectMeta, trimmed to what the menu draws. */
@@ -145,10 +146,10 @@ export function parsePageMenuState(value: unknown): PageMenuState | null | undef
  * What the page said, as the keys are now. Its DevTools have them (their
  * console takes letters): typing, so Edit's history is the built-in roles,
  * which act there, and no Clip key is live. On macOS also anything else in
- * its window but the page (not a sheet: the sheet takes the keys from its
- * window, which then isn't the focused one). Not on Linux and Windows,
- * where the page loses the keys to its own menu bar (Alt) and the menu's
- * Undo has to stay the editor's.
+ * its window but the page (a sheet isn't for here: `drawnPage` asks
+ * ./panels.ts first). Not on Linux and Windows, where the page loses the
+ * keys to its own menu bar (Alt) and the menu's Undo has to stay the
+ * editor's.
  */
 export function withKeysWhere(
   page: PageMenuState,
@@ -161,23 +162,43 @@ export function withKeysWhere(
 }
 
 /**
- * The menus' view on macOS when none of the app's windows is focused but it
- * has the keys somewhere: one of its Save or Open panels (a sheet or
- * free-standing: its name and search fields), its DevTools in their own
- * window. Typing: the built-in roles act there.
+ * The menus' view on macOS when no page of the app has the keys but it has
+ * them somewhere: one of its Save or Open panels (a sheet or free-standing:
+ * its name and search fields), its DevTools in their own window. Typing:
+ * the built-in roles act there.
  */
 export const ELSEWHERE_PAGE: PageMenuState = { focus: "typing", undo: null, redo: null, clip: [], speed: null, keys: {} };
 
+/** The window the menu is drawn for, as far as the menu goes. */
+export interface MenuWindowView {
+  /** What its page last said, or null when it hasn't said yet. */
+  page: PageMenuState | null;
+  /** Where in it the keys are. */
+  contents: { isFocused(): boolean; isDevToolsFocused(): boolean };
+}
+
 /**
- * The page the menus are drawn for on macOS with no window of the app
- * focused: {@link ELSEWHERE_PAGE} while one of its Save or Open panels has
- * the keys (`panelHasKeys`, ./panels.ts decides) or its DevTools do; none
- * otherwise (no window left, all of them minimized, an alert or the About
- * panel in front), so Undo and Redo are off: Electron draws the built-in
- * roles on there too, with nothing to act on.
+ * The page the menus are drawn for. One of the app's panels or alerts has
+ * the keys before any page does (`held`, ./panels.ts decides, which
+ * ./appMenu.ts asks on macOS, and elsewhere only with no window left):
+ * a Save or Open panel, {@link ELSEWHERE_PAGE}; an alert, none, so Undo and
+ * Redo are off with nothing to undo and no Clip key is live behind it.
+ * Otherwise what the page in `win`, the window the menu is drawn for, last
+ * said, as the keys are now (`withKeysWhere`). With no such window,
+ * {@link ELSEWHERE_PAGE} while the app's DevTools have the keys in their own
+ * window, and none otherwise (no window left, all of them minimized, the
+ * About panel in front): Electron draws the built-in roles on there too,
+ * with nothing to act on.
  */
-export function unfocusedPage(panelHasKeys: boolean, devToolsFocused: boolean): PageMenuState | null {
-  return panelHasKeys || devToolsFocused ? ELSEWHERE_PAGE : null;
+export function drawnPage(
+  win: MenuWindowView | null,
+  held: KeysHolder | null,
+  platform: NodeJS.Platform,
+  devToolsFocused: () => boolean
+): PageMenuState | null {
+  if (held) return held === "panel" ? ELSEWHERE_PAGE : null;
+  if (!win) return devToolsFocused() ? ELSEWHERE_PAGE : null;
+  return win.page ? withKeysWhere(win.page, win.contents, platform) : null;
 }
 
 /**
@@ -237,11 +258,11 @@ export interface MenuHandlers {
   canExportProject: () => boolean;
   /**
    * What the page in the window the menu acts on last said (./appMenu.ts
-   * picks the window), {@link ELSEWHERE_PAGE} when one of the app's Save or
-   * Open panels or its DevTools have the keys instead, or null: no page of
-   * the app has them (macOS keeps the menu bar with every window closed or
-   * minimized, an alert or the About panel in front, or another app), or
-   * the page hasn't said yet.
+   * picks the window, `drawnPage` decides), {@link ELSEWHERE_PAGE} when one
+   * of the app's Save or Open panels or its DevTools have the keys instead,
+   * or null: no page of the app has them (an alert of the app's does, or
+   * macOS keeps the menu bar with every window closed or minimized, the
+   * About panel or another app in front), or the page hasn't said yet.
    */
   page: () => PageMenuState | null;
 }

@@ -2,29 +2,31 @@
  * The application menu (./menu.ts draws it), kept in step with the windows.
  * Hides:
  * - which window it's drawn for: on macOS the focused one only, as its menu
- *   bar outlives every window. With none focused, the keys are in one of
- *   the app's Save or Open panels (./panels.ts tells, wherever the panel
- *   came from) or its DevTools, where Edit's history is the built-in roles
- *   and Clip is off, or nowhere of the app's (windows minimized, an alert,
- *   the About panel): Undo and Redo off, as Electron leaves the roles on
- *   with nothing to act on. Elsewhere the window whose menu bar it is, the
- *   preferred one;
+ *   bar outlives every window. Before any page, one of the app's Save or
+ *   Open panels (./panels.ts tells, wherever the panel came from) or its
+ *   alerts may have the keys: Edit's history is the built-in roles in a
+ *   panel, off in an alert, and Clip is off in both. With none focused and
+ *   no panel of the app's, its DevTools may have them (the roles), or
+ *   nothing of the app's (windows minimized, the About panel): Undo and Redo
+ *   off, as Electron leaves the roles on with nothing to act on. Elsewhere
+ *   the window whose menu bar it is, the preferred one, whose dialogs leave
+ *   its menu bar as it was;
  * - what each window's page last said about its menus (menu:state, checked
  *   by `parsePageMenuState`), kept until it navigates or goes;
  * - when to redraw: when the page it's drawn for says something new, when
  *   focus moves between windows or leaves them, when a panel opens or
- *   closes, when a window closes, and when the recent projects change.
+ *   closes, at once as an alert comes up, when a window closes, and when the
+ *   recent projects change.
  */
 import { app, BrowserWindow, dialog, ipcMain, Menu, webContents, type WebContents } from "electron";
 import {
   buildAppMenu,
+  drawnPage,
   parsePageMenuState,
   setRecentProjects,
   type MenuCommand,
   type PageMenuState,
   type RecentProject,
-  unfocusedPage,
-  withKeysWhere,
 } from "./menu";
 import { watchPanels } from "./panels";
 
@@ -43,20 +45,34 @@ export interface AppMenuDeps {
 
 let preferredWindow: () => BrowserWindow | undefined = () => undefined;
 
-/** The app's panels and alerts, from the first window on: whether a panel has the keys. */
+/** The app's panels and alerts, from the first window on: which of them has the keys. */
 const panels = watchPanels<BrowserWindow, WebContents>({
   app,
   dialog,
   windowOf: (page) => BrowserWindow.fromWebContents(page),
+  // macOS's isEnabled() is `[window attachedSheet] == nil` (Electron's
+  // NativeWindowMac::IsEnabled); elsewhere a dialog disables its window, and
+  // there are no sheets.
+  sheetAttached: (win) => process.platform === "darwin" && !win.isDestroyed() && !win.isEnabled(),
+  onScreen: (win) => !win.isDestroyed() && win.isVisible() && !win.isMinimized(),
   onChange: refreshSoon,
+  redrawNow: refreshAppMenu,
+  later: (fn) => setImmediate(fn),
 });
 
 /** The Save panel, as a sheet on `win` when there is one; the menu's Undo and Redo act on its fields. */
 export const showSavePanel = panels.showSavePanel;
-/** A message box, as a sheet on `win` when there is one; an alert to the menu, which has nothing to undo there. */
+/**
+ * A message box, as a sheet on `win` when there is one and it can be seen
+ * (once no other sheet is on it); an alert to the menu, which has nothing to
+ * undo there.
+ */
 export const showMessageBox = panels.showMessageBox;
-/** The same, waiting for the answer. */
-export const showMessageBoxSync = panels.showMessageBoxSync;
+
+/** Whether the app's DevTools have the keys (docked, or in their own window). */
+function devToolsFocused(): boolean {
+  return webContents.getAllWebContents().some((c) => !c.isDestroyed() && c.isDevToolsFocused());
+}
 
 /** The window the menu is drawn for (see the module's note). */
 function menuWindow(): BrowserWindow | undefined {
@@ -117,12 +133,9 @@ export function installAppMenu(deps: AppMenuDeps): void {
     canExportProject: deps.canExportProject,
     page: () => {
       const win = menuWindow();
-      if (!win) {
-        const devTools = webContents.getAllWebContents().some((c) => !c.isDestroyed() && c.isDevToolsFocused());
-        return unfocusedPage(panels.haveKeys(), devTools);
-      }
-      const page = pages.get(win.webContents) ?? null;
-      return page ? withKeysWhere(page, win.webContents, process.platform) : null;
+      const held = process.platform === "darwin" || !win ? panels.holder(win ?? null) : null;
+      const view = win ? { page: pages.get(win.webContents) ?? null, contents: win.webContents } : null;
+      return drawnPage(view, held, process.platform, devToolsFocused);
     },
   });
   // Once focus has moved, never inside the move: on macOS a window becomes
