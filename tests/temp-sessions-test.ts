@@ -6,10 +6,10 @@
  * Run: bun tests/temp-sessions-test.ts
  */
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { processAlive, sessionPid, staleSessions, tempRootName, tempSessions } from "../electron/tempSessions";
+import { folderTrust, LEGACY_ROOT_NAME, processAlive, sessionPid, staleSessions, tempRootName, tempSessions } from "../electron/tempSessions";
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(msg);
@@ -23,9 +23,26 @@ for (const name of ["4242", "abc-12", "1-0", "1-2-3", ".DS_Store", "173330000000
   assert(sessionPid(name) === null, `not a session folder: ${name}`);
 }
 
-// One root per user (a shared /tmp on Linux); Windows has no uid.
-assert(tempRootName(1000) === "rescript-media-1000" && tempRootName(1001) !== tempRootName(1000), "a root per user");
-assert(tempRootName(null) === "rescript-media", "no uid: the plain root");
+// One root per user (a shared /tmp on Linux); Windows has no uid. Never the legacy name, which earlier versions sweep whole.
+assert(tempRootName(1000) === "rescript-sessions-1000" && tempRootName(1001) !== tempRootName(1000), "a root per user");
+assert(tempRootName(null) === "rescript-sessions", "no uid: the plain root");
+assert(![tempRootName(null), tempRootName(1000)].includes(LEGACY_ROOT_NAME), "not the root earlier versions sweep");
+
+// Whose a folder is.
+const stat = (o: { uid?: number; mode?: number; dir?: boolean; link?: boolean }) => ({
+  uid: o.uid ?? 1000,
+  mode: o.mode ?? 0o40700,
+  isDirectory: () => o.dir ?? true,
+  isSymbolicLink: () => o.link ?? false,
+});
+assert(folderTrust(stat({}), 1000) === "own", "this user's private folder");
+assert(folderTrust(stat({ mode: 0o40755 }), 1000) === "loose", "this user's, open to others: tightened");
+assert(folderTrust(stat({ mode: 0o40777 }), 1000) === "loose", "this user's, writable by all: tightened");
+assert(folderTrust(stat({ uid: 1001 }), 1000) === "foreign", "another user's");
+assert(folderTrust(stat({ link: true, dir: false }), 1000) === "foreign", "a link");
+assert(folderTrust(stat({ dir: false }), 1000) === "foreign", "a file");
+assert(folderTrust(stat({ uid: 0, mode: 0o40777 }), null) === "own", "no uid (Windows): any real folder");
+assert(folderTrust(stat({ link: true, dir: false }), null) === "foreign", "no uid: still not a link");
 
 // What a launch sweeps.
 const alive = (pids: number[]) => (pid: number) => pids.includes(pid);
@@ -75,6 +92,33 @@ try {
   assert(same(readdirSync(newRoot), [mine]), "its own root swept once, its own folder kept");
   upgraded.remove();
   rmSync(legacy, { recursive: true });
+  // Private: a root this user made open to others (an earlier version, a umask) is tightened, and its folder is 0700.
+  if (process.getuid) {
+    const loose = join(root, "loose");
+    mkdirSync(loose, { mode: 0o755 });
+    chmodSync(loose, 0o755);
+    const run = tempSessions(() => loose);
+    const folder = dirname(run.path("x"));
+    assert((statSync(loose).mode & 0o777) === 0o700, `the root tightened to 0700: ${(statSync(loose).mode & 0o777).toString(8)}`);
+    assert((statSync(folder).mode & 0o777) === 0o700, `its folder made 0700: ${(statSync(folder).mode & 0o777).toString(8)}`);
+    run.remove();
+    // A root that's a link (someone else's doing, on a shared /tmp): never written in nor swept; a private folder of the run's own instead.
+    const target = join(root, "target");
+    mkdirSync(target);
+    writeFileSync(join(target, "precious"), "x");
+    mkdirSync(join(target, `9-${exited}`));
+    const link = join(root, "link");
+    symlinkSync(target, link);
+    const linked = tempSessions(() => link, () => [link]);
+    const away = linked.path("y");
+    assert(!away.startsWith(target) && !away.startsWith(`${link}/`), `not in the linked root: ${away}`);
+    const fallback = dirname(dirname(away));
+    assert(basename(fallback).startsWith("link-") && (statSync(fallback).mode & 0o777) === 0o700, `a private root of its own: ${fallback}`);
+    linked.sweep();
+    assert(same(readdirSync(target), ["precious", `9-${exited}`]), "the link's target is never swept");
+    linked.remove();
+    assert(!existsSync(fallback) && lstatSync(link).isSymbolicLink(), "quit removes its own root, not the link");
+  }
   // A folder that can't be removed doesn't stop the sweep, nor throw.
   if (process.getuid?.() !== 0) {
     // Locked and removable folders interleaved, so some removable one comes after a locked one whatever order the directory lists them in.

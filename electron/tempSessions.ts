@@ -1,6 +1,6 @@
 /**
  * The desktop app's temp files: one folder per running app under a root
- * per user (`$TMPDIR/rescript-media-<uid>`, `tempRootName`), named
+ * per user (`$TMPDIR/rescript-sessions-<uid>`, `tempRootName`), named
  * `<start ms>-<pid>`, removed on quit.
  *
  * A crash or force-quit skips the quit, so each launch sweeps the folders
@@ -9,10 +9,15 @@
  * build, a second install or `--user-data-dir` runs beside this one on the
  * same root, and its folder can hold a render waiting for Save….
  *
+ * The root and each folder are this user's alone (0700): on Linux the temp
+ * folder is a shared /tmp, where the root's name is known to everyone. A
+ * root that isn't (another user's, or a link) is never written in nor swept;
+ * the app's files go in a private folder of its own instead.
+ *
  * No runtime import of "electron" here, so tests/temp-sessions-test.ts runs
  * it under plain Bun.
  */
-import { mkdirSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, type Stats } from "node:fs";
 import { join } from "node:path";
 
 /** The pid in a session folder's name; null for a name the app doesn't make. */
@@ -58,13 +63,48 @@ function removeQuietly(path: string): void {
   }
 }
 
+/** The root's name before 2026-12 (every user's, on Linux): earlier versions' leftovers, and a running earlier version's folder, are in it. */
+export const LEGACY_ROOT_NAME = "rescript-media";
+
 /**
- * The root the app's folders go in, under the system's temp folder. One per
- * user: on Linux that's a shared /tmp, where another user's root isn't
- * writable. Windows has no uid (null), and a temp folder per user.
+ * The root the app's folders go in, under the system's temp folder: one per
+ * user (Windows has no uid, null, and a temp folder per user). Not the
+ * legacy name, whose sweep in earlier versions spares no folder but its own.
  */
-export function tempRootName(uid: number | null = process.getuid?.() ?? null): string {
-  return uid === null ? LEGACY_ROOT_NAME : `${LEGACY_ROOT_NAME}-${uid}`;
+export function tempRootName(uid: number | null = currentUid()): string {
+  return uid === null ? "rescript-sessions" : `rescript-sessions-${uid}`;
+}
+
+function currentUid(): number | null {
+  return process.getuid?.() ?? null;
+}
+
+/**
+ * Whether a folder is this user's own: "own" a real folder (not a link)
+ * owned by `uid` that nobody else can enter, "loose" the same but open to
+ * others (to tighten), "foreign" one to keep out of. With no uid (Windows),
+ * any real folder.
+ */
+export function folderTrust(st: Pick<Stats, "uid" | "mode" | "isDirectory" | "isSymbolicLink">, uid: number | null): "own" | "loose" | "foreign" {
+  if (st.isSymbolicLink() || !st.isDirectory()) return "foreign";
+  if (uid === null) return "own";
+  if (st.uid !== uid) return "foreign";
+  return (st.mode & 0o077) === 0 ? "own" : "loose";
+}
+
+/** Make `path` a private folder of this user's (made 0700, or tightened to it); false where it's someone else's or a link. */
+function claim(path: string, uid: number | null): boolean {
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- the app's own temp root or a folder it named, never a renderer path
+    mkdirSync(path, { recursive: true, mode: 0o700 });
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- as above
+    const trust = folderTrust(lstatSync(path), uid);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- as above
+    if (trust === "loose") chmodSync(path, 0o700);
+    return trust !== "foreign";
+  } catch {
+    return false;
+  }
 }
 
 export interface TempSessions {
@@ -76,26 +116,31 @@ export interface TempSessions {
   remove(): void;
 }
 
-/** The root before it was per user, which earlier versions' leftovers (and a running earlier version's folder) are in. */
-export const LEGACY_ROOT_NAME = "rescript-media";
-
 /**
  * This app's temp folders under `root`. `alsoSweep` are other roots its
  * earlier versions used: their leftovers are swept by the same rule, a
- * running app's folder spared.
+ * running app's folder spared. Only roots that are this user's own are
+ * swept; where `root` isn't, the folder goes in one made for this run alone.
  */
 export function tempSessions(
   root: () => string,
   alsoSweep: () => readonly string[] = () => [],
   pid = process.pid,
-  alive: (pid: number) => boolean = processAlive
+  alive: (pid: number) => boolean = processAlive,
+  uid: number | null = currentUid()
 ): TempSessions {
   let name: string | null = null;
+  /** A private root of this run's own, once `root` turned out not to be this user's. */
+  let fallback: string | null = null;
+  const made = new Set<string>();
   const dir = (): string => {
     name ??= `${Date.now()}-${pid}`;
-    const path = join(root(), name);
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- the app's own temp root and a name it made, never a renderer path
-    mkdirSync(path, { recursive: true });
+    if (!fallback && !claim(root(), uid)) {
+      fallback = mkdtempSync(`${root()}-`);
+    }
+    const path = join(fallback ?? root(), name);
+    if (!claim(path, uid)) throw new Error(`The temp folder ${path} isn't this app's own.`);
+    made.add(path);
     return path;
   };
   return {
@@ -106,6 +151,8 @@ export function tempSessions(
         let entries: string[];
         try {
           // eslint-disable-next-line security/detect-non-literal-fs-filename -- the app's own temp roots, never a renderer path
+          if (folderTrust(lstatSync(dir), uid) === "foreign") continue;
+          // eslint-disable-next-line security/detect-non-literal-fs-filename -- as above
           entries = readdirSync(dir);
         } catch {
           continue;
@@ -114,7 +161,8 @@ export function tempSessions(
       }
     },
     remove: () => {
-      if (name) removeQuietly(join(root(), name));
+      for (const path of made) removeQuietly(path);
+      if (fallback) removeQuietly(fallback);
     },
   };
 }
