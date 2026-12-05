@@ -130,6 +130,11 @@
       "id": "GHSA-72fp-85cc-g945",
       "package": "tar",
       "reason": "As GHSA-25mm-r35j-6hgm: build-time tar under electron-builder, extracting only checksum-verified archives."
+    },
+    {
+      "id": "GHSA-9239-v992-p74f",
+      "package": "tar",
+      "reason": "As GHSA-25mm-r35j-6hgm: build-time tar under electron-builder, extracting only checksum-verified archives, so no attacker-controlled archive reaches the decompression limit this bypasses (published 2026-12-04; tar 8 still blocked by electron-builder 26.18.0's ^7 range)."
     }
   ]
 }
