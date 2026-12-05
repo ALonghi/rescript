@@ -176,9 +176,20 @@ export function playheadAfterEdit(
   return { currentTime, insertPlayhead: { id: now.id, offset } };
 }
 
-/** Whether `next` plays on from where media piece `piece` ends, with no seek. */
+/**
+ * Whether `next` plays on from where media piece `piece` ends, with no seek,
+ * at its speed: the element playing it just goes on. At another speed it's
+ * handed over like a jump (to the element waiting there, at the new speed): a
+ * playing element's speed changed under it froze its picture for 40–140 ms
+ * while its sound went on.
+ */
 export function continues(piece: MediaPiece, next: Piece | undefined): boolean {
-  return next?.kind === "media" && Math.abs(next.start - piece.end) < 1e-3;
+  return next?.kind === "media" && Math.abs(next.start - piece.end) < 1e-3 && sameRate(piece.rate, next.rate);
+}
+
+/** Two speeds the same (a speed region's rate, as the edit stores it). */
+export function sameRate(a: number, b: number): boolean {
+  return Math.abs(a - b) < 1e-6;
 }
 
 /**
@@ -277,14 +288,18 @@ export function nextJump(seq: EditSequence, index: number, heldAt: HeldAt = hold
   const { pieces } = seq;
   const here = pieces[index];
   if (!here) return null;
-  // Where the element is once the piece at `index` is over: a media piece's end, the frame a pause waits on.
+  // Where the element is once the piece at `index` is over: a media piece's end, the frame a pause waits on; and
+  // the speed it plays at (none held: played on from a pause, any speed is a start, not a change).
   let at = here.kind === "media" ? here.end : heldAt(index);
+  let rate = here.kind === "media" ? here.rate : null;
   for (let i = index + 1; i <= pieces.length; i++) {
     const p = pieces[i];
     const start = !p || p.kind === "hold" ? heldAt(i) : p.start;
-    if (Math.abs(start - at) >= 1e-3) return { index: i, start };
+    const respeed = rate !== null && p?.kind === "media" && !sameRate(p.rate, rate);
+    if (Math.abs(start - at) >= 1e-3 || respeed) return { index: i, start };
     if (!p) return null;
     at = p.kind === "media" ? p.end : start;
+    rate = p.kind === "media" ? p.rate : null;
   }
   return null;
 }
@@ -423,6 +438,65 @@ export function holdOffset(clock: HoldClock, now: number): number {
 export function holdAtRate(clock: HoldClock, now: number, rate: number): HoldClock {
   if (rate === clock.rate) return clock;
   return { from: holdOffset(clock, now), startedAt: now, rate };
+}
+
+/**
+ * Whether an element can be played from where it is: paused, and not at its
+ * media's end. One at its end (`ended`) starts over from 0:00 when played —
+ * an edit ending on a sliver of picture past the sound parked the element
+ * there, and its play() set the recording going from its start while the
+ * playhead stayed at the end.
+ */
+export function startable(el: { paused: boolean; ended: boolean }): boolean {
+  return el.paused && !el.ended;
+}
+
+/**
+ * Whether the element that is to play from media time `t` has to be seeked
+ * there first: not when it's within a seek's rounding of it (20 ms), nor when
+ * it's playing on from there already — the store plays the element inside the
+ * click or key press that starts playback, and by the player's first tick its
+ * clock can be past those 20 ms (it moves ~20 ms at once as it starts):
+ * seeking it back made the start heard twice. `sinceStart`: seconds since the
+ * element was played (null when it isn't playing, or the player didn't see it
+ * start), at speed `rate`; ahead of `t` by more than that has played (with the
+ * start's jump) it's somewhere else.
+ */
+export function seekToEnter(currentTime: number, t: number, sinceStart: number | null, rate: number): boolean {
+  const ahead = currentTime - t;
+  if (Math.abs(ahead) <= 0.02) return false;
+  return !(sinceStart !== null && ahead > 0 && ahead <= sinceStart * rate + 0.04);
+}
+
+/**
+ * How long (seconds) the element showing the edit may have played on from
+ * where the store's playhead puts it, as playback (re)starts there — what
+ * {@link seekToEnter} lets it be ahead by: since the store played it
+ * (`start`: inside the click that starts playback, at `startedAt`), or since
+ * the playhead was last written from it (`edit`: the edit changed under it,
+ * at `lastTick`); after a seek, none — it's seeked, however close. Null when
+ * it isn't playing, or there's nothing to go by.
+ */
+export function playedSince(
+  why: "start" | "edit" | "seek",
+  playing: boolean,
+  startedAt: number | null,
+  lastTick: number | null,
+  now: number
+): number | null {
+  if (!playing || why === "seek") return null;
+  const from = why === "start" ? startedAt : lastTick;
+  return from === null ? null : (now - from) / 1000;
+}
+
+/**
+ * How far (edited seconds) the media of `piece` had run past its end by the
+ * time its element's clock read `t`: the player sees an end only at its next
+ * tick, and the pause that follows starts that far in, so it ends when it
+ * would have, not a tick late. None short of the end.
+ */
+export function mediaOverrun(piece: MediaPiece, t: number): number {
+  return Math.max(0, (t - piece.end) / piece.rate);
 }
 
 /** A stretch of the edit to play, then stop or go round again (Play Around, Play Range). */

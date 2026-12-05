@@ -191,8 +191,9 @@ extract something first instead of nudging it over:
 - `lib/serializeTranscript.ts` (629): cue building went to
   `lib/captionCues.ts`; the binary document writers (DOCX, PDF) are the
   next natural move.
-- `hooks/useSequencePlayer.ts` (725): the decisions are in
-  `lib/sequencePlayback.ts` and the picture handover's in
-  `lib/pictureHandover.ts`. The two elements' bookkeeping (where the standby
-  waits, takeovers, the early picture, presented-frame reports) is the next
-  move.
+- `hooks/useSequencePlayer.ts` (750): the decisions are in
+  `lib/sequencePlayback.ts`, the picture handover's in
+  `lib/pictureHandover.ts` and the early start at jumps in `lib/preroll.ts`;
+  the two elements' bookkeeping (where the standby waits, takeovers, styles,
+  leads, presented-frame reports) went to `lib/previewElements.ts`. The early
+  start's timer (`planEarly`) and the retake audition are the next moves.

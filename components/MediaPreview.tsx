@@ -80,8 +80,10 @@ export default function MediaPreview() {
           then sit on the video itself, not on the letterbox around it. */}
       <div className="flex min-h-0 flex-1 items-center justify-center [container-type:size]">
         {/* data-playback: pressing the video (play / pause) leaves the caption
-            panel open, so captions can be watched while they're tuned. */}
-        <div className="relative" data-playback>
+            panel open, so captions can be watched while they're tuned. The
+            frame's shadow is here, not on a video: either one's picture can
+            be the one off screen (transparent), and the shadow stays. */}
+        <div className="relative rounded-sm shadow-lg shadow-zinc-900/10 dark:shadow-black/40" data-playback>
           <video
             ref={attachFirst}
             src={mediaUrl}
@@ -97,9 +99,9 @@ export default function MediaPreview() {
               );
             }}
             {...player.events}
-            className="block max-h-[100cqh] max-w-[100cqw] cursor-pointer rounded-sm bg-black shadow-lg shadow-zinc-900/10 dark:shadow-black/40"
+            className="block max-h-[100cqh] max-w-[100cqw] cursor-pointer rounded-sm bg-black"
           />
-          {/* The standby: the same picture, waiting on the next jump (shown only while it plays). */}
+          {/* The standby: the same picture, waiting on the next jump (transparent while the other's is on screen). */}
           <video
             ref={attachSecond}
             src={mediaUrl}

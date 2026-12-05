@@ -30,8 +30,12 @@ import {
   holdOffset,
   holdTone,
   locate,
+  mediaOverrun,
   nextJump,
   playheadAfterEdit,
+  playedSince,
+  seekToEnter,
+  startable,
   playheadAt,
   rangeWindow,
   samePlayhead,
@@ -102,9 +106,13 @@ eq(
   eq(stepAfter(SEQ, 2), { kind: "jump", index: 3 }, "over the cut: a jump");
   eq(stepAfter(SEQ, 3), { kind: "jump", index: 4 }, "into the copy: a jump back");
   eq(stepAfter(SEQ, 4), { kind: "jump", index: 5 }, "out of the copy: back to where it was inserted");
-  eq(stepAfter(SEQ, 5), { kind: "continue", index: 6 }, "into the 2× stretch: on, just faster");
+  // Into the 2× stretch: the element waiting there takes over at the new speed. A playing element's speed changed
+  // under it froze its picture (40–140 ms, measured), the sound going on.
+  eq(stepAfter(SEQ, 5), { kind: "jump", index: 6 }, "into the 2× stretch: handed over, at the new speed");
   eq(stepAfter(SEQ, 7), { kind: "end" }, "the end");
-  assert(continues(SEQ.pieces[5] as never, SEQ.pieces[6]), "a speed change continues");
+  assert(!continues(SEQ.pieces[5] as never, SEQ.pieces[6]), "a speed change doesn't play on in the same element");
+  assert(continues(SEQ.pieces[6] as never, { ...(SEQ.pieces[6] as never as object), start: (SEQ.pieces[6] as { end: number }).end } as never), "the same speed on from its end does");
+  eq(nextJump(SEQ, 5), { index: 6, start: SEQ.pieces[6].kind === "media" ? SEQ.pieces[6].start : -1 }, "the standby waits where the 2× stretch starts");
   near(holdFrame(SEQ, 1), 2, "the pause is held on the media before it, which ends at 2");
   console.log("steps: ok");
 }
@@ -115,7 +123,9 @@ eq(
   eq(nextJump(SEQ, 2), { index: 3, start: 5 }, "before the cut: its far side");
   eq(nextJump(SEQ, 3), { index: 4, start: 6 }, "before the copy: its start");
   eq(nextJump(SEQ, 4), { index: 5, start: 8 }, "in the copy: back to the recording");
-  eq(nextJump(SEQ, 5), null, "nothing but playing on after that");
+  eq(nextJump(SEQ, 5), { index: 6, start: 8.5 }, "after that, the 2× stretch: on at another speed, handed over");
+  eq(nextJump(SEQ, 6), { index: 7, start: 9.5 }, "and out of it, back at 1×");
+  eq(nextJump(SEQ, 7), null, "nothing but playing on after that");
   // A pause opening the edit holds the first frame; what follows needs no jump.
   const opening = editSequence([{ start: 1, end: 3 }], placeInsertions([pause(1, 0, 0.5)], [{ start: 0, end: 1 }], 3), rateMap([]));
   near(holdFrame(opening, 0), 1, "a pause opening the edit is held on the first media, which starts at 1");
@@ -217,6 +227,12 @@ eq(
   near(holdOffset(faster, 1500), 0.7, "the speed changing doesn't move the playhead");
   near(holdOffset(faster, 1600), 0.9, "from then on, twice as fast (not 1.4: the time held before at 1×)");
   near(holdOffset(holdAtRate(faster, 1800, 0.5), 2000), 1.4, "and slower again");
+  // Media that ran past its end before the player saw it end: the pause after it starts that far in, so it ends
+  // when it would have, not a tick late.
+  const piece = { kind: "media" as const, start: 2, end: 3, rate: 1, insertion: null, at: 2, length: 1 };
+  near(mediaOverrun(piece, 3.012), 0.012, "12 ms past its end: 12 ms into the pause");
+  near(mediaOverrun({ ...piece, rate: 2, length: 0.5 }, 3.012), 0.006, "at 2×, half that in edited time");
+  near(mediaOverrun(piece, 2.997), 0, "short of its end (within the player's tolerance): none");
   console.log("hold clock: ok");
 }
 
@@ -323,6 +339,39 @@ eq(
   const into5 = carryEach(new Map([[1, (offset: number) => ({ id: 5, offset })]]));
   eq(after(at(2, { id: 1, offset: 0.4 }), [moved, c2], into5), at(4.5, { id: 5, offset: 0.4 }), "moved: in the pause that plays it now");
   console.log("playhead after an edit: ok");
+}
+
+// --- an element at its media's end isn't played ---------------------------------------------------
+{
+  assert(startable({ paused: true, ended: false }), "paused: play it");
+  assert(!startable({ paused: false, ended: false }), "playing already");
+  // Played at its end, an element starts the recording over from 0:00 — with the edit's playhead held at its end.
+  assert(!startable({ paused: true, ended: true }), "at its media's end (a sliver of picture past the sound): not played");
+  console.log("startable: ok");
+}
+
+// --- entering playback: seek the element there, or let it play on ---------------------------------
+{
+  assert(!seekToEnter(5.01, 5, null, 1), "within a seek's rounding: no seek");
+  assert(seekToEnter(5.3, 5, null, 1), "elsewhere, paused: seek");
+  // The store played it from 5 inside the click 30 ms ago; it moved 20 ms at once, then ran: 0.05 on. Plays on.
+  assert(!seekToEnter(5.05, 5, 0.03, 1), "playing on from there since the click: no seek (the start heard once)");
+  assert(!seekToEnter(5.1, 5, 0.03, 2), "at 2×, twice as far");
+  // Played from somewhere else (Play Range from just before the playhead: the store played it where it was).
+  assert(seekToEnter(5.33, 5, 0.03, 1), "further on than it could have played: seek");
+  assert(seekToEnter(4.9, 5, 0.03, 1), "behind: seek");
+  // How long it may have played on, by why playback (re)starts: since the store played it (playback starting),
+  // since the playhead was last written from it (the edit changed under it); a seek, not at all.
+  eq(playedSince("start", true, 1000, null, 1030), 0.03, "starting: since the store played it");
+  eq(playedSince("edit", true, null, 1000, 1033), 0.033, "an edit: since the playhead was last written");
+  eq(playedSince("seek", true, 1000, 1000, 1030), null, "a seek: the element is seeked, however close");
+  eq(playedSince("start", false, 1000, 1000, 1030), null, "not playing: nothing played on");
+  eq(playedSince("start", true, null, 1000, 1030), null, "the start not seen: nothing to go by");
+  // A step back of 80 ms within a quarter second of pressing play: seeked (it was left playing on).
+  assert(seekToEnter(5.08, 5, playedSince("seek", true, 1000, null, 1150), 1), "a small step back just after play: seeked");
+  // An edit at 2×: a tick's 33 ms of media played since the playhead was written: left to play (it was seeked back).
+  assert(!seekToEnter(5.033, 5, playedSince("edit", true, null, 1000, 1016.7), 2), "an edit at 2×: plays on");
+  console.log("entering playback: ok");
 }
 
 // --- seeks land on the frame holding their time ---------------------------------------------------

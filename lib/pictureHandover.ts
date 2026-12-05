@@ -43,6 +43,7 @@ import type { EditSequence } from "./sequence";
 import {
   nextJump,
   playheadAt,
+  sameRate,
   shownTime,
   spotEdited,
   windowEnd,
@@ -80,25 +81,28 @@ export interface PictureTarget {
 
 /**
  * The next piece from `index` on where the picture leaves the media playing:
- * a jump (lib/sequencePlayback.ts `nextJump`), and also, after media, a pause
- * or the edit's end, even on the frame the element stops on — it would play
- * on past that before it stopped. Past the last piece (`index` the
- * sequence's length), the edit's end. Null when the rest plays straight on.
+ * a jump (lib/sequencePlayback.ts `nextJump`: elsewhere in the recording, or
+ * on at another speed), and also, after media, a pause or the edit's end,
+ * even on the frame the element stops on — it would play on past that before
+ * it stopped. Past the last piece (`index` the sequence's length), the edit's
+ * end. Null when the rest plays straight on.
  */
 function nextPictureStop(seq: EditSequence, index: number, heldAt: HeldAt): { index: number; start: number } | null {
   const { pieces } = seq;
   const here = pieces[index];
   if (!here) return null;
   let at = here.kind === "media" ? here.end : heldAt(index);
-  let playing = here.kind === "media";
+  let rate = here.kind === "media" ? here.rate : null;
   for (let i = index + 1; i <= pieces.length; i++) {
     const p = pieces[i];
     const rests = !p || p.kind === "hold";
     const start = rests ? heldAt(i) : p.start;
-    if (Math.abs(start - at) >= 1e-3 || (playing && rests)) return { index: i, start };
+    // Media at another speed is handed over too (lib/sequencePlayback.ts `continues`).
+    const respeed = rate !== null && p?.kind === "media" && !sameRate(p.rate, rate);
+    if (Math.abs(start - at) >= 1e-3 || (rate !== null && rests) || respeed) return { index: i, start };
     if (!p) return null;
     at = p.kind === "media" ? p.end : start;
-    playing = p.kind === "media";
+    rate = p.kind === "media" ? p.rate : null;
   }
   return null;
 }
@@ -133,6 +137,63 @@ export function pictureTarget(
   return jump ? { at: jumpAt, start: jump.start, index: jump.index, window: false } : null;
 }
 
+/**
+ * Whether the media playing goes on at `target`, only at another speed: a
+ * speed change in the edit, handed over to the second element all the same
+ * (lib/sequencePlayback.ts `continues`). Nothing plays past the end there
+ * that the picture mustn't show — it's what follows — so the picture goes
+ * over about when the next speed's first frame is due ({@link onwardDue}).
+ */
+export function goesOn(seq: EditSequence, target: PictureTarget): boolean {
+  if (target.window) return false;
+  const before = seq.pieces[target.index - 1];
+  const next = seq.pieces[target.index];
+  return before?.kind === "media" && next?.kind === "media" && Math.abs(next.start - before.end) < 1e-3;
+}
+
+/**
+ * How many vsyncs before a speed change in the edit ({@link goesOn}) the
+ * picture goes over: the middle of the 1–3 a page's change takes to reach
+ * the screen, so the next speed's first frame, the second element's, comes up
+ * within a vsync of when it's due, early or late (both its own frame). At the
+ * change itself, it came up late, the frame before held over it.
+ */
+export const ONWARD_VSYNCS = 2;
+
+/**
+ * Whether the picture goes over now ahead of a speed change ({@link goesOn})
+ * at media time `end`, the element playing at `currentTime` and speed
+ * `rate`, vsyncs `vsync` ms apart.
+ */
+export function onwardDue(end: number, currentTime: number, rate: number, vsync: number): boolean {
+  return rate > 0 && ((end - currentTime) * 1000) / rate <= ONWARD_VSYNCS * vsync;
+}
+
+/**
+ * How many vsyncs (at least 60 Hz's: {@link MARGIN_VSYNC_MS}) before a
+ * pause's end the picture goes over to what follows ({@link pauseOnwardDue}):
+ * the most a page's change takes to reach the screen, so it's never late —
+ * late, what follows has started under the held frame, its first frames gone
+ * by unseen — and early by at most two, on the held frame's last vsyncs.
+ */
+export const PAUSE_VSYNCS = 3;
+
+/**
+ * Whether the picture goes over now from `spot` in a pause to `target`, the
+ * edit playing at the preview's speed `rate`, vsyncs `vsync` ms apart:
+ * nothing plays past a pause's end, and the element after it, started early
+ * (lib/preroll.ts), runs from its frame as the pause ends — so a little
+ * before that, by the pause's clock ({@link PAUSE_VSYNCS}). Taken over at
+ * the end instead, its picture came up 1–3 vsyncs late. Only in the pause
+ * the target ends: in a run of them, the last (gone over in one before, the
+ * step into the next put the held frame back).
+ */
+export function pauseOnwardDue(seq: EditSequence, spot: SequenceSpot, target: PictureTarget, rate: number, vsync: number): boolean {
+  const here = seq.pieces[spot.index];
+  if (here?.kind !== "hold" || target.at > here.at + here.length + 1e-6 || !(rate > 0)) return false;
+  return ((target.at - here.at - spot.offset) * 1000) / rate <= PAUSE_VSYNCS * Math.max(vsync, MARGIN_VSYNC_MS);
+}
+
 /** The start of the first frame at or after media time `t` (`t` itself without a frame rate). */
 export function firstFrameFrom(t: number, rate: FrameRate | null): number {
   if (!rate) return t;
@@ -146,7 +207,10 @@ export function firstFrameFrom(t: number, rate: FrameRate | null): number {
  * its last piece or of the stretch played; and where the picture goes on to
  * a frame of the same media (a pause's, the edit's last), the first after
  * that frame, so the picture never steps back to it. Infinity where the
- * element isn't playing media there (it holds a pause's frame).
+ * element isn't playing media there (it holds a pause's frame), and where the
+ * media goes on there at another speed (handed over all the same:
+ * lib/sequencePlayback.ts `continues`): what the element plays past its end
+ * is what follows, so the picture goes over with playback, not early.
  *
  * The media's frames are taken to start on the grid of `rate`, unless
  * `offGrid` (the element was seen presenting frames off it: a variable
@@ -167,7 +231,7 @@ export function frameLimit(
   const before = target.window
     ? pieces.findLast((p) => p.at < target.at - 1e-6)
     : pieces[target.index - 1];
-  if (!before || before.kind !== "media") return Infinity;
+  if (!before || before.kind !== "media" || goesOn(seq, target)) return Infinity;
   const stop = target.window ? before.start + Math.min(target.at - before.at, before.length) * before.rate : before.end;
   const held = !target.window && (target.index === pieces.length || pieces[target.index].kind === "hold");
   if (!rate) return stop;
@@ -202,6 +266,15 @@ export function offFrameGrid(mediaTime: number, rate: FrameRate): boolean {
  * clock). Measured: see this module's doc.
  */
 export const HANDOVER_VSYNCS = { CALM: 3.1, ROUGH: 4.1, REPORTED: 3 } as const;
+
+/**
+ * The shortest vsync (ms) {@link HANDOVER_VSYNCS} count in: at a refresh rate
+ * above 60 Hz the margins stay as long in time as at 60 Hz. A page's change
+ * takes about as long to reach the screen there, not less: 2–3 refreshes at
+ * 120 Hz (a ProMotion display, measured: a picture switched 14.7 ms before the
+ * frame past an end was up, counted in its refreshes, came too late).
+ */
+export const MARGIN_VSYNC_MS = 1000 / 60;
 
 /** How far back (animation frames, and vsyncs of reports) {@link presentationRough} looks. */
 export const ROUGH_WINDOW = 12;
@@ -283,7 +356,9 @@ export function pictureDue(v: HandoverView): boolean {
   const msPerS = 1000 / v.rate;
   const frameMs = v.frame * msPerS;
   const margin = v.rough ? HANDOVER_VSYNCS.ROUGH : HANDOVER_VSYNCS.CALM;
-  if ((v.limit - CLOCK_SAFETY_S - v.currentTime) * msPerS <= margin * v.vsync) return true;
+  // The margins in time: a vsync's worth, or at a faster display, 60 Hz's.
+  const unit = Math.max(v.vsync, MARGIN_VSYNC_MS);
+  if ((v.limit - CLOCK_SAFETY_S - v.currentTime) * msPerS <= margin * unit) return true;
   const p = v.presented;
   const fresh =
     p !== null && v.now - p.at <= frameMs + v.vsync + 1 && Math.abs(p.mediaTime - v.currentTime) * msPerS <= 2 * frameMs + v.vsync;
@@ -292,7 +367,96 @@ export function pictureDue(v: HandoverView): boolean {
   // Whole vsyncs from the reported frame's to the limit's (a tenth of one for the vsync's measure and rounding),
   // and from now to that: a whole number too (both are frame times), compared as one.
   const vsyncs = Math.floor(((v.limit - p.mediaTime) * msPerS) / v.vsync + 0.1);
-  return (p.expectedDisplayTime - v.now) / v.vsync + vsyncs < HANDOVER_VSYNCS.REPORTED + 0.5;
+  return p.expectedDisplayTime - v.now + vsyncs * v.vsync < (HANDOVER_VSYNCS.REPORTED + 0.5) * unit;
+}
+
+/** The style properties the player sets on a media element, its picture on screen or off it. */
+export interface PictureStyle {
+  opacity: string;
+  visibility: string;
+  pointerEvents: string;
+}
+
+/**
+ * How an element is styled with its picture on screen (`shown`) or off it.
+ * Off, it's transparent once its picture has been on screen since its media
+ * loaded (`drawn`), hidden before that; clicks go through it to the one on
+ * screen.
+ *
+ * Chromium sends a video's frames to the compositor only while it counts the
+ * video as drawn. A video that stops being drawn (`visibility: hidden`,
+ * `display: none`, or covered by the other) sends none of the frames it's
+ * seeked to, and 500 ms after its last change (its pause, say) an empty frame
+ * replaces the one it had (VideoFrameSubmitter, to free the memory). When it's
+ * drawn again it sends its frame, in a race with the page's own frame: lost,
+ * the first refresh shows the frame it had before it was parked or, after
+ * those 500 ms, nothing (the black behind it). A transparent video stays
+ * counted as drawn, as it was when it went transparent, so the frame it's
+ * parked on reaches the compositor as soon as it's decoded and is there the
+ * first refresh it's shown.
+ *
+ * That holds only for a video that has been drawn. One that hasn't since its
+ * media loaded has never been counted as drawn, and its first show
+ * transparent loses the race nearly every time. Hidden, its first show waits:
+ * the page's frame holds until the picture it newly shows has one.
+ *
+ * Measured, every composited frame captured (60 Hz, 30 fps), a standby shown
+ * 0.1–3.4 s after its pause: hidden, the first frame was stale or black in 35
+ * of 690 shows; covered, black in 13 of 100; transparent, none in 690. Shown
+ * the first time since its media loaded: transparent, black in 80 of 100;
+ * hidden, none in 100; hidden then transparent, as here, none in 60.
+ */
+export function pictureStyle(shown: boolean, drawn: boolean): PictureStyle {
+  if (shown) return { opacity: "1", visibility: "visible", pointerEvents: "" };
+  return { opacity: "0", visibility: drawn ? "visible" : "hidden", pointerEvents: "none" };
+}
+
+/**
+ * Animation frames running an element's picture must have been on screen,
+ * each with a frame to show (its data there, not seeking), to count as drawn
+ * ({@link pictureStyle}): visible that long with a frame, the compositor has
+ * had it. A presented-frame report says so sooner, but a paused element shown
+ * presents none: a standby on screen a frame or two and off again (a played
+ * stretch ending just past a cut, going back) stayed undrawn, and came up
+ * hidden each time, racing (black in 2 of 50 shows, 29.97 fps).
+ */
+export const DRAWN_FRAMES = 3;
+
+/** The count of frames on screen ({@link DRAWN_FRAMES}) after one more, `el` its element: on, while it has a frame to show. */
+export function framesDrawing(onFor: number, el: { readyState: number; seeking: boolean } | null): number {
+  // HAVE_CURRENT_DATA
+  return el && el.readyState >= 2 && !el.seeking ? onFor + 1 : 0;
+}
+
+/**
+ * Animation frames an element must have been off screen before it's seeked
+ * to wait on what comes next: its style change reaches the screen 1–3
+ * refreshes after the frame that makes it (measured), and seeked sooner, the
+ * frame it's parked on showed there for a refresh — a frame from up to a
+ * second and a half ahead, after a jump (seen on a ProMotion display, where a
+ * seek beats more refreshes).
+ */
+export const HIDE_FRAMES = 4;
+
+/**
+ * Whether an element off screen for `framesOff` animation frames may be
+ * seeked: long enough, or nothing of it to see — the page hidden, or no
+ * `picture` (sound alone) — or what it's parked for is due `dueMs` from now,
+ * before the rest of the wait and the picture's handover margin are over
+ * (vsyncs of `vsync` ms, at least {@link MARGIN_VSYNC_MS}): waiting, it
+ * wouldn't be there in time, and the frame past the end would show instead
+ * (a played stretch ending a frame past a cut). Seeked now, the frame it's
+ * parked on could show a few refreshes early, at worst.
+ */
+export function mayRepark(
+  framesOff: number,
+  pageVisible: boolean,
+  picture: boolean,
+  dueMs = Infinity,
+  vsync = DEFAULT_VSYNC_MS
+): boolean {
+  if (!pageVisible || !picture || framesOff >= HIDE_FRAMES) return true;
+  return dueMs <= (HIDE_FRAMES - framesOff + HANDOVER_VSYNCS.ROUGH) * Math.max(vsync, MARGIN_VSYNC_MS);
 }
 
 /** The vsync interval assumed until animation frames have been measured (milliseconds). */

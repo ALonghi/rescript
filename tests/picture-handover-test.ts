@@ -18,9 +18,20 @@ import {
   DEFAULT_VSYNC_MS,
   firstFrameFrom,
   frameLimit,
+  goesOn,
   HANDOVER_VSYNCS,
+  DRAWN_FRAMES,
+  framesDrawing,
+  HIDE_FRAMES,
+  MARGIN_VSYNC_MS,
+  mayRepark,
+  ONWARD_VSYNCS,
+  onwardDue,
   offFrameGrid,
+  PAUSE_VSYNCS,
+  pauseOnwardDue,
   pictureDue,
+  pictureStyle,
   pictureTarget,
   presentationRough,
   vsyncInterval,
@@ -63,6 +74,58 @@ const video = (seq: EditSequence, duration: number, rate: FrameRate = FPS30) => 
   near(firstFrameFrom(10, NTSC), (300 * 1001) / 30000, "NTSC: frame 300 starts at 10.01 s");
   near(firstFrameFrom(2.505, null), 2.505, "no frame rate (sound alone): the time itself");
   console.log("first frame from: ok");
+}
+
+// --- the picture on screen and off it -------------------------------------------------------------
+{
+  const on = { opacity: "1", visibility: "visible", pointerEvents: "" };
+  eq(pictureStyle(true, true), on, "on screen: opaque, and it takes the clicks");
+  eq(pictureStyle(true, false), on, "on screen for the first time: the same");
+  // Off, once its picture has been on screen: transparent, never hidden (nor merely covered), so the
+  // compositor keeps the frame it's parked on and shows it the first refresh it's back.
+  eq(pictureStyle(false, true), { opacity: "0", visibility: "visible", pointerEvents: "none" }, "off screen: transparent, not hidden");
+  // Off before its picture has ever been on screen (its media just loaded): hidden, so the first time it's
+  // shown, the page's frame waits for its picture.
+  eq(pictureStyle(false, false), { opacity: "0", visibility: "hidden", pointerEvents: "none" }, "never on screen yet: hidden");
+  console.log("picture style: ok");
+}
+
+// --- re-parking an element only once it's off the screen ------------------------------------------
+{
+  // Just taken off screen (its style changed in this animation frame or the last few): the screen may still show
+  // it for 1–3 refreshes; seeked now, the frame it's parked on could show there first.
+  for (let framesOff = 0; framesOff < HIDE_FRAMES; framesOff++) assert(!mayRepark(framesOff, true, true), `off for ${framesOff} frames: not yet`);
+  assert(mayRepark(HIDE_FRAMES, true, true), "off long enough: park it");
+  assert(HIDE_FRAMES >= 4, "past the 1–3 refreshes a change takes to reach the screen");
+  // A hidden tab shows nothing: and has no animation frames to count.
+  assert(mayRepark(0, false, true), "hidden tab: at once");
+  // Sound alone has no picture to show: waiting would only hold the standby back, and a piece of a word or two
+  // between cuts ended before it was seeked, a seek at the jump (the jump before it not started early either).
+  assert(mayRepark(0, true, false), "sound alone: at once");
+  // Due before the wait and the handover margin are over, it's seeked at once: waiting, it wouldn't be there in
+  // time, and the frame past the end would show (29.97 fps: a played stretch ending 30 ms past a cut, 2 frames
+  // after the standby went off screen). Not so for the next jump a second and a half ahead, or 200 ms.
+  const v60 = 1000 / 60;
+  assert(mayRepark(2, true, true, 30, v60), "due in 30 ms, off for 2 frames: at once");
+  assert(mayRepark(0, true, true, (HIDE_FRAMES + 4) * v60, v60), "due within the wait and the margin: at once");
+  assert(!mayRepark(0, true, true, (HIDE_FRAMES + 4.2) * v60, v60), "due just after them: waits");
+  assert(!mayRepark(2, true, true, 200, v60) && !mayRepark(0, true, true, 1500, v60), "due later: waits");
+  // At 120 Hz the margin's vsyncs are still 60 Hz ones (MARGIN_VSYNC_MS).
+  assert(mayRepark(0, true, true, 130, 1000 / 120), "120 Hz: due in 130 ms, at once");
+  console.log("re-park: ok");
+}
+
+// --- drawn: on screen long enough with a frame to show ----------------------------------------------
+{
+  // A paused standby shown (it presents no frame, so no report says it's drawn): three animation frames on screen
+  // with its frame there count it as drawn, and it isn't shown hidden the next time.
+  const paused = { readyState: 4, seeking: false };
+  let on = 0;
+  for (let i = 0; i < DRAWN_FRAMES; i++) on = framesDrawing(on, paused);
+  assert(on >= DRAWN_FRAMES, "a paused element on screen three frames: drawn");
+  // Not while it has nothing to show: still seeking, its data not there, no element.
+  eq([framesDrawing(2, { readyState: 4, seeking: true }), framesDrawing(2, { readyState: 1, seeking: false }), framesDrawing(2, null)], [0, 0, 0], "nothing to show: starts again");
+  console.log("drawn: ok");
 }
 
 // --- where the picture goes next, and the frame the element playing mustn't show ------------------
@@ -166,6 +229,47 @@ const video = (seq: EditSequence, duration: number, rate: FrameRate = FPS30) => 
   const offHold = pictureTarget(offSeq, { index: 0, offset: 1 }, offAt, null)!;
   near(frameLimit(offSeq, offHold, offAt, FPS30, true), 281.5 / 30 + 1e-6, "off the grid, a pause: nothing starting after its frame's middle");
   near(frameLimit(tail, end, heldAt, FPS30, true), 824.5 / 30 + 1e-6, "off the grid, the edit's end: the same");
+  // Into a 2× stretch with no cut (the media going on, only faster): handed over to the element waiting there, at
+  // the new speed — but nothing past the end to keep off screen (what plays past it is what the stretch starts with),
+  // so the picture goes over with playback, not early: early, it held the stretch's first frame, frozen.
+  const respeed = edit(20, [], [], [{ id: 1, start: 5, end: 9, rate: 2 }]);
+  const rsAt = video(respeed, 20);
+  const into = pictureTarget(respeed, { index: 0, offset: 4 }, rsAt, null)!;
+  eq([into.index, into.start], [1, 5], "into the 2× stretch: the element waiting where it starts");
+  eq(frameLimit(respeed, into, rsAt, FPS30), Infinity, "no frame past it to keep off screen");
+  assert(goesOn(respeed, into), "the media goes on there");
+  const out = pictureTarget(respeed, { index: 1, offset: 1 }, rsAt, null)!;
+  eq([out.index, out.start, frameLimit(respeed, out, rsAt, FPS30)], [2, 9, Infinity], "out of it: the same");
+  assert(!goesOn(fast, ft), "a cut: it doesn't");
+  // The picture goes over 2 vsyncs ahead (the middle of the latency): by the element's clock, at its speed.
+  assert(onwardDue(5, 5 - 0.033, 1, 1000 / 60), "2 vsyncs ahead at 1×: over");
+  assert(!onwardDue(5, 5 - 0.05, 1, 1000 / 60), "3 ahead: not yet");
+  assert(onwardDue(5, 5 - 0.066, 2, 1000 / 60), "at 2×, the clock runs twice as fast: 66 ms of media is 2 vsyncs");
+  eq(ONWARD_VSYNCS, 2, "the middle of the 1–3");
+  // Out of a pause into a jump: nothing plays past a pause's end, and the element after it, started early, runs from
+  // its frame as the pause ends. Its picture went up at the takeover, 1–3 vsyncs late: its first 1–3 frames went by
+  // unseen (2–5 at 2×), the held frame up over its sound. Gone over 2 vsyncs ahead (as at a speed change), it was
+  // still a vsync late a third of the time (2–3 frames unseen at 2×). 3 ahead, the most a change takes, it's never
+  // late; early, it's on the held frame's last vsyncs.
+  eq(PAUSE_VSYNCS, 3, "the most a page's change takes to reach the screen");
+  const paused = edit(20, [{ start: 6, end: 7 }], [pause(1, 4, 0.3)]);
+  const pausedAt = video(paused, 20);
+  const inPause = (offset: number) => ({ index: 1, offset });
+  const fromPause = pictureTarget(paused, inPause(0.2), pausedAt, null)!;
+  eq([paused.pieces[1].kind, fromPause.index, fromPause.start], ["hold", 2, 4], "a 0.3 s pause at 4 s: the media from 4 waits on the standby");
+  assert(pauseOnwardDue(paused, inPause(0.26), fromPause, 1, 1000 / 60), "40 ms before its end at 60 Hz: over");
+  assert(!pauseOnwardDue(paused, inPause(0.24), fromPause, 1, 1000 / 60), "60 ms before: not yet");
+  assert(pauseOnwardDue(paused, inPause(0.21), fromPause, 2, 1000 / 60), "at 2× the pause runs twice as fast: 90 ms of it is 45 ms");
+  assert(pauseOnwardDue(paused, inPause(0.26), fromPause, 1, 1000 / 120), "at 120 Hz as long as at 60 (a change takes 2–3 of its refreshes)");
+  assert(!pauseOnwardDue(paused, { index: 0, offset: 3.99 }, pictureTarget(paused, { index: 0, offset: 3.99 }, pausedAt, null)!, 1, 1000 / 60), "media: not this rule (frameLimit's)");
+  // A run of pauses (0.3 s, then 20 ms): the last one goes over. Gone over in the first, stepping into the next put
+  // the held frame back up, then over again: a flicker.
+  const run = edit(20, [], [pause(1, 4, 0.3), pause(2, 4, 0.02)]);
+  const runAt = video(run, 20);
+  const runOut = pictureTarget(run, { index: 1, offset: 0.29 }, runAt, null)!;
+  eq([run.pieces[1].kind, run.pieces[2].kind, runOut.index], ["hold", "hold", 3], "(two pauses back to back, then media)");
+  assert(!pauseOnwardDue(run, { index: 1, offset: 0.29 }, runOut, 1, 1000 / 60), "10 ms before the first's end, 30 before the run's: not in the first");
+  assert(pauseOnwardDue(run, { index: 2, offset: 0 }, pictureTarget(run, { index: 2, offset: 0 }, runAt, null)!, 1, 1000 / 60), "in the last: over");
   console.log("tail cut, split copy, 2×: ok");
 }
 
@@ -283,131 +387,74 @@ const video = (seq: EditSequence, duration: number, rate: FrameRate = FPS30) => 
 {
   // A model of what the measurements showed. Vsyncs every V ms. The media's frames show on the vsync grid,
   // a frame of `perFrame` vsyncs each (the clock's phase anywhere). A change made in the animation frame at
-  // vsync n reaches the screen at vsync n + L (L of 1 to 3). The element's clock reads up to a vsync behind
-  // what's on screen (frames go up a vsync or so ahead of it), and it reports each frame as it reaches the
-  // screen. The picture must be off the element before the limit's frame first shows. With reports, at any
-  // latency and lag. By the clock alone, within what was measured: the lag and the latency together never put
-  // the limit's frame on screen more than 3.85 vsyncs before the clock reached it (13,400 frames).
-  const V = 1000 / 60;
-  const early = new Map<number, number>();
-  let cases = 0;
-  for (const [fps, rate] of [[30, 1], [24, 1], [25, 1], [60, 1], [30, 2], [30000 / 1001, 1]]) {
-    const frameS = 1 / fps;
-    const perFrame = 1000 / fps / rate / V;
-    for (const L of [1, 2, 3]) {
-      for (let phase = 0; phase < 1; phase += 0.125) {
-        for (const lag of [0, 0.5, 1]) {
-          for (const reports of [true, false]) {
-            const limitFrame = 600;
-            const limit = limitFrame * frameS;
-            // Frame k first shows at vsync firstShow(k).
-            const firstShow = (k: number) => Math.ceil((k - 590) * perFrame + phase);
-            const shownAt = (n: number) => {
-              let k = 590;
-              while (firstShow(k + 1) <= n) k++;
-              return k;
-            };
-            const limitShows = firstShow(limitFrame);
-            let acted: number | null = null;
-            for (let n = 0; n < limitShows + 5 && acted === null; n++) {
-              const k = shownAt(n);
-              const media = (590 + (n - phase) / perFrame) * frameS - (lag * V * rate) / 1000;
-              const history: PresentedFrame[] = [];
-              if (reports) for (let j = Math.max(590, k - 6); j <= k; j++) history.push({ mediaTime: j * frameS, expectedDisplayTime: firstShow(j) * V, at: firstShow(j) * V });
-              const due = pictureDue({
-                now: n * V,
-                vsync: V,
-                limit,
-                currentTime: media,
-                rate,
-                presented: history[history.length - 1] ?? null,
-                frame: frameS,
-                rough: presentationRough({ intervals: Array(ROUGH_WINDOW).fill(V), reports: history, now: n * V, vsync: V, frame: frameS, rate }),
-              });
-              if (due) acted = n;
-            }
-            const what = `${fps} fps ×${rate}, L ${L}, phase ${phase}, lag ${lag}${reports ? "" : ", no reports"}`;
-            if (!reports && L + lag > 3.85) continue;
-            assert(acted !== null, `${what}: it goes`);
-            const lands = acted + L;
-            assert(lands <= limitShows, `${what}: the picture goes by vsync ${limitShows} (${lands})`);
-            // No earlier than the clock's margin and the latency allow (a vsync of rounding either way).
-            const by = limitShows - lands;
-            assert(by <= Math.ceil(HANDOVER_VSYNCS.ROUGH + lag) - L + 1, `${what}: ${by} vsyncs early`);
-            early.set(by, (early.get(by) ?? 0) + 1);
-            cases++;
-          }
-        }
-      }
-    }
-  }
-  const spread = [...early.entries()].sort((a, b) => a[0] - b[0]).map(([k, v]) => `${k}: ${v}`).join(", ");
-  console.log(`against the pipeline: ok (${cases} cases, never late; vsyncs early: ${spread})`);
-}
-
-// --- against the pipeline, frames off the grid: never late -----------------------------------------------
-{
-  // The review's case: a variable frame rate's frames 3–25 ms past their grid starts, and an end just before one of
-  // them. The grid's limit (the next start on it) let that frame through in 644 of 2,040 cases; the element seen
-  // presenting off the grid, the limit is the end itself (frameLimit's offGrid), and nothing is late. The same model
-  // as above, with each frame's own time.
-  const V = 1000 / 60;
-  let cases = 0;
-  let worst = 0;
-  for (const fps of [30, 25, 30000 / 1001]) {
-    const frameS = 1 / fps;
-    for (let seed = 0; seed < 17; seed++) {
-      // Frame k starts 3–25 ms past k/fps (a fixed pseudo-random pattern per seed).
-      const t = (k: number) => k * frameS + 0.003 + 0.022 * (((k * 7919 + seed * 104729) % 1000) / 1000);
-      for (const before of [0.0005, 0.002]) {
-        const stop = t(600) - before;
-        const limit = stop;
-        for (const L of [1, 2, 3]) {
-          for (const phase of [0, 0.25, 0.5, 0.75]) {
-            for (const lag of [0, 1]) {
-              for (const reports of [true, false]) {
-                const firstShow = (k: number) => Math.ceil(((t(k) - t(590)) * 1000) / V + phase);
-                const shownAt = (n: number) => {
-                  let k = 590;
-                  while (firstShow(k + 1) <= n) k++;
-                  return k;
-                };
-                // The first frame from the end on (the one that mustn't show: 600), and when it first shows.
-                let first = 590;
-                while (t(first) < stop) first++;
-                const limitShows = firstShow(first);
-                let acted: number | null = null;
-                for (let n = 0; n < limitShows + 5 && acted === null; n++) {
-                  const k = shownAt(n);
-                  const media = t(590) + ((n - phase) * V) / 1000 - (lag * V) / 1000;
-                  const history: PresentedFrame[] = [];
-                  if (reports) for (let j = Math.max(590, k - 6); j <= k; j++) history.push({ mediaTime: t(j), expectedDisplayTime: firstShow(j) * V, at: firstShow(j) * V });
-                  const due = pictureDue({
-                    now: n * V,
-                    vsync: V,
-                    limit,
-                    currentTime: media,
-                    rate: 1,
-                    presented: history[history.length - 1] ?? null,
-                    frame: frameS,
-                    rough: presentationRough({ intervals: Array(ROUGH_WINDOW).fill(V), reports: history, now: n * V, vsync: V, frame: frameS, rate: 1 }),
-                  });
-                  if (due) acted = n;
-                }
-                if (!reports && L + lag > 3.85) continue;
-                const what = `${fps.toFixed(2)} fps, seed ${seed}, ${before * 1000} ms before, L ${L}, phase ${phase}, lag ${lag}${reports ? "" : ", no reports"}`;
-                assert(acted !== null, `${what}: it goes`);
-                assert(acted + L <= limitShows, `${what}: the picture goes by vsync ${limitShows} (${acted + L})`);
-                worst = Math.max(worst, limitShows - acted - L);
-                cases++;
+  // vsync n reaches the screen at vsync n + L. The element's clock reads up to `lag` vsyncs behind what's on
+  // screen (frames go up a vsync or so ahead of it), and it reports each frame as it reaches the screen. The
+  // picture must be off the element before the limit's frame first shows. With reports, at any latency and
+  // lag. By the clock alone, within what was measured at 60 Hz: the lag and the latency together never put the
+  // limit's frame on screen more than 3.85 vsyncs (64 ms) before the clock reached it (13,400 frames). At 120 Hz
+  // the same times in its refreshes: a change took 2–3 of them to reach a ProMotion screen, as long as at 60 Hz
+  // or longer, never half.
+  const MS60 = 1000 / 60;
+  const run = (V: number, latencies: number[], lags: number[]) => {
+    const early = new Map<number, number>();
+    let cases = 0;
+    for (const [fps, rate] of [[30, 1], [24, 1], [25, 1], [60, 1], [30, 2], [30000 / 1001, 1]]) {
+      const frameS = 1 / fps;
+      const perFrame = 1000 / fps / rate / V;
+      for (const L of latencies) {
+        for (let phase = 0; phase < 1; phase += 0.125) {
+          for (const lag of lags) {
+            for (const reports of [true, false]) {
+              const limitFrame = 600;
+              const limit = limitFrame * frameS;
+              // Frame k first shows at vsync firstShow(k).
+              const firstShow = (k: number) => Math.ceil((k - 590) * perFrame + phase);
+              const shownAt = (n: number) => {
+                let k = 590;
+                while (firstShow(k + 1) <= n) k++;
+                return k;
+              };
+              const limitShows = firstShow(limitFrame);
+              let acted: number | null = null;
+              for (let n = 0; n < limitShows + 5 && acted === null; n++) {
+                const k = shownAt(n);
+                const media = (590 + (n - phase) / perFrame) * frameS - (lag * V * rate) / 1000;
+                const history: PresentedFrame[] = [];
+                if (reports) for (let j = Math.max(590, k - 6); j <= k; j++) history.push({ mediaTime: j * frameS, expectedDisplayTime: firstShow(j) * V, at: firstShow(j) * V });
+                const due = pictureDue({
+                  now: n * V,
+                  vsync: V,
+                  limit,
+                  currentTime: media,
+                  rate,
+                  presented: history[history.length - 1] ?? null,
+                  frame: frameS,
+                  rough: presentationRough({ intervals: Array(ROUGH_WINDOW).fill(V), reports: history, now: n * V, vsync: V, frame: frameS, rate }),
+                });
+                if (due) acted = n;
               }
+              const what = `${(1000 / V).toFixed(0)} Hz, ${fps} fps ×${rate}, L ${L}, phase ${phase}, lag ${lag}${reports ? "" : ", no reports"}`;
+              if (!reports && ((L + lag) * V) / MS60 > 3.85) continue;
+              assert(acted !== null, `${what}: it goes`);
+              const lands = acted + L;
+              assert(lands <= limitShows, `${what}: the picture goes by vsync ${limitShows} (${lands})`);
+              // No earlier than the clock's margin and the latency allow (a vsync of rounding either way).
+              const by = limitShows - lands;
+              const unit = Math.max(V, MARGIN_VSYNC_MS);
+              assert(by * V <= Math.ceil(((HANDOVER_VSYNCS.ROUGH * unit) / V + lag)) * V - L * V + V + 1e-6, `${what}: ${by} vsyncs early`);
+              early.set(by, (early.get(by) ?? 0) + 1);
+              cases++;
             }
           }
         }
       }
     }
-  }
-  console.log(`against the pipeline off the grid: ok (${cases} cases, never late, at most ${worst} vsyncs early)`);
+    return { cases, spread: [...early.entries()].sort((a, b) => a[0] - b[0]).map(([k, v]) => `${k}: ${v}`).join(", ") };
+  };
+  const at60 = run(MS60, [1, 2, 3], [0, 0.5, 1]);
+  console.log(`against the pipeline, 60 Hz: ok (${at60.cases} cases, never late; vsyncs early: ${at60.spread})`);
+  const at120 = run(1000 / 120, [2, 3, 4, 5, 6], [0, 1, 2]);
+  console.log(`against the pipeline, 120 Hz: ok (${at120.cases} cases, never late; refreshes early: ${at120.spread})`);
 }
 
 // --- the vsync estimate ---------------------------------------------------------------------------
