@@ -46,7 +46,7 @@ async function grabFrame(video: HTMLVideoElement): Promise<Blob | null> {
  * a stand-in. Taken on becoming `active`, then again whenever the playhead
  * settles (pause, seek) — not on the seeks playback makes over cuts. From
  * the media element showing the edit: the preview hands it from one element
- * to the other at a jump or a pause (hooks/useSequencePlayer.ts), and the
+ * to the other at a jump or a pause (lib/previewPlayer.ts), and the
  * other waits seeked to wherever playback goes next.
  */
 export function useCaptionSnapshot(active: boolean): CaptionSnapshot {

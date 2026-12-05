@@ -199,8 +199,8 @@ export interface FrameGrid {
   pictureFrames: number;
 }
 
-/** Ticks × frames per second, rounded to a frame (half up). */
-function frameAt(ticks: number, rate: FrameRate): number {
+/** Ticks × frames per second, rounded to a frame (half up): the grid frame a boundary at edited tick `ticks` falls on. */
+export function frameAt(ticks: number, rate: FrameRate): number {
   return roundDiv(ticks * rate.num, rate.den * TICKS_PER_SECOND);
 }
 

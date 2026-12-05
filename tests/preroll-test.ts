@@ -9,19 +9,27 @@ import { getKeepRanges } from "../lib/edits";
 import { copyInsertion, placeInsertions } from "../lib/insertions";
 import { heldFrames } from "../lib/pauseFrames";
 import {
+  carried,
   clockStart,
   DRIFT_MAX_MS,
-  DRIFT_SAMPLES,
   driftSettledAt,
+  earlyStartAt,
   editDrift,
-  LEAD_SAMPLES,
+  holdEntry,
+  idealAt,
   playsOnThrough,
   prerollFits,
   prerollLead,
   QUIET_VOLUME,
+  reparkMs,
+  respeedAt,
+  SEEK_PRIOR_MS,
+  SEEK_SAMPLES,
   SETTLE_MS,
   soundStop,
   STEADY_S,
+  untilMedia,
+  wrapped,
   type ClockReading,
 } from "../lib/preroll";
 import { editSequence, type EditSequence } from "../lib/sequence";
@@ -93,19 +101,22 @@ const video = (seq: EditSequence, duration: number) => holdTimes(seq, heldFrames
 
 // --- too short to start early -------------------------------------------------------------------------
 {
-  // [0, 2.5] cut [3, 10]. Started early by its lead, the element after the cut runs that far ahead of the edit's
-  // clock: what it plays before the picture leaves it again must outlast the lead and the handover margin (4.1
-  // vsyncs of 60 Hz: 68 ms), or a frame past the end shows before the cut has come.
+  // [0, 2.5] cut [3, 10]. Started early, the element after the cut starts its clock at the cut, not a lead after it:
+  // by when the picture has to leave it again, the element it leaves must be seeked on what comes there (`readyMs`
+  // after the jump) and, with a picture, the handover's margin (4.1 vsyncs of 60 Hz: 68 ms) must still be to go.
   const cut = edit(10, [{ start: 2.5, end: 3 }], []);
   const at = video(cut, 10);
-  const fits = (win: ReturnType<typeof rangeWindow> | null, spot: { index: number; offset: number }, rate = 1) =>
-    prerollFits(cut, soundStop(cut, spot, at, win)!, at, win, 70, rate);
+  const fits = (win: ReturnType<typeof rangeWindow> | null, spot: { index: number; offset: number }, rate = 1, ready = 50, picture = true) =>
+    prerollFits(cut, soundStop(cut, spot, at, win)!, at, win, rate, ready, picture);
   // A played stretch ending 30 ms past the cut (the 29.97 fps capture): no early start; 300 ms past it, one.
   assert(!fits(rangeWindow(1, 2.53), { index: 0, offset: 2.4 }), "30 ms past the cut: at the cut");
   assert(fits(rangeWindow(1, 2.8), { index: 0, offset: 2.4 }), "300 ms past it: early");
-  // 150 ms: enough at 1× (70 + 68 = 138), not at 2× (75 ms of wall time).
-  assert(fits(rangeWindow(1, 2.65), { index: 0, offset: 2.4 }), "150 ms at 1×: early");
-  assert(!fits(rangeWindow(1, 2.65), { index: 0, offset: 2.4 }, 2), "150 ms at 2×: at the cut");
+  // A word of 133 ms between cuts (the short-piece edit): early, the standby seeked in 50 ms; not with a 70 ms seek.
+  assert(fits(rangeWindow(1, 2.633), { index: 0, offset: 2.4 }), "133 ms, a 50 ms re-park: early (50 + 68 = 118)");
+  assert(!fits(rangeWindow(1, 2.633), { index: 0, offset: 2.4 }, 1, 70), "133 ms, a 70 ms one: at the cut (138)");
+  // 133 ms at 2× is 67 ms of wall time: at the cut. Sound alone has no picture to hand over: just the seek.
+  assert(!fits(rangeWindow(1, 2.633), { index: 0, offset: 2.4 }, 2), "133 ms at 2×: at the cut");
+  assert(fits(rangeWindow(1, 2.633), { index: 0, offset: 2.4 }, 2, 50, false), "sound alone, at 2×: early");
   // Going round to a start 50 ms before the cut: too short; to one a second before it, fine.
   assert(!fits(rangeWindow(2.45, 2.8), { index: 1, offset: 0.2 }), "round to 50 ms before the cut: no early start");
   assert(fits(rangeWindow(1.5, 2.8), { index: 1, offset: 0.2 }), "round to a second before it: early");
@@ -113,6 +124,16 @@ const video = (seq: EditSequence, duration: number) => holdTimes(seq, heldFrames
   assert(!fits(rangeWindow(2.45, 2.5005), { index: 0, offset: 0.02 }), "round at the cut, from 50 ms before it: no early start");
   // On to the edit's end: plenty.
   assert(fits(null, { index: 0, offset: 2.4 }), "to the edit's end: early");
+  // How long the element left takes to wait on what's next: a vsync's wait off screen (60 Hz's at least) and its
+  // seek, the slowest of the latest; a prior before any.
+  near(reparkMs([], 1000 / 60, true), 1000 / 60 + SEEK_PRIOR_MS, "no seek measured yet: the prior");
+  near(reparkMs([12, 30, 8], 1000 / 120, true), 1000 / 60 + 30, "the slowest lately, a 60 Hz vsync at 120 Hz");
+  near(reparkMs([...Array(SEEK_SAMPLES).fill(10), 99].slice(-SEEK_SAMPLES), 1000 / 60, false), 99, "sound alone: the seek only");
+  near(reparkMs([99, ...Array(SEEK_SAMPLES).fill(10)], 1000 / 60, false), 10, "an old slow one forgotten");
+  // A page held up lately (an animation frame 150 ms after the last): that much later, the 133 ms word at the cut.
+  near(reparkMs([20], 1000 / 60, true, [16.7, 150, 16.6]), 1000 / 60 + 20 + (150 - 1000 / 60), "held up 150 ms: as much later");
+  assert(!fits(rangeWindow(1, 2.633), { index: 0, offset: 2.4 }, 1, reparkMs([20], 1000 / 60, true, [16.7, 150])), "133 ms after a 150 ms hold-up: at the cut");
+  near(reparkMs([20], 1000 / 60, true, [16.7, 16.6, 16.7]), 1000 / 60 + 20 + 0.0333, "running smoothly: nothing more", 0.01);
   console.log("too short to start early: ok");
 }
 
@@ -127,88 +148,114 @@ const video = (seq: EditSequence, duration: number) => holdTimes(seq, heldFrames
   console.log("early start through a run of pauses: ok");
 }
 
-// --- the lead, and the edit's drift made up in it -------------------------------------------------
+// --- the lead, and the edit's clock anchored on the wall clock -----------------------------------
 {
-  eq(prerollLead([], []), 0, "nothing measured yet: start at the jump");
-  eq(prerollLead([], [25]), 0, "(nor with drift)");
-  eq(prerollLead([70, 90, 60], []), 70, "the median");
-  eq(prerollLead([70, 90, 60, 80], []), 75, "even: between the middle two");
-  eq(prerollLead([70, 90, 60], [10, 12, 14]), 82, "the edit behind: earlier");
-  eq(prerollLead([70, 90, 60], [-12, -12, -12]), 58, "ahead: later");
-  eq(prerollLead([70, 90, 60], [12]), 70, "one reading since the clock changed hands: too few to go by (the jump before made up for the rest)");
-  eq(prerollLead([70, 90, 60], [12, 14]), 83, "two: their median");
-  eq(prerollLead([70, 90, 60], [500, 500, 500]), 70 + DRIFT_MAX_MS, "made up for at most this much a jump");
-  eq(prerollLead([10, 12, 14], [-30, -30, -30]), -18, "ahead by more than the lead: after the jump");
-  eq(prerollLead([-5, -3, -4], []), -4, "a clock that seems to start before its play (Web Audio): after the jump");
-  eq(prerollLead([-30, -30, -30], [-30, -30, -30]), -DRIFT_MAX_MS, "never more than this after it");
-  eq(prerollLead([70], [...Array(DRIFT_SAMPLES).fill(0), 50]), 70, "the latest readings' median: one stray reading doesn't move it");
-  const zero = { wall: 1000, edited: 4, rate: 1 };
-  near(editDrift(zero, 2000, 5), 0, "a second on, a second played: on time");
-  near(editDrift(zero, 2000, 4.95), 50, "50 ms short: behind");
-  near(editDrift({ ...zero, rate: 2 }, 2000, 5.9), 50, "at 2×, two seconds a second");
-  // Made up jump by jump: leads drawn around 70 ± 15 ms, 500 jumps, the edit read as it plays after each — or after
-  // one in four not (its piece too short to settle in): then two jumps' errors add up before they're made up for.
-  const run = (unreadEvery: number) => {
-    let behind = 0;
-    let worst = 0;
-    let seed = 7;
-    const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
-    const leads: number[] = [70];
-    let drifts: number[] = [];
-    for (let k = 0; k < 500; k++) {
-      const took = 70 + (rnd() * 2 - 1) * 15;
-      behind += took - prerollLead(leads.slice(-LEAD_SAMPLES), drifts);
-      worst = Math.max(worst, Math.abs(behind));
-      leads.push(took);
-      drifts = unreadEvery && k % unreadEvery === unreadEvery - 1 ? [] : Array(DRIFT_SAMPLES).fill(behind);
-    }
-    return worst;
-  };
-  const every = run(0);
-  const someUnread = run(4);
-  assert(every <= 35, `read after every jump, the edit never gets further off than about one jump's spread: ${every.toFixed(1)} ms`);
-  assert(someUnread <= 50, `about two, where one in four isn't read: ${someUnread.toFixed(1)} ms`);
-  console.log(`lead and drift: ok (500 jumps ±15 ms, the most the edit got off: ${every.toFixed(1)} ms; ${someUnread.toFixed(1)} with one in four unread)`);
+  eq(prerollLead([]), 0, "nothing measured yet: start at the jump");
+  eq(prerollLead([70, 90, 60]), 70, "the median");
+  eq(prerollLead([70, 90, 60, 80]), 75, "even: between the middle two");
+  eq(prerollLead([-5, -3, -4]), -4, "a clock that seems to start before its play (Web Audio): after the jump");
+  eq(prerollLead([-60, -60, -60]), -DRIFT_MAX_MS, "never more than this after it");
 
-  // Short pieces, timed. Words between cuts, back to back; each element's start takes 77 ± 15 ms, the lead measured
-  // once at 55 (none measured again: a piece that short ends before its clock is read steady). The edit is read
-  // every vsync once settled, until the next jump's early start. Settled 300 ms after that element's play, as the
-  // player was, none of them was ever read: 22 ms a jump added up (0.85× over 27 jumps of 0.13 s pieces, measured).
-  // Settled from when the edit's clock changes hands (an element started early: as it takes over), each is.
+  const zero = { wall: 1000, edited: 4, rate: 1 };
+  near(idealAt(zero, 5), 2000, "a second on, a second later");
+  near(idealAt({ ...zero, rate: 2 }, 5), 1500, "at 2×, half");
+  near(editDrift(zero, 2000, 4.95), 50, "50 ms short: behind");
+  // A jump's early start: its lead before where the anchored clock gets to the stop, within 40 ms of the stop.
+  eq(earlyStartAt(5000, null, 70), 4930, "no anchor: by the clock playing");
+  eq(earlyStartAt(5000, 5000, 70), 4930, "on time");
+  eq(earlyStartAt(5020, 5000, 70), 4930, "20 ms behind: made up here");
+  eq(earlyStartAt(4985, 5000, 70), 4930, "15 ms ahead: waited out here");
+  eq(earlyStartAt(5100, 5000, 70), 5100 - 70 - DRIFT_MAX_MS, "100 ms behind: 40 made up here, the rest after");
+  // Further off than a jump's stalls (the page held up): anchored where the edit is.
+  eq(carried(zero, 5, 2100), zero, "100 ms off: carried, to make up");
+  near(idealAt(carried(zero, 5, 2400), 5), 2400, "400 ms off: plays on from there");
+  // A played stretch going round from 6 back to 4.5: the clock goes on, 1.5 s on.
+  near(idealAt(wrapped(zero, 6, 4.5), 4.5), idealAt(zero, 6), "round again: where it got to");
+
+  // The element playing: by its clock once it runs; while it starts, from when it should (its lead after its play),
+  // whatever its clock reads. The review's case: B [3, 3.08] played at the jump at 1000 (not started early), lead 70:
+  // read at 1005, its clock still at 3: 80 ms to its end by the reading, 145 by its start — the next jump's early
+  // start went 65 ms early, B heard for 15 of its 80 ms.
+  const starting = { at: 1000, from: 3, rate: 1 };
+  near(untilMedia(3.08, 3, 1, 1005, null, 70), 80, "(by the reading)");
+  near(untilMedia(3.08, 3, 1, 1005, starting, 70), 145, "by its start");
+  near(untilMedia(3.08, 3.0197, 1, 1027, starting, 70), 123, "however it reads as it starts (Chromium jumps 20 ms)");
+  near(untilMedia(3.08, 3.04, 2, 1100, { ...starting, rate: 2 }, 70), 10, "at 2×: from its start too");
+  near(untilMedia(3.5, 3.2, 2, 1300, null, 70), 150, "running: by its clock");
+
+  // A pause entered with the edit off its anchor ends where the anchor says: made up there, nothing cut.
+  eq(holdEntry(0.3, 0.01, 1000, 1, null), { from: 0.01, startedAt: 1000 }, "no anchor: as far in as its media ran on");
+  const behind = holdEntry(0.3, 0.01, 1070, 1, 1300);
+  near(behind.from, 0.07, "70 ms behind: 70 ms in");
+  eq(behind.startedAt, 1070, "(at once)");
+  eq(holdEntry(0.3, 0, 980, 1, 1300), { from: 0, startedAt: 1000 }, "20 ms ahead: waits 20 ms at its start");
+  eq(holdEntry(0.3, 0, 900, 1, 1300), { from: 0, startedAt: 900 + DRIFT_MAX_MS }, "100 ms ahead: 40 at most");
+  eq(holdEntry(0.3, 0, 1400, 1, 1300), { from: 0.3, startedAt: 1400 }, "behind by more than the pause: all of it");
+  near(holdEntry(0.6, 0, 1050, 2, 1300).from, 0.1, "at 2×: 50 ms behind is 0.1 edited s");
+  // Anchored once the clock it follows runs: about at once for one started early, a lead on for one played now.
   eq(driftSettledAt(1000, 0), 1000 + SETTLE_MS, "started early: its clock starts as it takes over");
   eq(driftSettledAt(1000, 70), 1070 + SETTLE_MS, "played now: once its clock has started, too");
-  eq(driftSettledAt(1000, null), 1300, "no lead measured yet: 300 ms, as before");
+  eq(driftSettledAt(1000, null), 1300, "no lead measured yet: 300 ms");
   assert(SETTLE_MS >= 30 && SETTLE_MS <= 60, "past a start's stutter (~20 ms), not a word's length");
-  const timed = (shortest: number, longest: number) => {
-    let seed = 11;
+  // The preview's speed changed while playing (1× to 2×): handed over 200 ms of play ahead, where 150 ms of play
+  // at the new speed is still left before the end of what plays; else not at all (what plays next starts at 2×).
+  near(respeedAt(3, 1, 2, 200, 5, 150)!, 3.2, "200 ms ahead at 1×");
+  near(respeedAt(3, 2, 1, 200, 5, 150)!, 3.4, "at 2×, 0.4 media seconds ahead");
+  eq(respeedAt(3, 1, 2, 200, 3.45, 150), null, "the piece ends 50 ms after: (300 media ms at 2× needed) none");
+  near(respeedAt(3, 1, 2, 200, 3.5, 150)!, 3.2, "exactly room: there");
+  eq(respeedAt(3, 0, 2, 200, 5, 150), null, "(no speed: none)");
+  console.log("lead and anchor: ok");
+}
+
+// --- the edit's clock over many jumps -----------------------------------------------------------------
+{
+  // Pieces back to back (no pauses), each element's clock starting its lead (70 ± 15 ms, drawn) after its play. A
+  // piece under 150 ms never reads its clock running: its end is due from when it started (`untilMedia`). Each jump's
+  // early start comes from `earlyStartAt`: timed to where the anchored clock says the edit gets there, or, as before,
+  // to where the clock playing gets there — at best, read exactly — each jump's error then carried on into the next.
+  // Every so often (`notEarlyEvery`) one isn't started early: a stall of its lead. How far the edit is off the wall
+  // clock as each element's clock starts, and how many of those within a frame of it.
+  const run = (pieces: number, shortest: number, longest: number, anchored: boolean, notEarlyEvery = 0) => {
+    let seed = 5;
     const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
-    let behind = 0;
-    let worst = 0;
-    let read: number[] = [];
-    let takeover = 0;
-    const vsync = 1000 / 60;
-    for (let k = 0; k < 300; k++) {
-      const piece = shortest + rnd() * (longest - shortest);
-      // Taken over at the first animation frame past the jump.
-      const settled = driftSettledAt(takeover + rnd() * vsync, 0);
-      const lead = () => prerollLead([55], read);
-      // Read each vsync from settled until the next one starts early (its lead before the jump).
-      for (let t = Math.ceil(settled / vsync) * vsync; t < takeover + piece - lead(); t += vsync) read.push(behind);
-      const took = 77 + (rnd() * 2 - 1) * 15;
-      behind += took - lead();
-      worst = Math.max(worst, Math.abs(behind));
-      takeover += piece + (took - lead());
-      read = [];
+    const lead = 70;
+    let zero: { wall: number; edited: number; rate: number } | null = null;
+    // The first element: played at 0, its clock starting a lead later; anchored once it runs.
+    let started = 0;
+    let clock = lead;
+    let edited = 0;
+    const off: number[] = [];
+    const stalled: number[] = [];
+    for (let k = 0; k < pieces; k++) {
+      const len = shortest + rnd() * (longest - shortest);
+      if (zero === null && anchored) zero = { wall: clock, edited: 0, rate: 1 };
+      const stopAt = !anchored || len >= 150 ? clock + len : started + lead + len;
+      edited += len / 1000;
+      if (zero) zero = carried(zero, edited, stopAt);
+      const atJump = notEarlyEvery > 0 && k % notEarlyEvery === notEarlyEvery - 1;
+      if (atJump) stalled.push(k);
+      started = atJump ? clock + len : earlyStartAt(stopAt, zero ? idealAt(zero, edited) : null, lead);
+      clock = started + lead + (rnd() * 2 - 1) * 15;
+      off.push(clock - (lead + edited * 1000));
     }
-    return worst;
+    const settled = off.filter((_, k) => !stalled.some((j) => k >= j && k <= j + 2));
+    return { worst: Math.max(...off.map(Math.abs)), settled: Math.max(...settled.map(Math.abs)), last: off[off.length - 1] };
   };
-  const words = timed(150, 300);
-  const shorter = timed(130, 200);
-  const longer = timed(300, 1000);
-  assert(words <= 40, `words of 0.15–0.3 s: the edit never more than one jump's error off (${words.toFixed(1)} ms)`);
-  assert(shorter <= 60, `0.13–0.2 s: about that, the shortest read too seldom (${shorter.toFixed(1)} ms)`);
-  assert(longer <= 40, `longer pieces: the same (${longer.toFixed(1)} ms)`);
-  console.log(`short pieces: ok (300 jumps, the most the edit got off: ${words.toFixed(1)} ms between 0.15–0.3 s pieces, ${shorter.toFixed(1)} between 0.13–0.2 s, ${longer.toFixed(1)} between 0.3–1 s)`);
+  const frame = 1000 / 30;
+  const words = run(300, 133, 133, true);
+  const mixed = run(300, 100, 1200, true);
+  const byClock = run(300, 133, 1200, false);
+  const stalls = run(300, 133, 400, true, 7);
+  assert(words.worst <= frame, `133 ms words, 300 jumps: within a frame of the wall clock (${words.worst.toFixed(1)} ms)`);
+  assert(mixed.worst <= frame, `0.1–1.2 s pieces: within a frame (${mixed.worst.toFixed(1)} ms)`);
+  assert(byClock.worst > 3 * frame, `(timed by the clock playing, read exactly, the errors add up: ${byClock.worst.toFixed(1)} ms)`);
+  // A stall (its lead) is made up within the two jumps after it (40 ms a jump at most); between stalls, within a frame.
+  assert(stalls.settled <= frame, `one jump in 7 not started early: made up two jumps on (${stalls.settled.toFixed(1)} ms)`);
+  assert(Math.abs(stalls.last) <= frame, `and at the end (${stalls.last.toFixed(1)} ms)`);
+  console.log(
+    `many jumps: ok (off by at most ${words.worst.toFixed(1)} ms over 300 words, ${mixed.worst.toFixed(1)} mixed, ` +
+      `${stalls.settled.toFixed(1)} two jumps past a stall; ${byClock.worst.toFixed(1)} timed by the clock playing)`
+  );
 }
 
 // --- when an element's clock started ----------------------------------------------------------------

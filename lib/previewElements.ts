@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * The preview's two media elements (hooks/useSequencePlayer.ts plays the
+ * The preview's two media elements (lib/previewPlayer.ts plays the
  * edit through them). Hides:
  * - which one shows the edit (the active one: the store's `videoEl`) and
  *   whose picture is on screen, and how the other's is kept off it
@@ -14,29 +14,32 @@
  *   plays, after which each element's clock is read until it runs: how long
  *   it took to start (its lead);
  * - starting the standby early for a jump, with the element playing turned
- *   down at that moment, by the measured lead plus the edit's measured drift
- *   off the wall clock (lib/preroll.ts), and undoing that when the jump
- *   doesn't come; and never seeking an element whose picture may still be on
- *   screen;
+ *   down at that moment, and undoing that when the jump doesn't come; the
+ *   edit's clock anchored on the wall clock, which jumps are timed to
+ *   (lib/preroll.ts); never seeking an element whose picture may still be on
+ *   screen — in a hidden page's last frame too, which Chromium draws again
+ *   first when it's shown — and how long the standby's seeks take;
  * - the frames each element reports presenting (requestVideoFrameCallback),
  *   and whether its media's frames start off the picture's frame grid.
  */
 import type { FrameRate } from "./exportArgs";
 import { selectPictureRate } from "./pauseFrames";
-import { DRAWN_FRAMES, framesDrawing, mayRepark, offFrameGrid, pictureStyle, ROUGH_WINDOW, type PresentedFrame } from "./pictureHandover";
+import { DRAWN_FRAMES, framesDrawing, HIDE_FRAMES, mayRepark, offFrameGrid, pictureStyle, ROUGH_WINDOW, type PresentedFrame } from "./pictureHandover";
 import {
   clockStart,
-  DRIFT_SAMPLES,
   driftSettledAt,
-  editDrift,
+  HIDDEN_SEEK_POLL_MS,
   LEAD_SAMPLES,
   playsOnThrough,
   prerollLead,
   QUIET_VOLUME,
+  SEEK_SAMPLES,
   type ClockReading,
   type DriftZero,
+  type StartingClock,
 } from "./preroll";
-import { frameSeekTime, startable } from "./sequencePlayback";
+import { cancelShow, pictureBridge, setBridge, type PictureBridge } from "./pictureBridge";
+import { frameSeekTime, sameRate, startable } from "./sequencePlayback";
 import { useEditorStore } from "./store";
 
 export type Slot = 0 | 1;
@@ -56,11 +59,8 @@ export interface EarlyStart {
 }
 
 /** An element just played by the player, its clock still to be read: from where, when, at what speed. */
-interface Starting {
+interface Starting extends StartingClock {
   el: HTMLMediaElement;
-  at: number;
-  from: number;
-  rate: number;
   readings: ClockReading[];
 }
 
@@ -72,9 +72,18 @@ export interface PreviewElements {
   /**
    * The element whose picture is on screen: the one showing the edit, or,
    * from a few vsyncs before the piece playing ends, the standby waiting on
-   * what comes next (lib/pictureHandover.ts).
+   * what comes next (lib/pictureHandover.ts) — behind the bridge, while it's
+   * up (`bridge.on`: a still of the export's frame over both, until that one
+   * presents it; lib/pictureBridge.ts).
    */
   picture: Slot;
+  bridge: PictureBridge;
+  /**
+   * When (ms) the bridge went up, and the frame the element behind it is to
+   * present before its own picture goes up (null: the still's own).
+   */
+  bridgedAt: number;
+  bridgeUntil: number | null;
   /**
    * Whether each element's picture has been on screen since its media loaded
    * (a frame it presented while on screen; without reports, animation frames
@@ -99,16 +108,30 @@ export interface PreviewElements {
   leads: number[];
   starting: Starting | null;
   /**
-   * The edit's clock against the wall clock (lib/preroll.ts `editDrift`):
-   * where it was read from, the readings (ms behind) since it last changed
-   * hands, and when the clock it follows runs steadily enough to read it
-   * again (ms).
+   * The edit's clock anchored on the wall clock (lib/preroll.ts
+   * `DriftZero`), once playback (re)started; and when (ms) the clock it
+   * follows runs steadily enough to anchor it, the element it follows just
+   * played.
    */
   zero: DriftZero | null;
-  drifts: number[];
   settledAt: number;
+  /** When (ms) each element was last seeked to wait on what's next, until it's there; how long the latest such seeks took (ms). */
+  seekFrom: [number | null, number | null];
+  seeks: number[];
   /** A jump started early: the element started for it, or slot null where nothing plays on and the element playing was only turned down. */
   early: EarlyStart | { slot: null } | null;
+  /** A change of the preview's speed handed over to the standby (lib/respeed.ts): where, and the speed it plays on at. */
+  respeed: { at: number; rate: number } | null;
+  /**
+   * While the page is hidden, the media time each element still on screen in
+   * its last frame showed then (null: none, or the page shows): what it waits
+   * on while nothing needs it (`pageHidden`).
+   */
+  stale: [number | null, number | null];
+  /** The latest a hidden tab's next step should come (ms): an element waits there to be seeked for what's next, just in time (`park`). */
+  wakeBy: number | null;
+  /** The page shown again, the standby still on screen in its last frame (`pageShown`): for the next step only. */
+  shownBack: Slot | null;
 }
 
 export function previewElements(): PreviewElements {
@@ -117,6 +140,9 @@ export function previewElements(): PreviewElements {
     active: 0,
     parked: null,
     picture: 0,
+    bridge: pictureBridge(),
+    bridgedAt: 0,
+    bridgeUntil: null,
     drawn: [false, false],
     onFor: [0, 0],
     offFor: [0, 0],
@@ -126,9 +152,14 @@ export function previewElements(): PreviewElements {
     leads: [],
     starting: null,
     zero: null,
-    drifts: [],
     settledAt: 0,
+    seekFrom: [null, null],
+    seeks: [],
     early: null,
+    respeed: null,
+    stale: [null, null],
+    wakeBy: null,
+    shownBack: null,
   };
 }
 
@@ -203,17 +234,20 @@ export function playedElsewhere(p: PreviewElements, el: HTMLMediaElement, at: nu
 
 /** The median lead measured (ms), null before any. */
 function measuredLead(p: PreviewElements): number | null {
-  return p.leads.length ? prerollLead(p.leads, []) : null;
+  return p.leads.length ? prerollLead(p.leads) : null;
 }
 
 /**
- * The edit's clock changes hands at `at` (ms): its drift is read afresh, the
- * last jump's error in it, once the clock it now follows runs (`lead` ms
- * off: lib/preroll.ts `driftSettledAt`).
+ * The edit's clock changes hands at `at` (ms): it can be anchored once the
+ * clock it now follows runs (`lead` ms off: lib/preroll.ts `driftSettledAt`).
  */
 function followClock(p: PreviewElements, at: number, lead: number | null): void {
   p.settledAt = driftSettledAt(at, lead);
-  p.drifts = [];
+}
+
+/** `el`'s start, while its clock is still to be read running (lib/preroll.ts `untilMedia`); null once it runs, or for another. */
+export function startingOf(p: PreviewElements, el: HTMLMediaElement): StartingClock | null {
+  return p.starting?.el === el ? p.starting : null;
 }
 
 /**
@@ -242,31 +276,30 @@ export function readClock(p: PreviewElements, now: number): void {
 }
 
 /**
- * Read the edit's drift off the wall clock at `now`, the playhead at edited
- * second `edited` playing at speed `rate` — once an element last played has
- * settled; read from here on when there's nothing to read it against yet, or
- * the speed changed.
+ * Anchor the edit's clock on the wall clock at `now`, the playhead at edited
+ * second `edited` playing at speed `rate` — the speed it really plays at:
+ * the element's own over its piece's, which a change of the preview's speed
+ * comes to only at a handover (lib/respeed.ts) — if it isn't yet (or was at
+ * another speed), once the element last played has settled.
  */
-export function readDrift(p: PreviewElements, now: number, edited: number, rate: number): void {
-  if (now < p.settledAt) return;
-  if (!p.zero || p.zero.rate !== rate) {
-    p.zero = { wall: now, edited, rate };
-    p.drifts = [];
-    return;
-  }
-  p.drifts.push(editDrift(p.zero, now, edited));
-  if (p.drifts.length > DRIFT_SAMPLES) p.drifts.shift();
+export function anchorClock(p: PreviewElements, now: number, edited: number, rate: number): void {
+  if (now < p.settledAt || (p.zero && sameRate(p.zero.rate, rate))) return;
+  p.zero = { wall: now, edited, rate };
 }
 
-/** Read the edit's drift afresh: playback (re)started, or a jump went without starting early (its stall isn't made up). */
-export function resetDrift(p: PreviewElements): void {
+/** The edit's anchor, where it's at speed `rate` (the speed playing); null where there's none, or it's another's. */
+export function anchorAt(p: PreviewElements, rate: number): DriftZero | null {
+  return p.zero && sameRate(p.zero.rate, rate) ? p.zero : null;
+}
+
+/** Anchor the edit's clock afresh: playback (re)started. */
+export function resetAnchor(p: PreviewElements): void {
   p.zero = null;
-  p.drifts = [];
 }
 
 /** How long (ms) before a jump to start the element that plays after it (lib/preroll.ts `prerollLead`). */
 export function leadNow(p: PreviewElements): number {
-  return prerollLead(p.leads, p.drifts);
+  return prerollLead(p.leads);
 }
 
 /** Style `slot`'s element with its picture on screen or off it (lib/pictureHandover.ts `pictureStyle`). */
@@ -280,20 +313,37 @@ function styleShown(p: PreviewElements, slot: Slot, on: boolean): void {
   if (style.pointerEvents !== want.pointerEvents) style.pointerEvents = want.pointerEvents;
 }
 
-/** Put `slot`'s picture on screen (the other's off). */
+/** Put `slot`'s picture on screen (the other's off, and the bridge's). */
 export function showPicture(p: PreviewElements, slot: Slot): void {
   p.picture = slot;
   styleShown(p, slot, true);
   styleShown(p, other(slot), false);
+  setBridge(p.bridge, false);
+  p.bridgeUntil = null;
 }
 
-/** Style a newly attached element: its picture on screen if it's the one whose picture is, else off. */
+/**
+ * Put the bridge on screen (lib/pictureBridge.ts) in place of `slot`'s
+ * picture, both elements' off behind it; `slot`'s goes on once it presents
+ * frame `until` (null: the bridge's own; lib/standbyPicture.ts
+ * `revealBridge`).
+ */
+export function showBridge(p: PreviewElements, slot: Slot, now: number, until: number | null = null): void {
+  p.picture = slot;
+  styleShown(p, slot, false);
+  styleShown(p, other(slot), false);
+  setBridge(p.bridge, true);
+  p.bridgedAt = now;
+  p.bridgeUntil = until;
+}
+
+/** Style a newly attached element: its picture on screen if it's the one whose picture is (not behind the bridge), else off. */
 export function styleAttached(p: PreviewElements, slot: Slot): void {
-  styleShown(p, slot, slot === p.picture);
+  styleShown(p, slot, slot === p.picture && !p.bridge.on);
 }
 
 /** Whether `el` reports the frames it presents (requestVideoFrameCallback: a video element, where the browser has it). */
-function reportsFrames(el: HTMLMediaElement | null): el is HTMLVideoElement {
+export function reportsFrames(el: HTMLMediaElement | null): el is HTMLVideoElement {
   return el instanceof HTMLVideoElement && typeof el.requestVideoFrameCallback === "function";
 }
 
@@ -301,9 +351,16 @@ function reportsFrames(el: HTMLMediaElement | null): el is HTMLVideoElement {
  * An animation frame: the element whose picture is on screen counts as drawn
  * once on screen `DRAWN_FRAMES` of them running with a frame to show
  * (lib/pictureHandover.ts `framesDrawing`), or sooner, presenting one
- * (`watchFrames`); the other's time off screen goes on.
+ * (`watchElement`); the other's time off screen goes on.
  */
 export function countOnScreen(p: PreviewElements): void {
+  // Behind the bridge, neither picture is on screen.
+  if (p.bridge.on) {
+    p.onFor = [0, 0];
+    p.offFor[0]++;
+    p.offFor[1]++;
+    return;
+  }
   const slot = p.picture;
   p.onFor[other(slot)] = 0;
   p.onFor[slot] = framesDrawing(p.onFor[slot], p.els[slot]);
@@ -312,10 +369,11 @@ export function countOnScreen(p: PreviewElements): void {
   if (!p.drawn[slot] && p.onFor[slot] >= DRAWN_FRAMES) p.drawn[slot] = true;
 }
 
-/** `slot`'s element has new media (or is new): its picture hasn't been on screen yet. */
+/** `slot`'s element has new media (or is new): its picture hasn't been on screen yet (nor the frame it showed there). */
 export function resetDrawn(p: PreviewElements, slot: Slot): void {
   p.drawn[slot] = false;
   p.onFor[slot] = 0;
+  p.stale[slot] = null;
   if (p.picture !== slot) styleShown(p, slot, false);
 }
 
@@ -328,7 +386,8 @@ export function resetDrawn(p: PreviewElements, slot: Slot): void {
  */
 export function activate(p: PreviewElements, slot: Slot): void {
   p.active = slot;
-  showPicture(p, slot);
+  // Behind the bridge, its picture comes up once it presents the bridge's frame (lib/standbyPicture.ts `revealBridge`).
+  if (!(p.bridge.on && p.picture === slot)) showPicture(p, slot);
   const el = p.els[slot];
   if (!el) return;
   unquiet(el);
@@ -352,31 +411,112 @@ export function readyAt(p: PreviewElements, start: number): Slot | null {
  * never seeking a picture that may still be on screen: its picture goes off
  * first, and it's seeked once that has reached the screen (a later tick:
  * lib/pictureHandover.ts `mayRepark`), unless it's due `dueMs` from now,
- * too soon to wait (`vsync` ms apart).
+ * too soon to wait (`vsync` ms apart). With the page hidden, one still on
+ * screen in its last frame (`pageHidden`) is seeked only once it's due
+ * within `hiddenNeedMs` (lib/preroll.ts `hiddenReparkMs`), the tab's next
+ * step asked for then; till then it waits on the frame it showed there. A
+ * hidden tab seeking one that soon steps again shortly
+ * (`HIDDEN_SEEK_POLL_MS`), to put its early start on the timer once it's
+ * there.
  */
-export function park(p: PreviewElements, start: number, dueMs = Infinity, vsync?: number): void {
+export function park(p: PreviewElements, start: number, dueMs = Infinity, vsync?: number, hiddenNeedMs = 0): void {
+  p.wakeBy = null;
   const slot = other(p.active);
   const standby = p.els[slot];
-  if (!standby || waitsAt(p, slot, start)) return;
+  if (!standby) return;
+  const visible = document.visibilityState === "visible";
+  const soon = !visible && dueMs <= hiddenNeedMs;
+  if (waitsAt(p, slot, start)) {
+    if (soon && standby.seeking) p.wakeBy = performance.now() + HIDDEN_SEEK_POLL_MS;
+    return;
+  }
   // A jump started early for where it waited no longer comes.
   if (p.early?.slot === slot) cancelEarly(p);
   // The element showing the edit's picture goes back up first.
   if (p.picture === slot) showPicture(p, p.active);
-  if (!mayRepark(p.offFor[slot], document.visibilityState === "visible", standby instanceof HTMLVideoElement, dueMs, vsync)) return;
+  if (!mayRepark(p.offFor[slot], standby instanceof HTMLVideoElement, dueMs, vsync, visible ? null : hiddenNeedMs)) {
+    if (visible) return;
+    holdStale(p, slot);
+    if (Number.isFinite(dueMs)) p.wakeBy = performance.now() + dueMs - hiddenNeedMs;
+    return;
+  }
+  // A still of where it waited, scheduled to go on screen (lib/pictureBridge.ts), is no longer what comes.
+  cancelShow(p.bridge);
   pauseOwn(p, standby);
   standby.currentTime = frameSeekTime(start);
   p.parked = { slot, start };
+  p.seekFrom[slot] = performance.now();
+  if (soon) p.wakeBy = performance.now() + HIDDEN_SEEK_POLL_MS;
 }
 
-/** The standby in `slot` takes over playback (waiting on where it's due, or started early for it), at playback rate `rate`. */
+/**
+ * The page went hidden: each video element whose picture may still be on
+ * screen in its last frame (on screen within the last few animation frames,
+ * lib/pictureHandover.ts `HIDE_FRAMES`) keeps the frame it shows now while
+ * nothing needs it (`park`). Shown again, Chromium draws that frame of the
+ * page first, with whatever frame the element holds by then.
+ */
+export function pageHidden(p: PreviewElements): void {
+  for (const slot of [0, 1] as const) {
+    const el = p.els[slot];
+    p.stale[slot] = el instanceof HTMLVideoElement && p.offFor[slot] < HIDE_FRAMES ? el.currentTime : null;
+  }
+}
+
+/**
+ * Hidden: `slot`'s element, still on screen in the page's last frame, back on
+ * the frame it showed there while nothing needs it. Played on since (it took
+ * a jump over, then handed over again), the first frame on return was one of
+ * a piece the page played while hidden.
+ */
+function holdStale(p: PreviewElements, slot: Slot): void {
+  const at = p.stale[slot];
+  const el = p.els[slot];
+  if (at === null || !el || slot === p.active) return;
+  if (p.parked?.slot === slot) p.parked = null;
+  if (el.paused && Math.abs(el.currentTime - at) < AT_FRAME_S) return;
+  pauseOwn(p, el);
+  el.currentTime = frameSeekTime(at);
+}
+
+/**
+ * The page shows again: Chromium draws its last frame first, for a moment,
+ * with the frame each element holds now. The standby, if it's still on
+ * screen there, is noted for the next step (`shownBack`): waiting on what
+ * plays next (seeked only as that came due, `park`), its picture stays up
+ * (lib/standbyPicture.ts `earlyPicture`) — not what plays next, then the
+ * frame playing, then that again at the jump.
+ */
+export function pageShown(p: PreviewElements): void {
+  const slot = other(p.active);
+  p.shownBack = p.stale[slot] !== null ? slot : null;
+  p.stale = [null, null];
+}
+
+/**
+ * How soon (ms from `now`, Infinity: no sooner than it would) a hidden tab
+ * should step for the standby, asked for by the last `park`: seeking just in
+ * time to wait on what's next, or to be seeked for it. Asked once: a step
+ * that no longer parks it (playback stopped) asks for nothing.
+ */
+export function standbyWakeMs(p: PreviewElements, now: number): number {
+  const by = p.wakeBy;
+  p.wakeBy = null;
+  return by === null ? Infinity : by - now;
+}
+
+/**
+ * The standby in `slot` takes over playback (waiting on where it's due, or
+ * started early for it), at playback rate `rate` — unless it's playing
+ * already at another (started early before the preview's speed changed):
+ * that stays, and is handed over again (lib/respeed.ts), never changed on it.
+ */
 export function takeOver(p: PreviewElements, slot: Slot, rate: number): void {
   const standby = p.els[slot];
   const was = shown(p);
   if (!standby) return;
   const early = p.early?.slot === slot;
-  // Not started early: whatever it stalls isn't made up for.
-  if (!early) resetDrift(p);
-  standby.playbackRate = rate;
+  if (standby.paused) standby.playbackRate = rate;
   play(p, standby);
   if (was) pauseOwn(p, was);
   p.parked = null;
@@ -438,11 +578,13 @@ export function startEarly(p: PreviewElements, on: EarlyStart | null, rate: numb
 /**
  * The jump started early doesn't come (playback stopped, moved, or went
  * elsewhere): the element playing heard again, and one started for the jump
- * paused and parked afresh (it played on from where it waited).
+ * paused and parked afresh (it played on from where it waited). A speed
+ * change's handover under way (lib/respeed.ts) is dropped with it.
  */
 export function cancelEarly(p: PreviewElements): void {
   const early = p.early;
   const playing = shown(p);
+  p.respeed = null;
   if (playing) unquiet(playing);
   if (!early) return;
   p.early = null;
@@ -454,19 +596,29 @@ export function cancelEarly(p: PreviewElements): void {
 }
 
 /**
- * Keep `slot`'s latest presented frames, for as long as `el` is that slot's
- * element, where the browser reports them (requestVideoFrameCallback: a
- * video element, not sound alone, nor a window that draws nothing); one
- * presented while it's the picture on screen counts it as drawn, one off the
- * picture's frame grid marks its media as off it.
+ * Watch `el`, `slot`'s element from now on, for as long as it is: how long
+ * its seeks to wait on what's next take, and its latest presented frames,
+ * where the browser reports them (requestVideoFrameCallback: a video
+ * element, not sound alone, nor a window that draws nothing) — one presented
+ * while it's the picture on screen counts it as drawn, one off the picture's
+ * frame grid marks its media as off it.
  */
-export function watchFrames(p: PreviewElements, slot: Slot, el: HTMLMediaElement): void {
+export function watchElement(p: PreviewElements, slot: Slot, el: HTMLMediaElement): void {
   p.presented[slot] = [];
   p.offGrid[slot] = null;
+  p.seekFrom[slot] = null;
+  // How long a seek to wait on what's next takes (lib/preroll.ts `reparkMs`).
+  el.addEventListener("seeked", (e) => {
+    const from = p.seekFrom[slot];
+    if (p.els[slot] !== el || from === null || el.seeking) return;
+    p.seekFrom[slot] = null;
+    p.seeks.push(Math.max(0, e.timeStamp - from));
+    if (p.seeks.length > SEEK_SAMPLES) p.seeks.shift();
+  });
   if (!reportsFrames(el)) return;
   const onFrame = (now: number, meta: VideoFrameCallbackMetadata) => {
     if (p.els[slot] !== el) return;
-    if (p.picture === slot) p.drawn[slot] = true;
+    if (p.picture === slot && !p.bridge.on) p.drawn[slot] = true;
     const grid = selectPictureRate(useEditorStore.getState());
     if (grid && el.currentSrc && offFrameGrid(meta.mediaTime, grid)) p.offGrid[slot] = { src: el.currentSrc, rate: grid };
     const reports = p.presented[slot];

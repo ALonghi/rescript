@@ -150,7 +150,7 @@ async function main() {
   // Playback: seeking into a pause puts the playhead at its point, the
   // element on the frame the export holds there; edited time reaches it too;
   // a seek on the recording leaves it. (The player keeps `playing` through
-  // the pauses it makes itself: hooks/useSequencePlayer.ts.)
+  // the pauses it makes itself: lib/previewPlayer.ts.)
   const held = store.getState().addPause(4, 1)!;
   store.getState().seekToInsertion(held, 0.2);
   let h = store.getState();

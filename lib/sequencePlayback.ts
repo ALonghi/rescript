@@ -1,6 +1,6 @@
 /**
  * Playing the edit in the preview, as decisions the player
- * (hooks/useSequencePlayer.ts) acts on: where the playhead is in the edit's
+ * (lib/previewPlayer.ts) acts on: where the playhead is in the edit's
  * sequence (lib/sequence.ts), what happens when the piece playing ends, which
  * frame a second media element should be waiting on so a jump plays without
  * a stall, when the player next has something to do (a hidden tab has no
@@ -190,6 +190,19 @@ export function continues(piece: MediaPiece, next: Piece | undefined): boolean {
 /** Two speeds the same (a speed region's rate, as the edit stores it). */
 export function sameRate(a: number, b: number): boolean {
   return Math.abs(a - b) < 1e-6;
+}
+
+/**
+ * The preview's speed the edit really plays at: in a pause, the preview's
+ * (`rate`: a pause's clock takes a new one at once); in media, the element's
+ * own speed (`elementRate`) over its piece's (`pieceRate`) — a change of the
+ * preview's speed reaches a playing element only at a handover
+ * (lib/respeed.ts), so till then it plays at the one before.
+ */
+export function playingRate(kind: "media" | "hold", elementRate: number, pieceRate: number, rate: number): number {
+  if (kind === "hold" || !(pieceRate > 0)) return rate;
+  const own = elementRate / pieceRate;
+  return sameRate(own, rate) ? rate : own;
 }
 
 /**

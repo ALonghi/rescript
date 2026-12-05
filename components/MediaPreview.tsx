@@ -35,7 +35,8 @@ export default function MediaPreview() {
   /** The video's frame size, once known: the caption overlay's coordinate space. */
   const [frame, setFrame] = useState<FrameSize | null>(null);
 
-  const { attach } = player;
+  const { attach, bridge } = player;
+  const attachBridge = useCallback((canvas: HTMLCanvasElement | null) => bridge(canvas), [bridge]);
   const attachFirst = useCallback(
     (el: HTMLMediaElement | null) => {
       first.current = el;
@@ -110,6 +111,12 @@ export default function MediaPreview() {
             onClick={togglePlay}
             {...player.events}
             className="absolute inset-0 block h-full w-full cursor-pointer rounded-sm bg-black"
+          />
+          {/* The bridge: a still of a cut's first frame over both, where the standby's own isn't the export's. */}
+          <canvas
+            ref={attachBridge}
+            aria-hidden
+            className="pointer-events-none absolute inset-0 block h-full w-full rounded-sm"
           />
           {frame && <CaptionOverlay frame={frame} />}
           <PlaybackRateHud />

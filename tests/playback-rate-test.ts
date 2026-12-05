@@ -1,4 +1,5 @@
 import {
+  applyPlaybackRate,
   DEFAULT_PLAYBACK_RATE,
   FASTEST_PLAYBACK_RATE,
   formatPlaybackRate,
@@ -74,5 +75,19 @@ assert(formatPlaybackRate(0.5, "de") === "0,5×", "German decimal comma");
 assert(formatPlaybackRate(0.75, "fr") === "0,75×", "French decimal comma");
 assert(formatPlaybackRate(1.25, "ja") === "1.25×", "Japanese decimal point");
 assert(formatPlaybackRateNumber(2, "sv") === "2", "whole numbers stay bare");
+
+// Applied to an element: the default (kept over a reload) and pitch always; its speed only while it's paused. A
+// playing element's speed changed under it froze its picture (42–62 ms, a Mac at 120 Hz): the preview's player
+// hands playback over to its other element at the new speed instead (lib/respeed.ts).
+{
+  const media = (paused: boolean) => ({ paused, playbackRate: 1, defaultPlaybackRate: 1, preservesPitch: false }) as unknown as HTMLMediaElement;
+  const still = media(true);
+  applyPlaybackRate(still, 2);
+  assert(still.playbackRate === 2 && still.defaultPlaybackRate === 2 && still.preservesPitch, "paused: at once");
+  const playing = media(false);
+  applyPlaybackRate(playing, 2);
+  assert(playing.playbackRate === 1, "playing: not changed under it");
+  assert(playing.defaultPlaybackRate === 2 && playing.preservesPitch, "(its default and pitch still)");
+}
 
 console.log("playback-rate: ok");

@@ -1,7 +1,7 @@
 /**
  * Handing the preview's picture to the second media element a few vsyncs
  * before the piece playing ends, so no frame from past its end reaches the
- * screen (hooks/useSequencePlayer.ts).
+ * screen (lib/standbyPicture.ts acts on it).
  *
  * The compositor picks each vsync's video frame from the element's own clock,
  * a vsync or two ahead of the `currentTime` the page reads, while a change to
@@ -39,8 +39,10 @@
  * what was cut is the worse of the two.
  */
 import type { FrameRate } from "./exportArgs";
+import type { ExportFrames } from "./pauseFrames";
 import type { EditSequence } from "./sequence";
 import {
+  FRAME_SEEK_NUDGE_S,
   nextJump,
   playheadAt,
   sameRate,
@@ -186,12 +188,21 @@ export const PAUSE_VSYNCS = 3;
  * before that, by the pause's clock ({@link PAUSE_VSYNCS}). Taken over at
  * the end instead, its picture came up 1–3 vsyncs late. Only in the pause
  * the target ends: in a run of them, the last (gone over in one before, the
- * step into the next put the held frame back).
+ * step into the next put the held frame back). `waitMs`: how long the
+ * pause's clock still waits at its start (one entered with the edit ahead
+ * runs that much longer: lib/preroll.ts `holdEntry`).
  */
-export function pauseOnwardDue(seq: EditSequence, spot: SequenceSpot, target: PictureTarget, rate: number, vsync: number): boolean {
+export function pauseOnwardDue(
+  seq: EditSequence,
+  spot: SequenceSpot,
+  target: PictureTarget,
+  rate: number,
+  vsync: number,
+  waitMs = 0
+): boolean {
   const here = seq.pieces[spot.index];
   if (here?.kind !== "hold" || target.at > here.at + here.length + 1e-6 || !(rate > 0)) return false;
-  return ((target.at - here.at - spot.offset) * 1000) / rate <= PAUSE_VSYNCS * Math.max(vsync, MARGIN_VSYNC_MS);
+  return ((target.at - here.at - spot.offset) * 1000) / rate + Math.max(0, waitMs) <= PAUSE_VSYNCS * Math.max(vsync, MARGIN_VSYNC_MS);
 }
 
 /** The start of the first frame at or after media time `t` (`t` itself without a frame rate). */
@@ -203,14 +214,23 @@ export function firstFrameFrom(t: number, rate: FrameRate | null): number {
 
 /**
  * The first frame (where it starts, media seconds) the element playing up to
- * `target` mustn't show: the first from the media's end there on, the end of
- * its last piece or of the stretch played; and where the picture goes on to
- * a frame of the same media (a pause's, the edit's last), the first after
- * that frame, so the picture never steps back to it. Infinity where the
- * element isn't playing media there (it holds a pause's frame), and where the
- * media goes on there at another speed (handed over all the same:
- * lib/sequencePlayback.ts `continues`): what the element plays past its end
- * is what follows, so the picture goes over with playback, not early.
+ * `target` mustn't show: the one after the last the export shows of what it
+ * plays there (`frames`: the last frame of its last piece, or the one before
+ * the stretch played ends), as a pause holds the export's frame. A frame
+ * belongs to the piece the export shows it in: at a cut 5 ms into source
+ * frame 75 the export ends on 74, where the first frame from the end on
+ * (76) let 75 show. Without the export's frames (sound alone), the first
+ * from the media's end there on — the end of its last piece or of the
+ * stretch played — and where the picture goes on to a frame of the same
+ * media (a pause's, the edit's last), the first after that frame, so the
+ * picture never steps back to it. Infinity where the element isn't playing
+ * media there (it holds a pause's frame), and where the media goes on there
+ * at another speed (handed over all the same: lib/sequencePlayback.ts
+ * `continues`): what the element plays past its end is what follows, so the
+ * picture goes over with playback, not early. A frame the export skips there
+ * (out of 2×, where it shows every other frame) is one played between the
+ * export's frames, as all through a 2× range; held back, the picture froze on
+ * the next for 30–50 ms at every change from 2× to 1×.
  *
  * The media's frames are taken to start on the grid of `rate`, unless
  * `offGrid` (the element was seen presenting frames off it: a variable
@@ -224,24 +244,84 @@ export function frameLimit(
   target: PictureTarget,
   heldAt: HeldAt,
   rate: FrameRate | null,
-  offGrid = false
+  offGrid = false,
+  frames: ExportFrames | null = null
 ): number {
   const { pieces } = seq;
   // The piece playing as the target comes.
-  const before = target.window
-    ? pieces.findLast((p) => p.at < target.at - 1e-6)
-    : pieces[target.index - 1];
-  if (!before || before.kind !== "media" || goesOn(seq, target)) return Infinity;
+  const index = target.window ? pieces.findLastIndex((p) => p.at < target.at - 1e-6) : target.index - 1;
+  const before = pieces[index];
+  if (!before || before.kind !== "media") return Infinity;
+  if (goesOn(seq, target)) return Infinity;
   const stop = target.window ? before.start + Math.min(target.at - before.at, before.length) * before.rate : before.end;
   const held = !target.window && (target.index === pieces.length || pieces[target.index].kind === "hold");
   if (!rate) return stop;
   if (offGrid) return held ? Math.min(stop, heldAt(target.index) + 1e-6) : stop;
+  const last = frames ? (target.window ? frames.around(target.at, "before") : frames.last(index)) : null;
+  if (last !== null) return ((last + 1) * rate.den) / rate.num;
   const limit = firstFrameFrom(stop, rate);
   if (!held) return limit;
   // The frame after the one held there.
   const frame = Math.floor((heldAt(target.index) * rate.num) / rate.den + 1e-6);
   return Math.min(limit, ((frame + 1) * rate.den) / rate.num);
 }
+
+/** The number of the frame of the grid of `rate` that media time `t` is in. */
+export function frameNumber(t: number, rate: FrameRate): number {
+  return Math.floor((t * rate.num) / rate.den + 1e-6);
+}
+
+/**
+ * The frame the export starts what comes at `target` on, where the standby,
+ * waiting on media time `target.start`, would show an earlier one: its in
+ * point past its frame's middle, a frame the export doesn't show (a cut to
+ * 2.7566 at 30 fps: the standby on 82, the export's first 83). The picture
+ * shows a still of it until the standby, playing, presents it
+ * (lib/pictureBridge.ts). Null where the standby's own frame is the
+ * export's, or there's nothing to go by: a pause's frame or the edit's last
+ * (the export's own), a played stretch going back (where a stopped preview
+ * shows that playhead), the media going on at another speed ({@link goesOn}:
+ * no cut there, and the frame the standby waits on is one of what plays on),
+ * sound alone, media whose frames start anywhere (`offGrid`).
+ */
+export function bridgeFrame(
+  seq: EditSequence,
+  target: PictureTarget,
+  frames: ExportFrames | null,
+  rate: FrameRate | null,
+  win: PlayWindow | null,
+  offGrid = false
+): number | null {
+  if (!frames || !rate || offGrid) return null;
+  let first: number | null;
+  if (target.window) {
+    const end = win ? windowEnd(seq, win, windowTo(seq, win)) : null;
+    if (end?.kind !== "loop") return null;
+    first = frames.around(spotEdited(seq, end.from), "after");
+  } else {
+    if (seq.pieces[target.index]?.kind !== "media" || goesOn(seq, target)) return null;
+    first = frames.first(target.index);
+  }
+  if (first === null) return null;
+  return first > frameNumber(target.start + FRAME_SEEK_NUDGE_S, rate) ? first : null;
+}
+
+/**
+ * Whether the element that took over behind the bridge can show instead of
+ * it: it has presented the bridge's frame (`frame`) or a later one since the
+ * bridge went up (`presented`: its latest report's frame; null for none) —
+ * or, where it reports none (`clockFrame`, null where it does), its clock is
+ * on it: the compositor shows the clock's frame a vsync or two ahead of it.
+ * Not the clock where there are reports: as an element starts, Chromium's
+ * clock jumps ~20 ms ahead of the frame it shows, and the frame before the
+ * bridge's came back over it (133 ms words, 30 fps).
+ */
+export function bridgeOver(frame: number, presented: number | null, clockFrame: number | null): boolean {
+  return Math.max(presented ?? -Infinity, clockFrame ?? -Infinity) >= frame;
+}
+
+/** The longest (ms) the bridge stays up once the element behind it took over, whatever it presents: never a still left frozen. */
+export const BRIDGE_MAX_MS = 400;
 
 /** How far (seconds) a presented frame's time may be from a start on the grid and still count as on it (rounded time bases). */
 const ON_GRID_S = 0.001;
@@ -370,6 +450,39 @@ export function pictureDue(v: HandoverView): boolean {
   return p.expectedDisplayTime - v.now + vsyncs * v.vsync < (HANDOVER_VSYNCS.REPORTED + 0.5) * unit;
 }
 
+/**
+ * How many vsyncs (at least 60 Hz's) before the earliest the limit's frame
+ * could be on screen the bridge's still goes on screen of itself, the page
+ * held up or not ({@link pictureDeadline}): a step of an opacity animation
+ * the compositor runs reaches the screen 2 vsyncs on (measured: scheduled 2
+ * vsyncs ahead, the picture went over on the limit's own vsync, nothing of
+ * the element playing lost), and half a vsync more.
+ */
+export const SAFETY_VSYNCS = 2.5;
+
+/**
+ * When (ms, the animation frames' clock) the picture has to have gone over by
+ * — whatever holds the page up — from the frame the element playing last
+ * presented: the earliest the limit's frame could be on screen (whole vsyncs
+ * on from that one, as {@link pictureDue} counts them), less
+ * {@link SAFETY_VSYNCS}. The bridge's still goes on screen then on the
+ * compositor's own clock (lib/pictureBridge.ts), so a page held up past the
+ * handover (main-thread stalls of 37 ms and more showed frames past an end)
+ * shows the still instead of what's past the end. Null without a fresh
+ * report: the clock alone doesn't say when the screen gets there.
+ */
+export function pictureDeadline(v: HandoverView): number | null {
+  if (!(v.limit < Infinity) || !(v.rate > 0)) return null;
+  const msPerS = 1000 / v.rate;
+  const frameMs = v.frame * msPerS;
+  const p = v.presented;
+  const fresh =
+    p !== null && v.now - p.at <= frameMs + v.vsync + 1 && Math.abs(p.mediaTime - v.currentTime) * msPerS <= 2 * frameMs + v.vsync;
+  if (!fresh) return null;
+  const vsyncs = Math.floor(((v.limit - p.mediaTime) * msPerS) / v.vsync + 0.1);
+  return p.expectedDisplayTime + vsyncs * v.vsync - SAFETY_VSYNCS * Math.max(v.vsync, MARGIN_VSYNC_MS);
+}
+
 /** The style properties the player sets on a media element, its picture on screen or off it. */
 export interface PictureStyle {
   opacity: string;
@@ -440,22 +553,37 @@ export const HIDE_FRAMES = 4;
 
 /**
  * Whether an element off screen for `framesOff` animation frames may be
- * seeked: long enough, or nothing of it to see — the page hidden, or no
- * `picture` (sound alone) — or what it's parked for is due `dueMs` from now,
- * before the rest of the wait and the picture's handover margin are over
- * (vsyncs of `vsync` ms, at least {@link MARGIN_VSYNC_MS}): waiting, it
- * wouldn't be there in time, and the frame past the end would show instead
- * (a played stretch ending a frame past a cut). Seeked now, the frame it's
- * parked on could show a few refreshes early, at worst.
+ * seeked: long enough, or nothing of it to see (no `picture`: sound alone),
+ * or what it's parked for is due `dueMs` from now, too soon to wait. With the
+ * page showing, that's before the rest of the wait and the picture's
+ * handover margin are over (vsyncs of `vsync` ms, at least
+ * {@link MARGIN_VSYNC_MS}): waiting, it wouldn't be there in time, and the
+ * frame past the end would show instead (a played stretch ending a frame past
+ * a cut). Seeked now, the frame it's parked on could show a few refreshes
+ * early, at worst.
+ *
+ * With the page hidden (`hiddenNeedMs`: how long the element needs to be
+ * seeked there and started ahead, lib/preroll.ts `hiddenReparkMs`), it's
+ * within that. A hidden page has no animation frames to count the wait off
+ * screen, and when it's shown again Chromium draws the layer tree it last
+ * had before its next frame: the element on screen there shows whatever
+ * frame it holds by then (after 500 ms hidden every video's is dropped, and
+ * sent again on return). One seeked on to what plays next showed that frame
+ * of a later piece for the first 50–110 ms back (11 of 96 returns), a jump
+ * the page made while hidden away from what it showed; and not seeked again
+ * before its first show after the return (it waited on that jump already),
+ * that show came up black for a refresh (the black frame at the first cut
+ * after a return, 1.1 s on: 1 of 128 returns; none since in 144).
  */
 export function mayRepark(
   framesOff: number,
-  pageVisible: boolean,
   picture: boolean,
   dueMs = Infinity,
-  vsync = DEFAULT_VSYNC_MS
+  vsync = DEFAULT_VSYNC_MS,
+  hiddenNeedMs: number | null = null
 ): boolean {
-  if (!pageVisible || !picture || framesOff >= HIDE_FRAMES) return true;
+  if (!picture || framesOff >= HIDE_FRAMES) return true;
+  if (hiddenNeedMs !== null) return dueMs <= hiddenNeedMs;
   return dueMs <= (HIDE_FRAMES - framesOff + HANDOVER_VSYNCS.ROUGH) * Math.max(vsync, MARGIN_VSYNC_MS);
 }
 

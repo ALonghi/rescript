@@ -13,8 +13,10 @@ import type { FrameRate } from "../lib/exportArgs";
 import { getKeepRanges } from "../lib/edits";
 import { copyInsertion, placeInsertions } from "../lib/insertions";
 import { splitInsertion } from "../lib/insertionSplit";
-import { heldFrames } from "../lib/pauseFrames";
+import { exportFrames, heldFrames } from "../lib/pauseFrames";
 import {
+  bridgeFrame,
+  bridgeOver,
   DEFAULT_VSYNC_MS,
   firstFrameFrom,
   frameLimit,
@@ -30,12 +32,14 @@ import {
   offFrameGrid,
   PAUSE_VSYNCS,
   pauseOnwardDue,
+  pictureDeadline,
   pictureDue,
   pictureStyle,
   pictureTarget,
   presentationRough,
   vsyncInterval,
   ROUGH_WINDOW,
+  SAFETY_VSYNCS,
   type HandoverView,
   type PresentedFrame,
 } from "../lib/pictureHandover";
@@ -94,24 +98,31 @@ const video = (seq: EditSequence, duration: number, rate: FrameRate = FPS30) => 
 {
   // Just taken off screen (its style changed in this animation frame or the last few): the screen may still show
   // it for 1–3 refreshes; seeked now, the frame it's parked on could show there first.
-  for (let framesOff = 0; framesOff < HIDE_FRAMES; framesOff++) assert(!mayRepark(framesOff, true, true), `off for ${framesOff} frames: not yet`);
-  assert(mayRepark(HIDE_FRAMES, true, true), "off long enough: park it");
+  for (let framesOff = 0; framesOff < HIDE_FRAMES; framesOff++) assert(!mayRepark(framesOff, true), `off for ${framesOff} frames: not yet`);
+  assert(mayRepark(HIDE_FRAMES, true), "off long enough: park it");
   assert(HIDE_FRAMES >= 4, "past the 1–3 refreshes a change takes to reach the screen");
-  // A hidden tab shows nothing: and has no animation frames to count.
-  assert(mayRepark(0, false, true), "hidden tab: at once");
   // Sound alone has no picture to show: waiting would only hold the standby back, and a piece of a word or two
   // between cuts ended before it was seeked, a seek at the jump (the jump before it not started early either).
-  assert(mayRepark(0, true, false), "sound alone: at once");
+  assert(mayRepark(0, false), "sound alone: at once");
   // Due before the wait and the handover margin are over, it's seeked at once: waiting, it wouldn't be there in
   // time, and the frame past the end would show (29.97 fps: a played stretch ending 30 ms past a cut, 2 frames
   // after the standby went off screen). Not so for the next jump a second and a half ahead, or 200 ms.
   const v60 = 1000 / 60;
-  assert(mayRepark(2, true, true, 30, v60), "due in 30 ms, off for 2 frames: at once");
-  assert(mayRepark(0, true, true, (HIDE_FRAMES + 4) * v60, v60), "due within the wait and the margin: at once");
-  assert(!mayRepark(0, true, true, (HIDE_FRAMES + 4.2) * v60, v60), "due just after them: waits");
-  assert(!mayRepark(2, true, true, 200, v60) && !mayRepark(0, true, true, 1500, v60), "due later: waits");
+  assert(mayRepark(2, true, 30, v60), "due in 30 ms, off for 2 frames: at once");
+  assert(mayRepark(0, true, (HIDE_FRAMES + 4) * v60, v60), "due within the wait and the margin: at once");
+  assert(!mayRepark(0, true, (HIDE_FRAMES + 4.2) * v60, v60), "due just after them: waits");
+  assert(!mayRepark(2, true, 200, v60) && !mayRepark(0, true, 1500, v60), "due later: waits");
   // At 120 Hz the margin's vsyncs are still 60 Hz ones (MARGIN_VSYNC_MS).
-  assert(mayRepark(0, true, true, 130, 1000 / 120), "120 Hz: due in 130 ms, at once");
+  assert(mayRepark(0, true, 130, 1000 / 120), "120 Hz: due in 130 ms, at once");
+  // A hidden page has no animation frames to count, and shown again, Chromium draws its last frame first, with
+  // whatever frame each element holds by then: one on screen there (off it for fewer than HIDE_FRAMES when the page
+  // went hidden) is seeked only once what it's parked for is due within what it needs to be there and started —
+  // seeked on at once, it showed that later piece's frame for the first 50–110 ms back (8 of 32 returns).
+  assert(!mayRepark(0, true, 2400, v60, 180), "hidden, on screen in its last frame, due in 2.4 s: waits");
+  assert(!mayRepark(2, true, 181, v60, 180), "hidden, due just past what it needs: waits");
+  assert(mayRepark(2, true, 180, v60, 180), "hidden, due within what it needs: at once");
+  assert(mayRepark(HIDE_FRAMES, true, 2400, v60, 180), "hidden, off screen before the page went hidden: at once");
+  assert(mayRepark(0, false, 2400, v60, 180), "hidden, sound alone: at once");
   console.log("re-park: ok");
 }
 
@@ -130,12 +141,44 @@ const video = (seq: EditSequence, duration: number, rate: FrameRate = FPS30) => 
 
 // --- where the picture goes next, and the frame the element playing mustn't show ------------------
 {
-  // [0, 2.505] cut [2.7566, 20], at 30 fps. Before the cut: its far side; nothing from 76 (past 2.505) on.
+  // [0, 2.505] cut [2.7566, 20], at 30 fps (the review's cut). The export's frames: 72, 73, 74, then 83, 84 — frame 75
+  // (its middle, 2.5167, past the cut) and 82 (middle 2.75, before the in point) aren't shown. Before the cut: its
+  // far side, and nothing from 75 on. The first from the end on, 76, let 75 show.
   const cutSeq = edit(20, [{ start: 2.505, end: 2.7566 }], []);
   const cutAt = video(cutSeq, 20);
+  const cutFrames = exportFrames(cutSeq, { frameRate: FPS30, duration: 20 })!;
+  eq([cutFrames.last(0), cutFrames.first(1)], [74, 83], "the export's frames either side of the cut");
   const cut = pictureTarget(cutSeq, { index: 0, offset: 1 }, cutAt, null)!;
   eq(cut, { at: 2.505, start: 2.7566, index: 1, window: false }, "before the cut: the media past it");
-  near(frameLimit(cutSeq, cut, cutAt, FPS30), 76 / 30, "the cut: nothing from 76 on");
+  near(frameLimit(cutSeq, cut, cutAt, FPS30, false, cutFrames), 75 / 30, "the cut: nothing from 75 on");
+  near(frameLimit(cutSeq, cut, cutAt, FPS30), 76 / 30, "(without the export's frames: from the first frame past the end)");
+  // A played stretch ending mid-piece, at 1.71 s: the export's frame before it (50), nothing from 51 on.
+  const stretch = pictureTarget(cutSeq, { index: 0, offset: 1 }, cutAt, rangeWindow(1, 1.71))!;
+  eq([stretch.window, cutFrames.around(1.71, "before"), cutFrames.around(1.71, "after")], [true, 50, 51], "(a stretch to 1.71)");
+  near(frameLimit(cutSeq, stretch, cutAt, FPS30, false, cutFrames), 51 / 30, "a stretch's end: nothing past the export's frame before it");
+  // Speed: 1× to 3.01, 2× to 6, then 1×. Into the 2× range the export goes on from 89 to 90: what the element plays
+  // past the change is what follows (handed over with playback). Out of it, the export skips 179 (178, then 180): a
+  // frame between the export's, as all through the 2× range — handed over with playback too, and no still of 180 in
+  // the standby's place (held back to it, the picture froze 30–50 ms at every change from 2× to 1×).
+  const sped = edit(10, [], [], [{ id: 1, start: 3.01, end: 6, rate: 2 }]);
+  const spedAt = video(sped, 10);
+  const spedFrames = exportFrames(sped, { frameRate: FPS30, duration: 10 })!;
+  eq([spedFrames.last(0), spedFrames.first(1), spedFrames.last(1), spedFrames.first(2)], [89, 90, 178, 180], "the export's frames at the changes");
+  const faster = pictureTarget(sped, { index: 0, offset: 2.9 }, spedAt, null)!;
+  eq(frameLimit(sped, faster, spedAt, FPS30, false, spedFrames), Infinity, "1× to 2×, no frame skipped: on with playback");
+  const slower = pictureTarget(sped, { index: 1, offset: 1.4 }, spedAt, null)!;
+  eq(frameLimit(sped, slower, spedAt, FPS30, false, spedFrames), Infinity, "2× to 1×, 179 skipped: on with playback all the same");
+  eq(bridgeFrame(sped, slower, spedFrames, FPS30, null), null, "no still at a speed change");
+  // 2× from 3.02 to 6.02: the export starts the 2× range on 92 and the 1× after it on 181, where the standby waits on 90
+  // and 180 — frames of what plays on all the same, no still of the export's in their place.
+  const sped2 = edit(10, [], [], [{ id: 1, start: 3.02, end: 6.02, rate: 2 }]);
+  const sped2At = video(sped2, 10);
+  const sped2Frames = exportFrames(sped2, { frameRate: FPS30, duration: 10 })!;
+  eq([sped2Frames.first(1), sped2Frames.first(2)], [92, 181], "(the export's first frames past the changes)");
+  const into2x = pictureTarget(sped2, { index: 0, offset: 2.9 }, sped2At, null)!;
+  const outOf2x = pictureTarget(sped2, { index: 1, offset: 1.4 }, sped2At, null)!;
+  eq([bridgeFrame(sped2, into2x, sped2Frames, FPS30, null), bridgeFrame(sped2, outOf2x, sped2Frames, FPS30, null)], [null, null], "no still at either change");
+
   // Sound alone: no frame rate, the end itself.
   near(frameLimit(cutSeq, cut, holdTimes(cutSeq, null), null), 2.505, "sound alone: the end itself");
 
@@ -163,6 +206,30 @@ const video = (seq: EditSequence, duration: number, rate: FrameRate = FPS30) => 
   eq([end.index, end.window], [seq.pieces.length, false], "at the end: the edit's end");
   near(end.start, 599.5 / 30, "on its last frame");
   near(frameLimit(seq, end, heldAt, FPS30), 600 / 30, "nothing past it");
+  // The bridge: the standby waits on the in point, 2.7566, in frame 82 — the export's first is 83. A still of 83
+  // shows until the standby, playing, presents 83 (or its clock is on it).
+  eq(bridgeFrame(cutSeq, cut, cutFrames, FPS30, null), 83, "past its frame's middle: a still of the export's first");
+  eq([bridgeOver(83, 82, null), bridgeOver(83, 83, null), bridgeOver(83, null, 83), bridgeOver(83, null, 82)], [false, true, true, false], "the standby shows once on 83");
+  // Reporting frames, the clock isn't gone by: it jumps ahead as the element starts (the caller passes none).
+  eq(bridgeOver(83, 82, null), false, "presented 82, its clock maybe on 83: not yet");
+  // An in point before its frame's middle: its frame is the export's first; no still.
+  const early = edit(20, [{ start: 2.505, end: 2.74 }], []);
+  const earlyFrames = exportFrames(early, { frameRate: FPS30, duration: 20 })!;
+  const toEarly = pictureTarget(early, { index: 0, offset: 1 }, video(early, 20), null)!;
+  eq([earlyFrames.first(1), bridgeFrame(early, toEarly, earlyFrames, FPS30, null)], [82, null], "in point 2.74 (82's middle 2.75): 82 is the export's, no still");
+  // Not for a pause's frame or the edit's last (the export's own), sound alone, or media off the frame grid.
+  eq(bridgeFrame(seq, hold, null, FPS30, null), null, "(no export's frames: none)");
+  const holdFrames = exportFrames(seq, { frameRate: FPS30, duration: 20 })!;
+  eq([bridgeFrame(seq, hold, holdFrames, FPS30, null), bridgeFrame(seq, end, holdFrames, FPS30, null)], [null, null], "a pause's frame, the edit's last: none");
+  eq([bridgeFrame(cutSeq, cut, cutFrames, null, null), bridgeFrame(cutSeq, cut, cutFrames, FPS30, null, true)], [null, null], "sound alone, off the grid: none");
+  // Play Range round from 1.0166 (frame 30's middle at 1.0167: its first frame 31... the start in 30's first half: 30).
+  const loopFrom = rangeWindow(1.0175, 2);
+  const roundAt = pictureTarget(cutSeq, { index: 0, offset: 1.9 }, cutAt, loopFrom)!;
+  eq([roundAt.window, cutFrames.around(1.0175, "after"), bridgeFrame(cutSeq, roundAt, cutFrames, FPS30, loopFrom)], [true, 31, 31], "round to 1.0175 (past 30's middle): a still of 31");
+  const loopEarly = rangeWindow(1.005, 2);
+  const roundEarly = pictureTarget(cutSeq, { index: 0, offset: 1.9 }, cutAt, loopEarly)!;
+  eq(bridgeFrame(cutSeq, roundEarly, cutFrames, FPS30, loopEarly), null, "round to 1.005: its frame 30 is the first");
+  eq(bridgeFrame(cutSeq, roundAt, cutFrames, FPS30, aroundWindow(1.5, cutSeq.length, 0.5)), null, "a stretch going back: none");
   // Sound alone: no frame to end on; the element stops where its media does.
   eq(pictureTarget(seq, { index: 4, offset: 1 }, holdTimes(seq, null), null, false), null, "sound alone: nothing after the last piece");
 
@@ -261,6 +328,10 @@ const video = (seq: EditSequence, duration: number, rate: FrameRate = FPS30) => 
   assert(!pauseOnwardDue(paused, inPause(0.24), fromPause, 1, 1000 / 60), "60 ms before: not yet");
   assert(pauseOnwardDue(paused, inPause(0.21), fromPause, 2, 1000 / 60), "at 2× the pause runs twice as fast: 90 ms of it is 45 ms");
   assert(pauseOnwardDue(paused, inPause(0.26), fromPause, 1, 1000 / 120), "at 120 Hz as long as at 60 (a change takes 2–3 of its refreshes)");
+  // A pause entered with the edit ahead waits that long at its start (lib/preroll.ts `holdEntry`): it ends that much
+  // later, and the picture goes over that much later too.
+  assert(!pauseOnwardDue(paused, inPause(0.26), fromPause, 1, 1000 / 60, 20), "40 ms before its end, still waiting 20 at its start: not yet");
+  assert(pauseOnwardDue(paused, inPause(0.27), fromPause, 1, 1000 / 60, 15), "30 ms before, 15 still to wait: over");
   assert(!pauseOnwardDue(paused, { index: 0, offset: 3.99 }, pictureTarget(paused, { index: 0, offset: 3.99 }, pausedAt, null)!, 1, 1000 / 60), "media: not this rule (frameLimit's)");
   // A run of pauses (0.3 s, then 20 ms): the last one goes over. Gone over in the first, stepping into the next put
   // the held frame back up, then over again: a flicker.
@@ -349,6 +420,16 @@ const video = (seq: EditSequence, duration: number, rate: FrameRate = FPS30) => 
   // Nothing to limit, or not playing.
   assert(!at({ limit: Infinity, currentTime: 10 }), "no limit: never");
   assert(!at({ rate: 0, currentTime: 10 }), "a paused element: never");
+
+  // The deadline the bridge's still goes on screen by of itself (on the compositor's clock, the page held up or not):
+  // the earliest the limit's frame could be up, by the frame presented last (whole vsyncs on), less 2.5 vsyncs.
+  const deadline = (o: Partial<HandoverView>) => pictureDeadline({ ...base, ...o });
+  near(deadline({ currentTime: 298 / 30, presented: report(298 / 30, 1000) })!, 1000 + 4 * V - SAFETY_VSYNCS * V, "298 up at 1000, the limit (300) 4 vsyncs on: 2.5 before that");
+  near(deadline({ ...fps24, currentTime: 298 / 24, presented: report(298 / 24, 1000) })!, 1000 + 5 * V - SAFETY_VSYNCS * V, "24 fps: whole vsyncs (5 for two frames), as it's due");
+  near(deadline({ vsync: 1000 / 120, currentTime: 298 / 30, presented: report(298 / 30, 1000) })!, 1000 + 8 * (1000 / 120) - SAFETY_VSYNCS * V, "120 Hz: 60 Hz's vsyncs before it");
+  eq(deadline({ currentTime: 298 / 30 }), null, "no report: none (the clock doesn't say when the screen gets there)");
+  eq(deadline({ now: 2000, currentTime: 298 / 30, presented: report(298 / 30, 1000) }), null, "a stale report: none");
+  eq(deadline({ limit: Infinity, presented: report(298 / 30, 1000) }), null, "no limit: none");
   console.log("when it goes: ok");
 }
 

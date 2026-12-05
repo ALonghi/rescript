@@ -1,7 +1,7 @@
 /**
  * Starting the media that plays after a jump before the jump, so the edit's
  * clock runs on through it, and silencing the media playing at the same
- * moment, so its sound ends where its piece does (hooks/useSequencePlayer.ts).
+ * moment, so its sound ends where its piece does (lib/prerollTimer.ts).
  *
  * A media element's clock is the time of the sound being heard. Played, it
  * stands still until its first sound has gone through to the output (60–90
@@ -17,11 +17,18 @@
  * element's clock starts at the jump; turned down at that moment
  * ({@link QUIET_VOLUME}), the element playing falls silent as the next one's
  * sound comes in (Chromium starts one 5 ms after the other goes quiet,
- * measured: whatever the lead). A lead varies (±15 ms), and what each jump
- * starts late or early would add up, so the edit's clock is read against the
- * wall clock as it plays ({@link editDrift}) and what it's behind (or ahead)
- * goes into the next lead ({@link prerollLead}): the edit stays within a
- * jump's error of the wall clock, not drifting off it.
+ * measured: whatever the lead).
+ *
+ * A lead varies (±15 ms), and timed from the clock of the element playing,
+ * each jump's error would add up. So the edit's clock is anchored on the wall
+ * clock as playback starts ({@link DriftZero}), and each jump is timed to
+ * where that anchor says the edit gets there ({@link idealAt},
+ * {@link earlyStartAt}): whatever a jump started late or early is made up at
+ * the next (a lead's spread; {@link DRIFT_MAX_MS} at most a jump) and at the
+ * next pause, which runs as much shorter or longer ({@link holdEntry}). Timed
+ * like that, a run of short pieces needn't read its clock at all: each
+ * element's start is due where its own early start put it
+ * ({@link untilMedia}), and no jump's error carries to the next.
  */
 import type { EditSequence } from "./sequence";
 import { HANDOVER_VSYNCS, MARGIN_VSYNC_MS, pictureTarget } from "./pictureHandover";
@@ -78,25 +85,91 @@ export function soundStop(seq: EditSequence, spot: SequenceSpot, heldAt: HeldAt,
 }
 
 /**
- * Whether the media playing on after `stop` plays long enough to be started
- * early, at `rate`, with a lead of `leadMs`: started early, its element runs
- * up to about that far ahead of the edit's clock, and its picture with it, so
- * before the picture leaves it again (the next jump, a played stretch's end)
- * there must be that much more than the picture's handover margin — else a
- * frame past its end shows before the jump has even come (29.97 fps: a played
- * stretch ending 30 ms past a cut). Shorter, it starts at the jump, as it would
- * have. True when nothing plays on.
+ * Whether the media playing on after `stop` can be started early, at speed
+ * `rate`. Started early, its clock starts at the jump, not a lead after it,
+ * and that much sooner the picture has to leave it again (the next jump, a
+ * played stretch's end): by then the element playing now has to wait seeked
+ * on what comes there (`readyMs` after the jump: {@link reparkMs}), and,
+ * with a `picture`, its picture has to have gone on screen the handover's
+ * margin before. Not in time, a frame past the end showed (29.97 fps: a
+ * played stretch ending 30 ms past a cut, in 36 of 72 rounds). Shorter than
+ * that, what plays on starts at the jump, as it would have; the edit's clock
+ * stands still a lead there, and makes it up later (lib/prerollTimer.ts).
+ * True when nothing plays on.
  */
-export function prerollFits(seq: EditSequence, stop: SoundStop, heldAt: HeldAt, win: PlayWindow | null, leadMs: number, rate: number): boolean {
+export function prerollFits(
+  seq: EditSequence,
+  stop: SoundStop,
+  heldAt: HeldAt,
+  win: PlayWindow | null,
+  rate: number,
+  readyMs: number,
+  picture: boolean
+): boolean {
   if (stop.index === null) return true;
   const to = win ? windowTo(seq, win) : Infinity;
   const round = win ? windowEnd(seq, win, to) : null;
   // Going round: the stop is the stretch's end, or a jump up to a millisecond before it (lib/pictureHandover.ts `pictureTarget`).
   const wraps = round?.kind === "loop" && to - stop.at > -1e-6 && to - stop.at <= 1e-3 + 1e-6;
   const from = wraps ? round.from : { index: stop.index, offset: 0 };
-  const next = pictureTarget(seq, from, heldAt, win, true);
+  const next = pictureTarget(seq, from, heldAt, win, picture);
   if (!next) return true;
-  return ((next.at - spotEdited(seq, from)) * 1000) / rate >= leadMs + HANDOVER_VSYNCS.ROUGH * MARGIN_VSYNC_MS;
+  const margin = picture ? HANDOVER_VSYNCS.ROUGH * MARGIN_VSYNC_MS : 0;
+  return ((next.at - spotEdited(seq, from)) * 1000) / rate >= readyMs + margin;
+}
+
+/** How many of the latest seeks {@link reparkMs} goes by. */
+export const SEEK_SAMPLES = 6;
+
+/** How long (ms) a seek is taken to take before one has been measured. */
+export const SEEK_PRIOR_MS = 2 * MARGIN_VSYNC_MS;
+
+/**
+ * How long (ms) after a jump the element it leaves can wait seeked on what
+ * comes next: with a `picture`, the rest of its wait off screen (it went off
+ * the handover's margin before the jump, a vsync short of
+ * lib/pictureHandover.ts `HIDE_FRAMES`), and its seek — the slowest of the
+ * latest `seeks` (ms each), or {@link SEEK_PRIOR_MS} before any — and as much
+ * longer as the page lately held up its animation frames (the longest of the
+ * latest `intervals` between them past a `vsync`): a page held up seeks it
+ * that much later (a 150 ms hold-up, 133 ms words: the standby never seeked
+ * in time, the word played past its end).
+ */
+export function reparkMs(seeks: readonly number[], vsync: number, picture: boolean, intervals: readonly number[] = []): number {
+  const recent = seeks.slice(-SEEK_SAMPLES);
+  const seek = recent.length ? Math.max(...recent) : SEEK_PRIOR_MS;
+  const held = intervals.length ? Math.max(0, Math.max(...intervals) - vsync) : 0;
+  return (picture ? Math.max(vsync, MARGIN_VSYNC_MS) : 0) + seek + held;
+}
+
+/** How often (ms) a hidden tab steps while the standby is seeked to wait on what's next: its early start is put on the timer once it's there. */
+export const HIDDEN_SEEK_POLL_MS = 10;
+
+/**
+ * How long (ms) before it's due an element still on screen in a hidden
+ * page's last frame is seeked to wait on what comes next
+ * (lib/pictureHandover.ts `mayRepark`): its seek (`readyMs`, from
+ * {@link reparkMs}), the `lead` it's started early by, and a few of the hidden
+ * tab's steps while it seeks ({@link HIDDEN_SEEK_POLL_MS}), so its early start
+ * is on the timer before it's due.
+ */
+export function hiddenReparkMs(readyMs: number, lead: number): number {
+  return readyMs + Math.max(0, lead) + 3 * HIDDEN_SEEK_POLL_MS;
+}
+
+/**
+ * Where (media time) the element playing at `currentTime`, at speed `rate`,
+ * hands playback over to the other at the preview's new speed `next` (the
+ * speed changed while it plays: lib/respeed.ts): `aheadMs` of play from now
+ * — time for the other to wait seeked there, its picture to go on screen and
+ * its clock to start — so long as `roomMs` of play at the new speed is still
+ * left there before `before` (the end of what it plays: whatever plays after
+ * that starts at the new speed anyway). Null where it isn't.
+ */
+export function respeedAt(currentTime: number, rate: number, next: number, aheadMs: number, before: number, roomMs: number): number | null {
+  if (!(rate > 0) || !(next > 0)) return null;
+  const at = currentTime + (aheadMs / 1000) * rate;
+  return before - at >= (roomMs / 1000) * next - 1e-9 ? at : null;
 }
 
 /**
@@ -125,17 +198,20 @@ export const QUIET_VOLUME = 1e-6;
 /** How many of the latest leads {@link prerollLead} takes the median of. */
 export const LEAD_SAMPLES = 9;
 
-/** The most (ms) the edit's drift moves a lead by: one jump makes up for that much of it at most. */
+/**
+ * The most (ms) a jump makes up of what the edit's clock is off its anchor:
+ * the element playing cut short (behind) or heard on past its end (ahead) by
+ * that much at most.
+ */
 export const DRIFT_MAX_MS = 40;
 
 /**
- * How many of the latest drift readings {@link prerollLead} takes the median
- * of, and the fewest it goes by: two fit in a word's piece between cuts
- * (0.15 s), read from {@link SETTLE_MS} after it starts to the next jump's
- * early start.
+ * The most (ms) the edit's clock carries to make up, jump by jump and at
+ * pauses: a start's lead (a piece too short to start early), a seek at a
+ * jump. Further off (the page held up, a hidden tab's timer late), it plays
+ * on from where it is ({@link carried}).
  */
-export const DRIFT_SAMPLES = 8;
-export const DRIFT_READINGS = 2;
+export const CARRY_MAX_MS = 150;
 
 function median(values: readonly number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
@@ -143,37 +219,126 @@ function median(values: readonly number[]): number {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-/** Where the edit's clock stood against the wall clock when its drift started being read: wall ms, edited s, speed. */
+/**
+ * The edit's clock anchored on the wall clock: at wall time `wall` (ms) it
+ * was at edited second `edited`, playing at speed `rate` (the preview's).
+ */
 export interface DriftZero {
   wall: number;
   edited: number;
   rate: number;
 }
 
-/**
- * How far (ms) the edit's clock is behind the wall clock (ahead: negative)
- * at wall time `now` with the playhead at edited second `edited`, since
- * `zero`: at its speed, it should have played the time since.
- */
-export function editDrift(zero: DriftZero, now: number, edited: number): number {
-  return now - zero.wall - ((edited - zero.edited) * 1000) / zero.rate;
+/** The wall time (ms) the edit's clock, anchored at `zero`, plays edited second `edited` at. */
+export function idealAt(zero: DriftZero, edited: number): number {
+  return zero.wall + ((edited - zero.edited) * 1000) / zero.rate;
 }
 
 /**
- * How long (ms) the edit's drift isn't read after its clock changes hands —
- * the element it follows started — once that clock runs: past a start's
- * stutter (~20 ms), well short of a word. Read only 300 ms after each element
- * was played (the one started early for the next jump too), a run of words
- * between cuts was never read, and what each jump's lead was off by added up
- * (22 ms a jump, measured: 0.85× over 27 of them).
+ * How far (ms) the edit's clock is behind its anchor (ahead: negative) at
+ * wall time `now` with the playhead at edited second `edited`: at its speed,
+ * it should have played the time since.
+ */
+export function editDrift(zero: DriftZero, now: number, edited: number): number {
+  return now - idealAt(zero, edited);
+}
+
+/**
+ * The anchor `zero` once the edit gets to edited second `edited` at wall
+ * time `at` (ms): as it was, unless that's more than {@link CARRY_MAX_MS}
+ * off it — then anchored there, the edit playing on from where it is.
+ */
+export function carried(zero: DriftZero, edited: number, at: number): DriftZero {
+  const off = at - idealAt(zero, edited);
+  return Math.abs(off) <= CARRY_MAX_MS ? zero : { ...zero, wall: zero.wall + off };
+}
+
+/**
+ * The anchor `zero` once a played stretch goes round from edited second `to`
+ * back to `from`: the edit's clock goes on as it ran, the stretch's length
+ * on. Kept as it was, every jump after the first round read the edit as that
+ * far behind, and started early by as much as a jump makes up.
+ */
+export function wrapped(zero: DriftZero, to: number, from: number): DriftZero {
+  return { ...zero, wall: zero.wall + ((to - from) * 1000) / zero.rate };
+}
+
+/**
+ * When (wall ms) to start the element that plays on at a stop the element
+ * (or pause) playing gets to at `stopAt` (wall ms, by its own clock): `lead`
+ * before where the edit's anchored clock gets there (`ideal`: {@link idealAt};
+ * null without an anchor: the stop itself), so its clock starts there —
+ * within {@link DRIFT_MAX_MS} of the stop: what the edit is off by is made up
+ * there, that much at most.
+ */
+export function earlyStartAt(stopAt: number, ideal: number | null, lead: number): number {
+  const off = ideal === null ? 0 : Math.max(-DRIFT_MAX_MS, Math.min(DRIFT_MAX_MS, stopAt - ideal));
+  return stopAt - lead - off;
+}
+
+/** An element just played, its clock not yet read running (lib/previewElements.ts `readClock`): when, from where, how fast. */
+export interface StartingClock {
+  at: number;
+  from: number;
+  rate: number;
+}
+
+/**
+ * Wall ms from `now` until the element playing gets to media time `end`: by
+ * its clock (`currentTime`, at speed `rate`) once it runs; while it's
+ * `starting`, from when its clock starts, `lead` ms after it was played —
+ * however its clock reads meanwhile. Played, it stands still until then, and
+ * Chromium's jumps ~20 ms and stands still again as it starts: timed from
+ * that, the next jump's early start came while it hadn't played its piece
+ * yet (a piece of 80 ms not started early was heard for 15–40 ms of it, and
+ * the next one 50 ms early).
+ */
+export function untilMedia(
+  end: number,
+  currentTime: number,
+  rate: number,
+  now: number,
+  starting: StartingClock | null,
+  lead: number
+): number {
+  if (starting && starting.rate > 0) return starting.at + Math.max(0, lead) + ((end - starting.from) * 1000) / starting.rate - now;
+  return ((end - currentTime) * 1000) / rate;
+}
+
+/**
+ * Where a pause entered at wall time `now` (ms) starts its clock: `into`
+ * edited seconds in (where its media ran on past its end before the player
+ * saw it), or, its end due at `idealEnd` (wall ms: where the edit's anchored
+ * clock gets there; null without an anchor), so it ends then — behind,
+ * further in (a pause makes up any of it: its frame held, nothing cut);
+ * ahead, waiting at its start (that long, {@link DRIFT_MAX_MS} at most).
+ * `length`: edited seconds; `rate`: the preview's speed.
+ */
+export function holdEntry(
+  length: number,
+  into: number,
+  now: number,
+  rate: number,
+  idealEnd: number | null
+): { from: number; startedAt: number } {
+  if (idealEnd === null || !(rate > 0)) return { from: into, startedAt: now };
+  const left = ((idealEnd - now) * rate) / 1000;
+  if (left > length) return { from: 0, startedAt: now + Math.min(DRIFT_MAX_MS, ((left - length) * 1000) / rate) };
+  return { from: Math.min(length, length - left), startedAt: now };
+}
+
+/**
+ * How long (ms) the anchor isn't set after the clock the edit follows changes
+ * hands — the element it follows started — once that clock runs: past a
+ * start's stutter (~20 ms).
  */
 export const SETTLE_MS = 40;
 
-/** How long (ms) the edit's drift isn't read after a start no lead has been measured for yet: longer than any. */
+/** How long (ms) it isn't set after a start no lead has been measured for yet: longer than any. */
 const UNMEASURED_SETTLE_MS = 300;
 
 /**
- * When (ms) the edit's drift is read again, its clock changing hands at
+ * When (ms) the edit's clock can be anchored, its clock changing hands at
  * `now`: {@link SETTLE_MS} after the clock it now follows starts — about now
  * for an element started early (`lead` 0), `lead` ms on for one only now
  * played — or {@link UNMEASURED_SETTLE_MS} on where no lead is known (null).
@@ -183,21 +348,15 @@ export function driftSettledAt(now: number, lead: number | null): number {
 }
 
 /**
- * How long (ms) before a jump to start the element that plays after it: the
- * median of its latest measured leads, plus the median of the drift readings
- * (behind: start earlier; ahead: later), at most {@link DRIFT_MAX_MS} of it.
- * `drifts` are those read since the edit's clock last changed hands (the
- * last jump's error in them): without {@link DRIFT_READINGS} of those, none —
- * the jump before has made up for what was read before it. Below 0, after the jump: a
- * clock through Web Audio moves as if it had started before it was played
- * (the graph fills up in a burst), and an edit ahead waits for the wall
- * clock; never more than {@link DRIFT_MAX_MS} after it. 0 (start at the jump,
- * as without a pre-roll) until a lead has been measured.
+ * How long (ms) before a jump an element's clock takes to start: the median
+ * of its latest measured leads. Below 0 (a clock through Web Audio moves as
+ * if it had started before it was played: the graph fills up in a burst),
+ * after the jump — {@link DRIFT_MAX_MS} at most. 0 (start at the jump, as
+ * without a pre-roll) until a lead has been measured.
  */
-export function prerollLead(leads: readonly number[], drifts: readonly number[]): number {
+export function prerollLead(leads: readonly number[]): number {
   if (leads.length === 0) return 0;
-  const drift = drifts.length >= DRIFT_READINGS ? median(drifts.slice(-DRIFT_SAMPLES)) : 0;
-  return Math.max(-DRIFT_MAX_MS, median(leads) + Math.max(-DRIFT_MAX_MS, Math.min(DRIFT_MAX_MS, drift)));
+  return Math.max(-DRIFT_MAX_MS, median(leads));
 }
 
 /**

@@ -24,7 +24,7 @@ type EditorState = ReturnType<typeof useEditorStore.getState>;
  * tone through the pauses the edit adds. The Web Audio graph is only built
  * once the curve does something (see lib/audio/previewGain.ts for why); until
  * then playback is untouched. The preview has two elements
- * (hooks/useSequencePlayer.ts); each gets its own, and only the one showing
+ * (lib/previewPlayer.ts); each gets its own, and only the one showing
  * the edit fades out where its piece ends in a jump or a pause, and plays a
  * pause's room tone.
  *

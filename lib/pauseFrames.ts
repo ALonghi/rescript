@@ -23,7 +23,7 @@ import { memoLast } from "./audio/derived";
 import { ownMoments } from "./captionFrames";
 import { selectEditClock, selectSequence, type EditPlanView, type PlayheadView } from "./editPlan";
 import { exportGrid, exportGridRate, type FrameRate, type VideoExportOptions } from "./exportArgs";
-import { firstSourceFrame, lastSourceFrame } from "./frameGrid";
+import { firstSourceFrame, frameAt, lastSourceFrame, sourceFrameAt, TICKS_PER_SECOND } from "./frameGrid";
 import { pictureEndFor, videoFrameRateFor, type MediaKind } from "./media";
 import { exportLayout, type EditSequence } from "./sequence";
 import { atEditEnd, holdTimes, shownTime, type HeldAt, type Playhead } from "./sequencePlayback";
@@ -75,6 +75,65 @@ export function heldFrames(seq: EditSequence, source: GridSource): Map<number, H
   return held;
 }
 
+/**
+ * The frames the export shows a media piece from and to, and the one at any
+ * point of the edit: what the preview's picture keeps to at a handover
+ * (lib/pictureHandover.ts `frameLimit`, lib/pictureBridge.ts). A frame
+ * belongs to the piece the export shows it in, not to the one its start is
+ * in: a grid frame shows the source frame its sound reaches in the grid
+ * frame's middle (lib/frameGrid.ts), so a range cut 5 ms into a source frame
+ * ends on the one before it, and one starting past a frame's middle starts
+ * on the one after.
+ */
+export interface ExportFrames {
+  /** The grid's rate (the frame numbers' unit). */
+  rate: FrameRate;
+  /** A media piece's first and last source frame in the export, by piece index; null for a hold, or a piece the grid gives no frame (under half a frame). */
+  first(index: number): number | null;
+  last(index: number): number | null;
+  /**
+   * The source frame the export shows on the grid frame a boundary at edited
+   * second `e` starts ("after"), or on the one before it ("before"), in the
+   * media piece there; null in a hold, or past the edit.
+   */
+  around(e: number, side: "before" | "after"): number | null;
+}
+
+/** The frames a video export of `seq` from `source` shows media pieces from and to ({@link ExportFrames}); null for an empty edit. */
+export function exportFrames(seq: EditSequence, source: GridSource): ExportFrames | null {
+  const { ranges, places } = exportLayout(seq);
+  if (ranges.length === 0) return null;
+  const grid = exportGrid(ranges, source);
+  const { pieces } = seq;
+  // Edited second each range's own sound starts at: its first piece's (a copy split in two is one range).
+  const rangeAt = new Map<number, number>();
+  pieces.forEach((piece, i) => {
+    if (piece.kind === "media" && !rangeAt.has(places[i].range)) rangeAt.set(places[i].range, piece.at);
+  });
+  // The source frame media piece `i`'s range shows on the grid frame a boundary at edited second `e` falls on (as the
+  // grid rounds one), or (`back`) on the one before it, kept to the range's own frames.
+  const frameIn = (i: number, e: number, back: 0 | 1): number | null => {
+    const piece = pieces[i];
+    if (piece?.kind !== "media") return null;
+    const s = grid.segments[places[i].range];
+    if (!s || s.frames === 0) return null;
+    const clip = s.frame + s.lead;
+    const ticks = s.at + Math.round((e - (rangeAt.get(places[i].range) ?? piece.at)) * TICKS_PER_SECOND);
+    const k = Math.min(clip + s.frames - 1, Math.max(clip, frameAt(ticks, grid.rate) - back));
+    return sourceFrameAt(grid, s, k - clip);
+  };
+  return {
+    rate: grid.rate,
+    first: (i) => frameIn(i, pieces[i]?.at ?? 0, 0),
+    last: (i) => (pieces[i] ? frameIn(i, pieces[i].at + pieces[i].length, 1) : null),
+    around: (e, side) => {
+      // The piece the boundary ends ("before") or starts ("after").
+      const i = side === "before" ? pieces.findLastIndex((p) => p.at < e - 1e-6) : pieces.findIndex((p) => p.at + p.length > e + 1e-6);
+      return i < 0 ? null : frameIn(i, e, side === "before" ? 1 : 0);
+    },
+  };
+}
+
 /** What these read: the edit, and the media (its file has the frame rate and the picture's end, once read). */
 export type PauseFramesView = EditPlanView & { videoFile: File | null; mediaKind: MediaKind | null; duration: number };
 
@@ -92,6 +151,17 @@ const framesOf = memoLast(
 export function selectHeldFrames(s: PauseFramesView): ReadonlyMap<number, HeldFrame> | null {
   const file = s.videoFile;
   return framesOf(selectSequence(s), s.mediaKind === "video", file ? videoFrameRateFor(file) : null, s.duration, file ? pictureEndFor(file) : null);
+}
+
+const exportFramesOf = memoLast(
+  (seq: EditSequence, video: boolean, frameRate: FrameRate | null, duration: number, pictureEnd: number | null) =>
+    video ? exportFrames(seq, { frameRate, duration: duration > 0 ? duration : Infinity, pictureEnd }) : null
+);
+
+/** The frames the edit's video export shows each media piece from and to ({@link ExportFrames}); null for sound alone. */
+export function selectExportFrames(s: PauseFramesView): ExportFrames | null {
+  const file = s.videoFile;
+  return exportFramesOf(selectSequence(s), s.mediaKind === "video", file ? videoFrameRateFor(file) : null, s.duration, file ? pictureEndFor(file) : null);
 }
 
 /**

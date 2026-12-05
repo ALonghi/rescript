@@ -3,7 +3,7 @@
  * whether it plays and how fast, where the playhead is inside a pause or a
  * copy the edit adds, and a stretch to play (Play Around, Play Range). The
  * playing itself — following the edit's sequence across cuts, copies,
- * pauses and speed — is the preview's player (hooks/useSequencePlayer.ts);
+ * pauses and speed — is the preview's player (lib/previewPlayer.ts);
  * this is the state it and everything else read and set.
  */
 import type { StateCreator } from "zustand";
