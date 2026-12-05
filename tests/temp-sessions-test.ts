@@ -6,10 +6,10 @@
  * Run: bun tests/temp-sessions-test.ts
  */
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { folderTrust, LEGACY_ROOT_NAME, processAlive, sessionPid, staleSessions, tempRootName, tempSessions } from "../electron/tempSessions";
+import { fallbackRootNames, folderTrust, LEGACY_ROOT_NAME, processAlive, sessionPid, staleSessions, tempRootName, tempSessions } from "../electron/tempSessions";
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(msg);
@@ -43,6 +43,12 @@ assert(folderTrust(stat({ link: true, dir: false }), 1000) === "foreign", "a lin
 assert(folderTrust(stat({ dir: false }), 1000) === "foreign", "a file");
 assert(folderTrust(stat({ uid: 0, mode: 0o40777 }), null) === "own", "no uid (Windows): any real folder");
 assert(folderTrust(stat({ link: true, dir: false }), null) === "foreign", "no uid: still not a link");
+
+// The private roots runs make beside a root that isn't theirs (mkdtemp: name, "-", six letters or digits).
+assert(
+  same(fallbackRootNames(["r-1000-aB3dE9", "r-1000", "r-1000-abc", "r-1000-aB3dE9x", "r-1000-aB3d_9", "r-10000-aB3dE9", "x-1000-aB3dE9"], "r-1000"), ["r-1000-aB3dE9"]),
+  "only the root's own mkdtemp siblings"
+);
 
 // What a launch sweeps.
 const alive = (pids: number[]) => (pid: number) => pids.includes(pid);
@@ -118,6 +124,28 @@ try {
     assert(same(readdirSync(target), ["precious", `9-${exited}`]), "the link's target is never swept");
     linked.remove();
     assert(!existsSync(fallback) && lstatSync(link).isSymbolicLink(), "quit removes its own root, not the link");
+    // A crashed run's private root: a later launch takes its stale folder, and the root itself once it's empty and old enough
+    // that no run is about to use it. A running app's private root, or a fresh one, stays.
+    const crashedRun = tempSessions(() => link, () => [], exited);
+    const crashedFolder = dirname(crashedRun.path("render.mp4"));
+    writeFileSync(join(crashedFolder, "render.mp4"), "x");
+    const crashedRoot = dirname(crashedFolder);
+    const runningRun = tempSessions(() => link, () => [], process.ppid);
+    const runningFolder = dirname(runningRun.path("render.mp4"));
+    const freshRoot = mkdtempSync(`${link}-`);
+    const old = new Date(Date.now() - 3_600_000);
+    for (const dir of [crashedRoot, dirname(runningFolder)]) utimesSync(dir, old, old);
+    const later = tempSessions(() => link);
+    later.sweep();
+    assert(!existsSync(crashedRoot), "a crashed run's private root, swept and gone");
+    assert(existsSync(runningFolder), "a running app's private root and folder stay");
+    assert(existsSync(freshRoot), "a private root made just now stays, empty or not");
+    const laterFolder = dirname(later.path("z"));
+    later.sweep();
+    assert(existsSync(laterFolder), "a run's own private root and folder survive its own sweep");
+    later.remove();
+    rmSync(dirname(runningFolder), { recursive: true });
+    rmSync(freshRoot, { recursive: true });
   }
   // A folder that can't be removed doesn't stop the sweep, nor throw.
   if (process.getuid?.() !== 0) {

@@ -18,7 +18,7 @@
  * it under plain Bun.
  */
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, type Stats } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 /** The pid in a session folder's name; null for a name the app doesn't make. */
 export function sessionPid(name: string): number | null {
@@ -107,6 +107,29 @@ function claim(path: string, uid: number | null): boolean {
   }
 }
 
+/** How long a private root (`fallbackRoots`) is left even when empty: a run that just made it is about to put its folder in. */
+const FALLBACK_GRACE_MS = 10 * 60_000;
+
+/**
+ * The private roots runs made beside `root` where it wasn't this user's
+ * (`mkdtemp`: the root's name, "-" and six letters or digits). A crash
+ * leaves them behind like any folder; the sweep takes their stale folders
+ * (and them, once empty), where they're this user's own.
+ */
+export function fallbackRootNames(names: readonly string[], rootName: string): string[] {
+  return names.filter((name) => name.length === rootName.length + 7 && name.startsWith(`${rootName}-`) && /^[A-Za-z0-9]{6}$/.test(name.slice(-6)));
+}
+
+function fallbackRoots(root: string): string[] {
+  const parent = dirname(root);
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- the system's temp folder the app's root is in, never a renderer path
+    return fallbackRootNames(readdirSync(parent), basename(root)).map((name) => join(parent, name));
+  } catch {
+    return [];
+  }
+}
+
 export interface TempSessions {
   /** A new path in this app's folder (made on first use), with this extension. */
   path(name: string): string;
@@ -120,7 +143,8 @@ export interface TempSessions {
  * This app's temp folders under `root`. `alsoSweep` are other roots its
  * earlier versions used: their leftovers are swept by the same rule, a
  * running app's folder spared. Only roots that are this user's own are
- * swept; where `root` isn't, the folder goes in one made for this run alone.
+ * swept; where `root` isn't, the folder goes in one made for this run alone,
+ * which later launches sweep too (`fallbackRootNames`).
  */
 export function tempSessions(
   root: () => string,
@@ -147,17 +171,27 @@ export function tempSessions(
     path: (file) => join(dir(), file),
     sweep: () => {
       const own = root();
-      for (const dir of new Set([own, ...alsoSweep()])) {
+      const current = fallback ?? own;
+      const fallbacks = fallbackRoots(own);
+      for (const dir of new Set([own, ...fallbacks, ...alsoSweep()])) {
         let entries: string[];
+        let changed: number;
         try {
           // eslint-disable-next-line security/detect-non-literal-fs-filename -- the app's own temp roots, never a renderer path
-          if (folderTrust(lstatSync(dir), uid) === "foreign") continue;
+          const st = lstatSync(dir);
+          if (folderTrust(st, uid) === "foreign") continue;
+          changed = st.mtimeMs;
           // eslint-disable-next-line security/detect-non-literal-fs-filename -- as above
           entries = readdirSync(dir);
         } catch {
           continue;
         }
-        for (const stale of staleSessions(entries, dir === own ? name : null, pid, alive)) removeQuietly(join(dir, stale));
+        const stale = staleSessions(entries, dir === current ? name : null, pid, alive);
+        for (const entry of stale) removeQuietly(join(dir, entry));
+        // A crashed run's private root, left empty: gone too (this run's own holds its folder, never stale). Not one
+        // made in the last minutes, which a run starting now may be about to put its folder in.
+        const spent = fallbacks.includes(dir) && stale.length === entries.length && Date.now() - changed > FALLBACK_GRACE_MS;
+        if (spent) removeQuietly(dir);
       }
     },
     remove: () => {
