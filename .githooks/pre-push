@@ -7,10 +7,12 @@
 #    git passes the refs being pushed on stdin; check-files.mjs reads them.
 # 2. Dependency audit (`bun audit`, high/critical; scripts/audit-deps.mjs).
 #    Needs the network; offline it warns and lets the push through.
-# 3. Typecheck, then build the web app and the Electron main/preload bundles,
-#    so a change that doesn't typecheck or build never reaches the remote (the
-#    build skips Next's own, slower type pass; see next.config.ts).
+# 3. check:build — both typechecks, the web app build (after the web
+#    typecheck) and the Electron main/preload bundles, in parallel
+#    (scripts/check.mjs --build), so a change that doesn't typecheck or
+#    build never reaches the remote (the web build skips Next's own, slower
+#    type pass; see next.config.ts).
 set -e
 bun scripts/check-files.mjs --push
 bun run --silent check:audit
-exec bun run check:build
+exec bun run --silent check:build

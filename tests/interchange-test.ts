@@ -531,13 +531,17 @@ function edit(keepRanges: HeldRange[], frameRate: TimelineFrameRate, duration: n
   const keepRanges: HeldRange[] = Array.from({ length: 5000 }, (_, i) => ({ start: i * 0.2, end: i * 0.2 + 0.15, ...(i % 3 === 0 ? { rate: 1.5 } : {}), ...(i % 7 === 0 ? { holdAfter: { seconds: 0.2 } } : {}) }));
   const options: TimelineExportOptions = { ...edit(keepRanges, "30", 1000), markers: Array.from({ length: 1000 }, (_, i) => ({ start: i * 0.7, name: `Chapter ${i + 1}` })) };
   for (const format of ["fcpx", "premiere"] as const) {
-    const t0 = performance.now();
+    // A guard against the quadratic marker search (107 s for FCPXML before), not a benchmark: bun run check runs
+    // the heavy export tests beside this one, and on a loaded machine Premiere's ~1 s alone becomes 4.5 s of wall
+    // time and 5.3 s of CPU. CPU time, with room for that.
+    const t0 = process.cpuUsage();
     const xml = serializeTimelineXml(options, format);
-    const ms = performance.now() - t0;
+    const used = process.cpuUsage(t0);
+    const ms = (used.user + used.system) / 1000;
     eq((xml.match(/<chapter-marker |<marker>/g) ?? []).length, 1000, `${format}: every marker`);
-    // Every element's markers found once, not each marker looked for in every element (107 s for FCPXML before).
-    assert(ms < 5000, `${format}: 5000 clips and 1000 markers in ${ms.toFixed(0)} ms`);
-    console.log(`5000 clips, 1000 markers: ${format} in ${ms.toFixed(0)} ms`);
+    // Every element's markers found once, not each marker looked for in every element.
+    assert(ms < 30_000, `${format}: 5000 clips and 1000 markers in ${ms.toFixed(0)} ms of CPU`);
+    console.log(`5000 clips, 1000 markers: ${format} in ${ms.toFixed(0)} ms of CPU`);
   }
 }
 

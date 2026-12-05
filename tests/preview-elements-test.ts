@@ -165,32 +165,35 @@ const drawn = (c: Canvas): number => c.drawn;
   // The store plays A seeking (a stopped preview waits on the export's frame; playback goes on from the playhead's own
   // time). Its clock is read from when the seek's done (its 'seeked' at 1100), not given up: given up, a run of pieces
   // too short to measure one in got no lead, and stood still a whole lead at every jump.
+  // Times from `o` on: `play` stamps its start with the real clock, so the steps' made-up times have to come after
+  // it however long this process has run (from a fixed 1000 they didn't, on a loaded machine).
+  const o = performance.now() + 10_000;
   const { p, a } = player();
   a.currentTime = 2;
   a.seeking = true;
   a.paused = true;
   play(p, a as unknown as HTMLMediaElement);
-  for (let t = 1000; t <= 1090; t += 16) readClock(p, t);
+  for (let t = o + 1000; t <= o + 1090; t += 16) readClock(p, t);
   assert(p.starting !== null && p.leads.length === 0, "seeking: still read, nothing yet");
   a.seeking = false;
-  p.seekedAt[0] = 1100;
+  p.seekedAt[0] = o + 1100;
   // Its clock runs from 1160 (a 60 ms lead after the seek).
-  for (let t = 1104; t <= 1500; t += 16) {
-    a.currentTime = 2 + Math.max(0, t - 1160) / 1000;
+  for (let t = o + 1104; t <= o + 1500; t += 16) {
+    a.currentTime = 2 + Math.max(0, t - (o + 1160)) / 1000;
     readClock(p, t);
   }
   assert(now(p).leads.length === 1 && Math.abs(p.leads[0] - 60) < 1, `a 60 ms lead from the seek's end (${p.leads})`);
   // Its 'seeked' not in yet when a step first sees it done (the event comes after `seeking` goes false): not the seek
   // before's time (the whole seek read as lead), but between the steps either side of its end.
   const q = player();
-  q.p.seekedAt[0] = 500;
+  q.p.seekedAt[0] = o + 500;
   q.a.currentTime = 2;
   q.a.seeking = true;
   play(q.p, q.a as unknown as HTMLMediaElement);
-  for (let t = 1000; t <= 1288; t += 16) readClock(q.p, t);
+  for (let t = o + 1000; t <= o + 1288; t += 16) readClock(q.p, t);
   q.a.seeking = false;
-  for (let t = 1304; t <= 1700; t += 16) {
-    q.a.currentTime = 2 + Math.max(0, t - 1356) / 1000;
+  for (let t = o + 1304; t <= o + 1700; t += 16) {
+    q.a.currentTime = 2 + Math.max(0, t - (o + 1356)) / 1000;
     readClock(q.p, t);
   }
   assert(q.p.leads.length === 1 && Math.abs(q.p.leads[0] - 60) <= 9, `the seek's end between steps: ~60 ms (${q.p.leads})`);
