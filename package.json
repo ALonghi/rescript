@@ -40,7 +40,7 @@
     "test:ffmpeg": "bun tests/sequence-export-test.ts && bun tests/vfr-export-test.ts && bun tests/ffmpeg-watchdog-test.ts && bun tests/ffmpeg-core-test.ts && bun tests/export-args-test.ts && bun tests/export-progress-test.ts && bun tests/export-rules-test.ts && bun tests/modal-focus-test.ts && bun tests/webm-export-test.ts && bun tests/native-ffmpeg-test.ts && bun tests/pause-export-test.ts && bun tests/coarse-timebase-export-test.ts",
     "test:audio": "bun tests/audio-leveling-test.ts && bun tests/audio-curve-test.ts && bun tests/audio-store-test.ts && bun tests/audio-export-test.ts && bun tests/audio-ui-test.ts",
     "test:audio-cleanup": "bun tests/pause-noise-test.ts && bun tests/channel-scan-test.ts && bun tests/cleanup-graph-test.ts && bun tests/cleanup-export-test.ts && bun tests/preview-render-test.ts && bun tests/cleanup-store-test.ts && bun tests/audio-cleanup-ui-test.ts",
-    "test:security": "bun tests/parse-transcript-test.ts && bun tests/sentry-scrub-test.ts && bun tests/sentry-optout-test.ts && bun tests/electron-security-test.ts && bun tests/electron-menu-test.ts && bun tests/clip-menu-test.ts && bun tests/temp-sessions-test.ts && bun tests/electron-panels-test.ts",
+    "test:security": "bun tests/parse-transcript-test.ts && bun tests/sentry-scrub-test.ts && bun tests/sentry-optout-test.ts && bun tests/electron-security-test.ts && bun tests/electron-menu-test.ts && bun tests/clip-menu-test.ts && bun tests/temp-sessions-test.ts && bun tests/temp-sessions-faults-test.ts && bun tests/electron-panels-test.ts",
     "postinstall": "bun scripts/copy-assets.mjs && bun scripts/install-hooks.mjs",
     "build:electron": "bun scripts/build-electron.mjs",
     "fetch:ffmpeg": "bun scripts/fetch-ffmpeg.mjs",

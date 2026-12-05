@@ -92,11 +92,31 @@ export function folderTrust(st: Pick<Stats, "uid" | "mode" | "isDirectory" | "is
   return (st.mode & 0o077) === 0 ? "own" : "loose";
 }
 
-/** Make `path` a private folder of this user's (made 0700, or tightened to it); false where it's someone else's or a link. */
-function claim(path: string, uid: number | null): boolean {
+/** Whether `path` is a folder of this user's now (not gone, not a link, not someone else's). */
+function isOwn(path: string, uid: number | null): boolean {
   try {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- the app's own temp root or a folder it named, never a renderer path
-    mkdirSync(path, { recursive: true, mode: 0o700 });
+    return folderTrust(lstatSync(path), uid) !== "foreign";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Make `path` a private folder of this user's (made 0700, or tightened to
+ * it); false where it's someone else's or a link. `recursive` makes its
+ * parents too: only for the shared root, whose parent is the system's temp
+ * folder. A folder inside a root is made alone, so a root that has gone is
+ * never made again under the same name (by then it may be someone else's).
+ */
+function claim(path: string, uid: number | null, recursive: boolean): boolean {
+  try {
+    try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- the app's own temp root or a folder it named, never a renderer path
+      mkdirSync(path, { recursive, mode: 0o700 });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") return false;
+    }
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- as above
     const trust = folderTrust(lstatSync(path), uid);
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- as above
@@ -159,11 +179,21 @@ export function tempSessions(
   const made = new Set<string>();
   const dir = (): string => {
     name ??= `${Date.now()}-${pid}`;
-    if (!fallback && !claim(root(), uid)) {
+    // A private root that has gone (another launch swept it, a temp cleaner) or isn't this user's any more: never
+    // written in again, nor made again under its name; a fresh one instead.
+    if (fallback && !isOwn(fallback, uid)) fallback = null;
+    let fresh = false;
+    if (!fallback && !claim(root(), uid, true)) {
       fallback = mkdtempSync(`${root()}-`);
+      fresh = true;
     }
     const path = join(fallback ?? root(), name);
-    if (!claim(path, uid)) throw new Error(`The temp folder ${path} isn't this app's own.`);
+    if (!claim(path, uid, false)) {
+      // A private root made just now with no folder in it would sit empty, for a later launch to sweep: not kept.
+      if (fresh && fallback) removeQuietly(fallback);
+      if (fresh) fallback = null;
+      throw new Error(`The temp folder ${path} isn't this app's own.`);
+    }
     made.add(path);
     return path;
   };
@@ -195,8 +225,10 @@ export function tempSessions(
       }
     },
     remove: () => {
-      for (const path of made) removeQuietly(path);
-      if (fallback) removeQuietly(fallback);
+      // Only where the folder's root is still this user's: a root that went and came back as someone else's (or a
+      // link) isn't removed through.
+      for (const path of made) if (isOwn(dirname(path), uid)) removeQuietly(path);
+      if (fallback && isOwn(fallback, uid)) removeQuietly(fallback);
     },
   };
 }
