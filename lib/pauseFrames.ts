@@ -23,10 +23,10 @@ import { memoLast } from "./audio/derived";
 import { ownMoments } from "./captionFrames";
 import { selectEditClock, selectSequence, type EditPlanView, type PlayheadView } from "./editPlan";
 import { exportGrid, exportGridRate, type FrameRate, type VideoExportOptions } from "./exportArgs";
-import { firstSourceFrame, frameAt, lastSourceFrame, sourceFrameAt, TICKS_PER_SECOND } from "./frameGrid";
+import { firstSourceFrame, frameAt, lastSourceFrame, sourceFrameAt, TICKS_PER_SECOND, type FrameGrid, type GridSegment } from "./frameGrid";
 import { pictureEndFor, videoFrameRateFor, type MediaKind } from "./media";
 import { exportLayout, type EditSequence } from "./sequence";
-import { atEditEnd, holdTimes, shownTime, type HeldAt, type Playhead } from "./sequencePlayback";
+import { holdTimes, locate, shownTime, type HeldAt, type Playhead } from "./sequencePlayback";
 
 /** The frame a pause holds. */
 export interface HeldFrame {
@@ -75,15 +75,30 @@ export function heldFrames(seq: EditSequence, source: GridSource): Map<number, H
   return held;
 }
 
+/** The frame the export shows at a point of the edit ({@link ExportFrames} `at`). */
+export interface ShownFrame extends HeldFrame {
+  /** Edited seconds from that point to the end of the export's frame there: how much longer the export shows it. */
+  left: number;
+  /** Whether it's one of the piece's own range's frames there (not a pause's held frame, nor another range's). */
+  own: boolean;
+}
+
 /**
  * The frames the export shows a media piece from and to, and the one at any
  * point of the edit: what the preview's picture keeps to at a handover
- * (lib/pictureHandover.ts `frameLimit`, lib/pictureBridge.ts). A frame
- * belongs to the piece the export shows it in, not to the one its start is
- * in: a grid frame shows the source frame its sound reaches in the grid
- * frame's middle (lib/frameGrid.ts), so a range cut 5 ms into a source frame
- * ends on the one before it, and one starting past a frame's middle starts
- * on the one after.
+ * (lib/pictureHandover.ts `frameLimit`, lib/pictureBridge.ts), and what a
+ * stopped preview shows (lib/stoppedFrame.ts). A frame belongs to the piece
+ * the export shows it in, not to the one its start is in: a grid frame shows
+ * the source frame its sound reaches in the grid frame's middle
+ * (lib/frameGrid.ts), so a range cut 5 ms into a source frame ends on the
+ * one before it, and one starting past a frame's middle starts on the one
+ * after.
+ *
+ * A point of the edit is placed where the render plays it: in a range, where
+ * the render plays its source time (cut times to the millisecond, a sped
+ * range's length to a tenth of one); in a pause, as far into the pause as the
+ * render's. A range's own ends are the grid's: its first and last frames are
+ * its segment's, however its exact length rounds.
  */
 export interface ExportFrames {
   /** The grid's rate (the frame numbers' unit). */
@@ -97,6 +112,28 @@ export interface ExportFrames {
    * media piece there; null in a hold, or past the edit.
    */
   around(e: number, side: "before" | "after"): number | null;
+  /**
+   * The frame the export shows at edited seconds `offset` into piece `index`:
+   * on the grid frame whose interval holds that point — which can be a frame
+   * of the piece before, or the one a pause holds, where the boundary there
+   * rounded to the frame after — its middle, its caption's moment, and how
+   * much longer it shows. The edit's last past its end; null for a piece the
+   * edit hasn't, or an export of no frames.
+   */
+  at(index: number, offset: number): ShownFrame | null;
+}
+
+/** The segment of `grid` that renders grid frame `frame`: the last starting at or before it (one taking no frames starts where the next does). */
+function segmentAt(grid: FrameGrid, frame: number): GridSegment {
+  const { segments } = grid;
+  let lo = 0;
+  let hi = segments.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (segments[mid].frame <= frame) lo = mid;
+    else hi = mid - 1;
+  }
+  return segments[lo];
 }
 
 /** The frames a video export of `seq` from `source` shows media pieces from and to ({@link ExportFrames}); null for an empty edit. */
@@ -104,32 +141,81 @@ export function exportFrames(seq: EditSequence, source: GridSource): ExportFrame
   const { ranges, places } = exportLayout(seq);
   if (ranges.length === 0) return null;
   const grid = exportGrid(ranges, source);
+  const moment = ownMoments(grid, ranges);
   const { pieces } = seq;
-  // Edited second each range's own sound starts at: its first piece's (a copy split in two is one range).
-  const rangeAt = new Map<number, number>();
+  const { num, den } = grid.rate;
+  // Each range's first and last media piece (a copy split in two is one range), and where its run of pauses after it
+  // starts on the edit: the end of its last piece.
+  const firstOf = new Map<number, number>();
+  const lastOf = new Map<number, number>();
   pieces.forEach((piece, i) => {
-    if (piece.kind === "media" && !rangeAt.has(places[i].range)) rangeAt.set(places[i].range, piece.at);
+    if (piece.kind !== "media") return;
+    const r = places[i].range;
+    if (!firstOf.has(r)) firstOf.set(r, i);
+    lastOf.set(r, i);
   });
-  // The source frame media piece `i`'s range shows on the grid frame a boundary at edited second `e` falls on (as the
-  // grid rounds one), or (`back`) on the one before it, kept to the range's own frames.
-  const frameIn = (i: number, e: number, back: 0 | 1): number | null => {
+  /**
+   * Where (in the render's ticks, lib/frameGrid.ts `TICKS_PER_SECOND`; not rounded to one) the render plays
+   * `offset` edited seconds into piece `i`.
+   */
+  const ticksAt = (i: number, offset: number): number | null => {
+    const piece = pieces[i];
+    const place = places[i];
+    const s = piece && place ? grid.segments[place.range] : undefined;
+    if (!piece || !s) return null;
+    if (piece.kind === "hold") {
+      // A pause opening the edit: as far into the render's; a run after a range: from where the range ends.
+      if (place.held === "first") return Math.min(s.at, Math.max(0, (piece.at + offset) * TICKS_PER_SECOND));
+      const last = pieces[lastOf.get(place.range) ?? -1];
+      const from = last ? last.at + last.length : piece.at;
+      const end = s.at + s.timing.ticks;
+      const into = (piece.at + offset - from) * TICKS_PER_SECOND;
+      return end + Math.min(s.timing.afterMs * (TICKS_PER_SECOND / 1000), Math.max(0, into));
+    }
+    // A range's own ends: the grid's. Inside it: where the render plays the source time there.
+    if (offset <= 0 && firstOf.get(place.range) === i) return s.at;
+    if (offset >= piece.length && lastOf.get(place.range) === i) return s.at + s.timing.ticks;
+    const source = piece.start + Math.min(Math.max(0, offset), piece.length) * piece.rate;
+    const ticks = s.at + ((source * 1000 - s.timing.startMs) * (TICKS_PER_SECOND / 1000) * s.speed.q) / s.speed.p;
+    return Math.min(s.at + s.timing.ticks, Math.max(s.at, ticks));
+  };
+  // The source frame media piece `i`'s range shows on the grid frame a boundary `offset` into it falls on (as the
+  // grid rounds one, from the tick it's on), or (`back`) on the one before it, kept to the range's own frames.
+  const frameIn = (i: number, offset: number, back: 0 | 1): number | null => {
     const piece = pieces[i];
     if (piece?.kind !== "media") return null;
     const s = grid.segments[places[i].range];
-    if (!s || s.frames === 0) return null;
+    const ticks = ticksAt(i, offset);
+    if (!s || s.frames === 0 || ticks === null) return null;
     const clip = s.frame + s.lead;
-    const ticks = s.at + Math.round((e - (rangeAt.get(places[i].range) ?? piece.at)) * TICKS_PER_SECOND);
-    const k = Math.min(clip + s.frames - 1, Math.max(clip, frameAt(ticks, grid.rate) - back));
+    const k = Math.min(clip + s.frames - 1, Math.max(clip, frameAt(Math.round(ticks), grid.rate) - back));
     return sourceFrameAt(grid, s, k - clip);
   };
   return {
     rate: grid.rate,
-    first: (i) => frameIn(i, pieces[i]?.at ?? 0, 0),
-    last: (i) => (pieces[i] ? frameIn(i, pieces[i].at + pieces[i].length, 1) : null),
+    first: (i) => frameIn(i, 0, 0),
+    last: (i) => (pieces[i] ? frameIn(i, pieces[i].length, 1) : null),
     around: (e, side) => {
       // The piece the boundary ends ("before") or starts ("after").
       const i = side === "before" ? pieces.findLastIndex((p) => p.at < e - 1e-6) : pieces.findIndex((p) => p.at + p.length > e + 1e-6);
-      return i < 0 ? null : frameIn(i, e, side === "before" ? 1 : 0);
+      return i < 0 ? null : frameIn(i, e - pieces[i].at, side === "before" ? 1 : 0);
+    },
+    at: (index, offset) => {
+      const ticks = ticksAt(index, offset);
+      if (ticks === null || grid.frames === 0) return null;
+      // The grid frame whose interval [k, k + 1) frames holds the render's time there (a frame's start its own, to
+      // within a float's noise), the last past the edit's end.
+      const k = Math.min(grid.frames - 1, Math.floor((ticks * num) / (den * TICKS_PER_SECOND) + 1e-9));
+      const s = segmentAt(grid, k);
+      const j = k - s.frame - s.lead;
+      const frame = j < 0 ? firstSourceFrame(grid, s) : j >= s.frames ? lastSourceFrame(grid, s) : sourceFrameAt(grid, s, j);
+      return {
+        frame,
+        time: ((2 * frame + 1) * den) / (2 * num),
+        moment: moment(s.range, j),
+        left: Math.max(0, ((k + 1) * den) / num - ticks / TICKS_PER_SECOND),
+        own: pieces[index].kind === "media" && s.range === places[index].range && j >= 0 && j < s.frames,
+      };
     },
   };
 }
@@ -189,22 +275,20 @@ export function selectShownTime(s: PauseFramesView & PlayheadView, head: Playhea
 
 /**
  * Where the frame on screen is on the edited timeline — what burned-in
- * captions are shown by. On the media, in a range or a copy, the playhead's
- * own place. Through a pause, the frame it holds, caption and all, as the
- * export burns it: the moment that frame's middle plays in the range it's
- * from, the same for each pause of a run (they play back to back on that one
- * frame). At the edit's end, its last frame's, as the export's last frame
- * burns it. Sound alone, which has no frame, the playhead's own place.
+ * captions are shown by: the moment the export's frame at the playhead burns
+ * its caption from (lib/captionFrames.ts), as the export does, playing or
+ * stopped (a stopped preview shows that frame: lib/stoppedFrame.ts) —
+ * through a pause, the frame it holds, the same for each pause of a run; at
+ * the edit's end, its last frame's. Sound alone, which has no frame, the
+ * playhead's own place.
  */
 export function selectFrameEdited(s: PauseFramesView & PlayheadView): number {
   const clock = selectEditClock(s);
-  const at = s.insertPlayhead;
-  // At the edit's end, its last frame (lib/sequencePlayback.ts `shownTime`), and that frame's caption.
   const seq = selectSequence(s);
-  const end = atEditEnd(seq, s) ? selectHeldFrames(s)?.get(seq.pieces.length) : undefined;
-  if (end) return end.moment;
-  if (!at) return clock.toEdited(s.currentTime, "after");
-  const index = seq.pieces.findIndex((p) => p.kind === "hold" && p.insertion.id === at.id);
-  const held = index >= 0 ? selectHeldFrames(s)?.get(index) : undefined;
-  return held ? held.moment : (clock.atInsertion(at.id, at.offset) ?? clock.toEdited(s.currentTime, "after"));
+  const frames = selectExportFrames(s);
+  const spot = frames ? locate(seq, s, clock) : null;
+  const shown = spot && frames ? frames.at(spot.index, spot.offset) : null;
+  if (shown) return shown.moment;
+  const at = s.insertPlayhead;
+  return (at ? clock.atInsertion(at.id, at.offset) : null) ?? clock.toEdited(s.currentTime, "after");
 }

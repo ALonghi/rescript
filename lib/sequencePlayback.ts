@@ -47,28 +47,35 @@ const STOPPED_EPS = 0.005;
 /**
  * While playback is stopped, what the element showing the edit does about
  * the store's playhead `head`, the element being at media time `el` and
- * `want` the time that shows the playhead ({@link shownTime}). `written` is
- * the playhead the player last wrote or followed: null when it hasn't yet,
- * as with an element just mounted, which is at 0.
+ * `want` the time it waits on for that playhead (lib/stoppedFrame.ts: the
+ * export's frame there). `written` is the playhead the player last wrote or
+ * followed: null when it hasn't yet, as with an element just mounted, which
+ * is at 0. `rested`: the media time the player last left the element on,
+ * stopped (null since it played). `own`: the playhead is on the recording's
+ * own track, where the element's time is a playhead — not inside a pause or
+ * a copy, nor at the edit's end, on its last frame (lib/sequencePlayback.ts
+ * `atEditEnd`).
  * - "follow": seek the element to `want`. A playhead the element hasn't
- *   shown yet; one the store moved without seeking it (an edit or an undo
- *   took away the copy it was in); and one whose frame is the playhead's to
- *   say, not its own time: inside a pause or a copy, or at the edit's end,
- *   on its last frame (an edit can change the frame a pause holds, or the
- *   edit's last, without moving the playhead).
- * - "mirror": the element was moved by something else (a seek on it): the
- *   store's playhead goes there.
- * - "stay": it shows the playhead, or is still seeking.
+ *   shown yet; one the store moved (a seek, an undo, an edit taking away the
+ *   copy it was in: the store moves the playhead, the player the element);
+ *   one whose frame is the playhead's to say, not the element's (inside a
+ *   pause or a copy, at the edit's end); and one whose frame moved under it
+ *   (an edit, the media's frame rate read), the element where it was left.
+ * - "mirror": the element moved by itself — playback stopped there, or a seek
+ *   on it from elsewhere: the store's playhead goes there.
+ * - "stay": it waits where it should, or is still seeking.
  */
 export function stoppedSync(
   head: Playhead,
   written: Playhead | null,
   el: { currentTime: number; seeking: boolean },
-  want: number
+  want: number,
+  own: boolean,
+  rested: number | null
 ): "follow" | "mirror" | "stay" {
   if (el.seeking || Math.abs(want - el.currentTime) <= STOPPED_EPS) return "stay";
-  const derived = Boolean(head.insertPlayhead) || Math.abs(want - head.currentTime) > STOPPED_EPS;
-  if (written === null || !samePlayhead(head, written) || derived) return "follow";
+  if (written === null || !samePlayhead(head, written) || !own) return "follow";
+  if (rested !== null && Math.abs(el.currentTime - rested) <= STOPPED_EPS) return "follow";
   return "mirror";
 }
 
@@ -258,10 +265,12 @@ export function atEditEnd(seq: EditSequence, head: Playhead): boolean {
 }
 
 /**
- * The media time the element shows for playhead `head`: inside a pause,
- * where it waits through it (`heldAt`); at the edit's end, on its last frame
- * (`heldAt` past the last piece) — the frame at the end itself is the first
- * one after it, cut; else the playhead's own.
+ * The media time the element is on, playing, for playhead `head` — and what
+ * playback goes on from there: inside a pause, where it waits through it
+ * (`heldAt`); at the edit's end, on its last frame (`heldAt` past the last
+ * piece) — the frame at the end itself is the first one after it, cut; else
+ * the playhead's own, where its sound is. Stopped, the element waits on the
+ * export's frame there (lib/stoppedFrame.ts), which can be another.
  */
 export function shownTime(seq: EditSequence, head: Playhead, heldAt: HeldAt): number {
   const inside = head.insertPlayhead;

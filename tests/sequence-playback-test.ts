@@ -10,7 +10,9 @@
  * export fades it (lib/audio/previewCleanup.ts), where the playhead goes
  * when an edit or an undo changes the pause or copy it's in, and, stopped,
  * whether the element follows the playhead or the playhead the element; and
- * that a seek lands on the frame holding its time.
+ * that a seek playback goes on from lands on the frame holding its time
+ * (stopped, the element waits on the export's frame instead:
+ * tests/stopped-frame-test.ts).
  * Run: bun tests/sequence-playback-test.ts
  */
 import { fillLevels, HOLD_RAMP_S, holdEnd } from "../lib/audio/previewCleanup";
@@ -138,26 +140,35 @@ eq(
   const el = (currentTime: number, seeking = false) => ({ currentTime, seeking });
   const onRecording = at(5);
   const inPause = at(2, { id: 1, offset: 0.4 });
-  eq(stoppedSync(onRecording, onRecording, el(5), 5), "stay", "showing it: nothing to do");
-  eq(stoppedSync(onRecording, onRecording, el(5.004), 5), "stay", "within a seek's rounding");
-  eq(stoppedSync(onRecording, at(3), el(3), 5), "follow", "moved by the store, the element not: it follows");
-  eq(stoppedSync(onRecording, onRecording, el(7), 5), "mirror", "the element moved by something else: the store takes its time");
-  eq(stoppedSync(onRecording, at(3), el(3, true), 5), "stay", "still seeking: wait for it");
+  // On the recording (`own`), where the player last left the element (`rested`): 5, or nowhere yet (it played).
+  eq(stoppedSync(onRecording, onRecording, el(5), 5, true, 5), "stay", "showing it: nothing to do");
+  eq(stoppedSync(onRecording, onRecording, el(5.004), 5, true, 5), "stay", "within a seek's rounding");
+  eq(stoppedSync(onRecording, at(3), el(3), 5, true, 3), "follow", "moved by the store, the element not: it follows");
+  eq(stoppedSync(onRecording, onRecording, el(7), 5, true, 5), "mirror", "the element moved by something else: the store takes its time");
+  eq(stoppedSync(onRecording, onRecording, el(5.02), 5, true, null), "mirror", "playback just stopped there: the store takes its time");
+  eq(stoppedSync(onRecording, at(3), el(3, true), 5, true, 3), "stay", "still seeking: wait for it");
+  // The element waits on the export's frame, not the playhead's own time (lib/stoppedFrame.ts): the playhead at 5.02
+  // shows frame 151 at 30 fps, waited on at its middle, 5.0167. Left there, it isn't a time to take: the store keeps
+  // the playhead's own.
+  const own = at(5.02);
+  eq(stoppedSync(own, own, el(5.0167), 5.0167, true, 5.0167), "stay", "on the export's frame: nothing to do");
+  // Its frame moved under it (an edit, the media's frame rate read), the element where it was left: it follows.
+  eq(stoppedSync(own, own, el(5.0167), 5.05, true, 5.0167), "follow", "the frame moved, the element where it was left: onto it");
   // Inside a pause the frame is the playhead's to say: the element follows it, even with the playhead unmoved
   // (an edit changed the frame it holds), and never takes it out of the pause.
-  eq(stoppedSync(inPause, inPause, el(1.9833), 1.95), "follow", "in a pause, the element elsewhere: back on its frame");
-  eq(stoppedSync(inPause, inPause, el(1.95), 1.95), "stay", "on its frame: nothing to do");
-  eq(stoppedSync(at(6.5, { id: 2, offset: 0.5 }), at(6.5, { id: 2, offset: 0.5 }), el(9), 6.5), "follow", "in a copy too");
+  eq(stoppedSync(inPause, inPause, el(1.9833), 1.95, false, null), "follow", "in a pause, the element elsewhere: back on its frame");
+  eq(stoppedSync(inPause, inPause, el(1.95), 1.95, false, 1.95), "stay", "on its frame: nothing to do");
+  eq(stoppedSync(at(6.5, { id: 2, offset: 0.5 }), at(6.5, { id: 2, offset: 0.5 }), el(9), 6.5, false, null), "follow", "in a copy too");
   // At the edit's end the element shows its last frame, not the playhead's own time: an edit before it can change
   // that frame without moving the playhead (the review's 26.99 s end, its last frame from 26.9833 to 26.95): follow,
   // never pull the playhead off the end.
   const atEnd = at(26.99);
-  eq(stoppedSync(atEnd, atEnd, el(26.9833), 26.95), "follow", "at the end, the last frame changed: onto the new one");
-  eq(stoppedSync(atEnd, atEnd, el(26.95), 26.95), "stay", "on it: nothing to do");
+  eq(stoppedSync(atEnd, atEnd, el(26.9833), 26.95, false, 26.9833), "follow", "at the end, the last frame changed: onto the new one");
+  eq(stoppedSync(atEnd, atEnd, el(26.95), 26.95, false, 26.95), "stay", "on it: nothing to do");
   // An element just mounted (the preview mounted again) is at 0: it goes to the playhead, not the playhead to 0.
-  eq(stoppedSync(onRecording, null, el(0), 5), "follow", "a new element follows the playhead");
-  eq(stoppedSync(inPause, null, el(0), 1.95), "follow", "in a pause too, onto its frame");
-  eq(stoppedSync(at(0), null, el(0), 0), "stay", "at the start already: nothing to do");
+  eq(stoppedSync(onRecording, null, el(0), 5, true, null), "follow", "a new element follows the playhead");
+  eq(stoppedSync(inPause, null, el(0), 1.95, false, null), "follow", "in a pause too, onto its frame");
+  eq(stoppedSync(at(0), null, el(0), 0, true, null), "stay", "at the start already: nothing to do");
   assert(samePlayhead(inPause, at(2 + 1e-7, { id: 1, offset: 0.4 + 1e-7 })), "the same playhead to a microsecond");
   assert(!samePlayhead(inPause, at(2, { id: 1, offset: 0.5 })) && !samePlayhead(inPause, at(2)), "another offset, or out of the pause: moved");
   console.log("stopped: ok");
@@ -374,7 +385,7 @@ eq(
   console.log("entering playback: ok");
 }
 
-// --- seeks land on the frame holding their time ---------------------------------------------------
+// --- a seek playback goes on from lands on the frame holding its time --------------------------------
 {
   // A browser truncates a seek to microseconds; frames' times are rounded. Frame 234 at 30 fps starts at
   // 7.8 s: its time in microseconds rounds to 7800000, while 7.8 seeks to 7799999 (the double's below it).

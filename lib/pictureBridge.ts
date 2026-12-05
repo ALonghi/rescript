@@ -38,6 +38,8 @@ export interface PictureBridge {
   /** The frame the canvas holds, of which media, at which rate; and the one being fetched. */
   held: BridgeFrame | null;
   wanted: BridgeFrame | null;
+  /** The next handover's frame, to go on the canvas while it's on screen as soon as the still element has it (`overBridge`). */
+  over: BridgeFrame | null;
   /** On screen: the canvas over both videos. */
   on: boolean;
   /** Its show scheduled on the compositor: when (ms), for which element's picture, and the animation that does it. */
@@ -53,7 +55,7 @@ export interface BridgeFrame {
 }
 
 export function pictureBridge(): PictureBridge {
-  return { canvas: null, snap: null, held: null, wanted: null, on: false, scheduled: null };
+  return { canvas: null, snap: null, held: null, wanted: null, over: null, on: false, scheduled: null };
 }
 
 const same = (a: BridgeFrame | null, b: BridgeFrame | null) =>
@@ -139,16 +141,22 @@ export function shownByItself(b: PictureBridge, now: number): { slot: 0 | 1; at:
   return s && now >= s.at ? { slot: s.slot, at: s.at } : null;
 }
 
-/** Drop the element the stills come from (the media changed, or the player is gone). */
-export function releaseBridge(b: PictureBridge): void {
+/** Drop the element the stills come from, and the frame it was fetching. */
+function dropSnap(b: PictureBridge): void {
   const snap = b.snap;
   b.snap = null;
-  b.held = null;
   b.wanted = null;
-  cancelShow(b);
   if (!snap) return;
   snap.removeAttribute("src");
   snap.load();
+}
+
+/** Drop the element the stills come from and what the canvas holds (the media changed, or the player is gone). */
+export function releaseBridge(b: PictureBridge): void {
+  dropSnap(b);
+  b.held = null;
+  b.over = null;
+  cancelShow(b);
 }
 
 /** The media time the still element is seeked to for `frame`: its middle. */
@@ -156,11 +164,15 @@ function frameTime(f: BridgeFrame): number {
   return ((2 * f.frame + 1) * f.den) / (2 * f.num);
 }
 
-/** Draw the frame the still element is on into the canvas, if it's the one wanted (there now) and the canvas isn't on screen. */
+/**
+ * Draw the frame the still element is on into the canvas, if it's the one
+ * wanted (there now), and the canvas isn't on screen — or is, for the next
+ * handover's still (`over`).
+ */
 function draw(b: PictureBridge, snap: HTMLVideoElement): void {
   const want = b.wanted;
   const canvas = b.canvas;
-  if (snap !== b.snap || !want || !canvas || b.on || snap.seeking || snap.readyState < 2) return;
+  if (snap !== b.snap || !want || !canvas || (b.on && !same(b.over, want)) || snap.seeking || snap.readyState < 2) return;
   if (Math.abs(snap.currentTime - frameTime(want)) > 1e-3) return;
   const w = snap.videoWidth;
   const h = snap.videoHeight;
@@ -170,6 +182,7 @@ function draw(b: PictureBridge, snap: HTMLVideoElement): void {
   canvas.getContext("2d")?.drawImage(snap, 0, 0, w, h);
   cancelShow(b);
   b.held = want;
+  b.over = null;
 }
 
 /**
@@ -216,15 +229,21 @@ export function holdShown(b: PictureBridge, el: HTMLVideoElement, src: string, n
 /**
  * Have the canvas hold frame `frame` of the media at `src` (numbered at
  * `num`/`den` frames a second): fetched by the still element, seeked to the
- * frame's middle, unless the canvas holds it or it's on its way. Not while
- * the bridge is on screen (its still stays as it is until it's off).
+ * frame's middle, unless the canvas holds it or it's on its way. While the
+ * bridge is on screen, only fetched: its still stays as it is until it's off,
+ * or the next handover puts this one over it (`overBridge`).
  */
 export function wantBridge(b: PictureBridge, src: string, frame: number, num: number, den: number): void {
   const want: BridgeFrame = { src, frame, num, den };
-  if (b.on || !b.canvas || !src || same(b.held, want) || same(b.wanted, want)) return;
+  if (!b.canvas || !src || same(b.held, want) || same(b.wanted, want)) return;
   let snap = b.snap;
   if (!snap || snap.getAttribute("src") !== src) {
-    releaseBridge(b);
+    // A new still element (none yet, or another media's): what the canvas on screen holds stays as it is.
+    dropSnap(b);
+    if (!b.on) {
+      b.held = null;
+      cancelShow(b);
+    }
     snap = document.createElement("video");
     snap.muted = true;
     snap.preload = "auto";
@@ -236,9 +255,31 @@ export function wantBridge(b: PictureBridge, src: string, frame: number, num: nu
     b.snap = snap;
   }
   b.wanted = want;
-  b.held = null;
-  cancelShow(b);
+  if (!b.on) {
+    b.held = null;
+    cancelShow(b);
+  }
   snap.currentTime = frameTime(want);
+}
+
+/**
+ * The bridge is up with the handover before's still, and the next handover
+ * is due (two a few frames apart: a played stretch ending just past a cut,
+ * pieces of a few frames): frame `frame` of `src` goes on the canvas on
+ * screen now if the still element has it, else as soon as it does (fetched
+ * now if it isn't on its way). Held over the next handover, the still before
+ * showed until the standby presented its own export frame — a frame of
+ * another piece, 280 ms at a loop's end 55 ms past a cut (29.97 fps).
+ * Whether it's on the canvas.
+ */
+export function overBridge(b: PictureBridge, src: string, frame: number, num: number, den: number): boolean {
+  const want: BridgeFrame = { src, frame, num, den };
+  if (!b.on || !b.canvas || !src) return false;
+  if (same(b.held, want)) return true;
+  b.over = want;
+  wantBridge(b, src, frame, num, den);
+  if (b.snap) draw(b, b.snap);
+  return same(b.held, want);
 }
 
 /** Whether the canvas holds frame `frame` of `src` (at `num`/`den` frames a second), ready to go on screen. */
@@ -249,9 +290,12 @@ export function bridgeReady(b: PictureBridge, src: string, frame: number, num: n
 /** Put the bridge on screen, or take it off (its scheduled show dropped either way: this is the say now). */
 export function setBridge(b: PictureBridge, on: boolean): void {
   cancelShow(b);
+  if (!on) b.over = null;
   if (b.on === on) return;
   b.on = on;
   styleCanvas(b);
+  // Taken off with a still fetched while it was on: it goes on the canvas now, ready for its handover.
+  if (!on && b.snap && b.wanted && !same(b.held, b.wanted)) draw(b, b.snap);
 }
 
 /** The frame the bridge holds (null: none). */

@@ -8,7 +8,7 @@
  */
 import { hiddenWakeMs, newPlayer, type PlayerState } from "../lib/previewPlayer";
 import { attachBridgeCanvas, bridgeReady, drawStill, scheduleShow, shownByItself, SHOW_HOLD_MS, wantBridge } from "../lib/pictureBridge";
-import { pageHidden, pageShown, park, showBridge, showPicture, takeOver } from "../lib/previewElements";
+import { holdOn, pageHidden, pageShown, park, play, readClock, showActive, showBridge, showPicture, takeOver } from "../lib/previewElements";
 import { respeedTick } from "../lib/respeed";
 import { earlyPicture, revealBridge } from "../lib/standbyPicture";
 import { exportFrames } from "../lib/pauseFrames";
@@ -62,10 +62,18 @@ class StandIn {
     return null;
   }
 }
-/** The bridge's still element: its clock, frame, source and the events it fires. */
+/** The bridge's still element: its clock, frame, source and the events it fires (seeking till `seeked` where `async`). */
 class Snap {
-  currentTime = 0;
+  static async = false;
+  private t = 0;
   seeking = false;
+  get currentTime(): number {
+    return this.t;
+  }
+  set currentTime(t: number) {
+    this.t = t;
+    if (Snap.async) this.seeking = true;
+  }
   readyState = 4;
   videoWidth = 320;
   videoHeight = 180;
@@ -85,6 +93,7 @@ class Snap {
   }
   load() {}
   fire(type: string) {
+    if (type === "seeked") this.seeking = false;
     for (const fn of this.handlers[type] ?? []) fn();
   }
 }
@@ -132,6 +141,8 @@ function player(): { p: PlayerState; a: StandIn; b: StandIn; canvas: Canvas } {
   return { p, a, b, canvas };
 }
 const on = (el: StandIn) => el.style.opacity === "1";
+/** Where a stopped element waits at a spot (lib/stoppedFrame.ts): never asked here, nothing plays a stretch that goes back. */
+const rest = (): number => Number.NaN;
 /** The player's state read afresh (an assertion before narrows what TypeScript lets the next compare). */
 const now = (p: PlayerState): PlayerState => p;
 const opacity = (c: Canvas): string => c.style.opacity;
@@ -147,6 +158,43 @@ const drawn = (c: Canvas): number => c.drawn;
   assert(playingRate("media", 2.2, 1.1, 2) === 2, "(rounding: the preview's own)");
   assert(playingRate("hold", 1, 1, 2) === 2, "in a pause: the new speed at once (its clock takes it)");
   console.log("speed playing: ok");
+}
+
+// --- the lead measured from a play that starts with a seek ----------------------------------------------
+{
+  // The store plays A seeking (a stopped preview waits on the export's frame; playback goes on from the playhead's own
+  // time). Its clock is read from when the seek's done (its 'seeked' at 1100), not given up: given up, a run of pieces
+  // too short to measure one in got no lead, and stood still a whole lead at every jump.
+  const { p, a } = player();
+  a.currentTime = 2;
+  a.seeking = true;
+  a.paused = true;
+  play(p, a as unknown as HTMLMediaElement);
+  for (let t = 1000; t <= 1090; t += 16) readClock(p, t);
+  assert(p.starting !== null && p.leads.length === 0, "seeking: still read, nothing yet");
+  a.seeking = false;
+  p.seekedAt[0] = 1100;
+  // Its clock runs from 1160 (a 60 ms lead after the seek).
+  for (let t = 1104; t <= 1500; t += 16) {
+    a.currentTime = 2 + Math.max(0, t - 1160) / 1000;
+    readClock(p, t);
+  }
+  assert(now(p).leads.length === 1 && Math.abs(p.leads[0] - 60) < 1, `a 60 ms lead from the seek's end (${p.leads})`);
+  // Its 'seeked' not in yet when a step first sees it done (the event comes after `seeking` goes false): not the seek
+  // before's time (the whole seek read as lead), but between the steps either side of its end.
+  const q = player();
+  q.p.seekedAt[0] = 500;
+  q.a.currentTime = 2;
+  q.a.seeking = true;
+  play(q.p, q.a as unknown as HTMLMediaElement);
+  for (let t = 1000; t <= 1288; t += 16) readClock(q.p, t);
+  q.a.seeking = false;
+  for (let t = 1304; t <= 1700; t += 16) {
+    q.a.currentTime = 2 + Math.max(0, t - 1356) / 1000;
+    readClock(q.p, t);
+  }
+  assert(q.p.leads.length === 1 && Math.abs(q.p.leads[0] - 60) <= 9, `the seek's end between steps: ~60 ms (${q.p.leads})`);
+  console.log("lead from a play with a seek: ok");
 }
 
 // --- a speed change's handover dropped after its picture went over ------------------------------------
@@ -248,11 +296,13 @@ const drawn = (c: Canvas): number => c.drawn;
   park(p, 82.5 / 30, Infinity, 1000 / 60);
   p.bridge.held = { src: "blob:media", frame: 83, num: 30, den: 1 };
   showBridge(p, 1, 1000);
-  assert(canvas.style.opacity === "1" && !on(a) && !on(b), "the still over both");
+  // B, under it, stays on screen covered: a transparent video that plays presents (and reports) no frames in
+  // Chromium, so the bridge waited out its cap over it, its frame frozen.
+  assert(canvas.style.opacity === "1" && !on(a) && on(b), "the still over B, B on under it, A off");
   // The standby takes over at the cut: the still stays up — taken down there, the standby's 82 showed till its
   // clock reached 83.
   takeOver(p, 1, 1);
-  assert(p.active === 1 && p.bridge.on && canvas.style.opacity === "1" && !on(b), "still up through the takeover");
+  assert(p.active === 1 && p.bridge.on && canvas.style.opacity === "1" && on(b) && !on(a), "still up through the takeover, B under it");
   // It presents 82 (its clock just started): still up; then 83: down, the standby's own picture on screen.
   const reach = (frame: number, at: number) => p.presented[1].push({ mediaTime: frame / 30, expectedDisplayTime: at + 16, at });
   b.currentTime = 83.2 / 30;
@@ -262,6 +312,33 @@ const drawn = (c: Canvas): number => c.drawn;
   reach(83, 1040);
   revealBridge(p, { grid: { num: 30, den: 1 }, now: 1050 }, b as unknown as HTMLMediaElement);
   assert(!now(p).bridge.on && opacity(canvas) === "0" && on(b), "83 presented: the standby's own picture");
+  // Seeked under the bridge (a late handover going back to a loop's start, the element that played on past the
+  // stretch's end seeked there): nothing it presented before that seek was done counts — its frame past the end (144),
+  // a later one than the 119 it's going back to, took the bridge down.
+  showBridge(p, 1, 1500, 119);
+  b.seeking = true;
+  reach(144, 1510);
+  revealBridge(p, { grid: { num: 30, den: 1 }, now: 1520 }, b as unknown as HTMLMediaElement);
+  assert(now(p).bridge.on, "seeking: up, whatever it presented");
+  b.seeking = false;
+  p.seekedAt[1] = 1530;
+  revealBridge(p, { grid: { num: 30, den: 1 }, now: 1540 }, b as unknown as HTMLMediaElement);
+  assert(now(p).bridge.on, "144 from before its seek was done: up");
+  reach(119, 1550);
+  revealBridge(p, { grid: { num: 30, den: 1 }, now: 1560 }, b as unknown as HTMLMediaElement);
+  assert(!now(p).bridge.on, "119 presented since: down");
+  // In a hidden tab, which reports no frames: its clock on the bridge's frame takes it down (left up, the canvas
+  // showed its cut's still on return: a page shown again draws it as it is then).
+  const doc = g.document as { visibilityState: string };
+  showBridge(p, 1, 2000, 90);
+  doc.visibilityState = "hidden";
+  b.currentTime = 89.5 / 30;
+  revealBridge(p, { grid: { num: 30, den: 1 }, now: 2020 }, b as unknown as HTMLMediaElement);
+  assert(now(p).bridge.on, "hidden, its clock short of 90: up");
+  b.currentTime = 90.2 / 30;
+  revealBridge(p, { grid: { num: 30, den: 1 }, now: 2040 }, b as unknown as HTMLMediaElement);
+  assert(!now(p).bridge.on, "hidden, its clock on 90: down");
+  doc.visibilityState = "visible";
   console.log("bridge through a takeover: ok");
 }
 
@@ -277,7 +354,7 @@ const drawn = (c: Canvas): number => c.drawn;
   a.currentTime = 2.3;
   a.paused = false;
   park(p, 3, Infinity, 1000 / 60);
-  const tick = (rate: number) => ({ seq, heldAt, rate, win: null, grid: null, frame: 1 / 30, frames: null, now: 5000 });
+  const tick = (rate: number) => ({ seq, heldAt, rate, win: null, grid: null, frame: 1 / 30, frames: null, rest, now: 5000 });
   planEarly(p, tick(1), { index: 0, offset: 2.3 });
   assert(p.plan !== null && p.plan.rate === 1, "planned at 1×");
   // The preview's speed now 2× (the element playing still at 1×, its time to the cut the same): planned again at 2×,
@@ -303,7 +380,7 @@ const drawn = (c: Canvas): number => c.drawn;
   p.seq = seq;
   p.leads = [70];
   a.currentTime = heldAt(1);
-  const tick = { seq, heldAt, rate: 1, win: null, grid: null, frame: 1 / 30, frames: null, now: 5000 };
+  const tick = { seq, heldAt, rate: 1, win: null, grid: null, frame: 1 / 30, frames: null, rest, now: 5000 };
   planEarly(p, tick, { index: 1, offset: 0 });
   // The pause ends at 5530: the media after it starts its lead (70 ms) before that, at 5460 — not 30 ms early.
   const plan = now(p).plan;
@@ -320,22 +397,30 @@ const drawn = (c: Canvas): number => c.drawn;
   const { p, a, b, canvas } = player();
   const cut = editSequence(getKeepRanges([{ start: 4, end: 5.52 }], 10), placeInsertions([], [], 10), rateMap([]));
   const frames = exportFrames(cut, { frameRate: { num: 30, den: 1 }, duration: 10 });
-  const step = { seq: cut, heldAt: holdTimes(cut, null), rate: 1, win: null, grid: { num: 30, den: 1 }, frame: 1 / 30, frames, now: 9000 };
+  const step = { seq: cut, heldAt: holdTimes(cut, null), rate: 1, win: null, grid: { num: 30, den: 1 }, frame: 1 / 30, frames, rest, now: 9000 };
   a.currentTime = 3.9;
   a.paused = false;
   park(p, 5.52, Infinity, 1000 / 60);
   p.bridge.held = { src: "blob:media", frame: 144, num: 30, den: 1 };
   showBridge(p, 0, 8950);
+  Snap.async = true;
   earlyPicture(p, step, { index: 0, offset: 3.9 }, a as unknown as HTMLMediaElement, 0, 1);
+  Snap.async = false;
   // B's own picture (165, a frame the export doesn't show) stays off: the still up holds over both until B presents
-  // the export's 166.
-  assert(now(p).picture === 1 && p.bridge.on && p.bridgeUntil === 166 && !on(a) && !on(b), "the still up holds, till 166");
+  // the export's 166 — and 166's still goes on it as soon as the still element has it (held over the handover, 144
+  // showed until B presented 166: a frame of another piece, 280 ms at a loop's end 55 ms past a cut).
+  assert(now(p).picture === 1 && p.bridge.on && p.bridgeUntil === 166 && !on(a) && on(b), "the still up holds over B, till 166");
+  const snap = p.bridge.snap as unknown as Snap;
+  assert(snap instanceof Snap && Math.abs(snap.currentTime - 166.5 / 30) < 1e-9 && p.bridge.held?.frame === 144, "166 fetched (its middle), 144 still on screen");
+  const before = drawn(canvas);
+  snap.fire("seeked");
+  assert(drawn(canvas) === before + 1 && now(p).bridge.held?.frame === 166 && p.bridge.on, "fetched: 166 on the canvas on screen");
   takeOver(p, 1, 1);
   const reach = (frame: number, at: number) => p.presented[1].push({ mediaTime: frame / 30, expectedDisplayTime: at + 16, at });
   b.currentTime = 165.5 / 30;
   reach(165, 9020);
   revealBridge(p, { grid: { num: 30, den: 1 }, now: 9030 }, b as unknown as HTMLMediaElement);
-  assert(now(p).bridge.on && !on(b), "165 presented: still held");
+  assert(now(p).bridge.on && opacity(canvas) === "1", "165 presented: still held");
   reach(166, 9040);
   revealBridge(p, { grid: { num: 30, den: 1 }, now: 9050 }, b as unknown as HTMLMediaElement);
   assert(!now(p).bridge.on && opacity(canvas) === "0" && on(b), "166 presented: B's own picture");
@@ -348,7 +433,7 @@ const drawn = (c: Canvas): number => c.drawn;
   const drawnBefore = drawn(q.canvas);
   earlyPicture(q.p, step, { index: 0, offset: 3.9 }, q.a as unknown as HTMLMediaElement, 0, 1);
   assert(drawn(q.canvas) === drawnBefore + 1 && now(q.p).bridge.held?.frame === 117, "A's frame drawn and held");
-  assert(now(q.p).bridge.on && q.p.bridgeUntil === 166 && !on(q.a) && !on(q.b), "held over both, till 166");
+  assert(now(q.p).bridge.on && q.p.bridgeUntil === 166 && !on(q.a) && on(q.b), "held over B, till 166");
 
   // Switched late, A already past the export's last frame of its piece (4.0 on: the frame limit): not held — held, a
   // frame the export doesn't show stayed up for the whole wait. B's own picture, as without a still.
@@ -360,6 +445,53 @@ const drawn = (c: Canvas): number => c.drawn;
   earlyPicture(r.p, step, { index: 0, offset: 4 }, r.a as unknown as HTMLMediaElement, 0, 1);
   assert(drawn(r.canvas) === drawnLate && !now(r.p).bridge.on && on(r.b) && !on(r.a), "past the limit: not held, B's own picture");
   console.log("a still not ready: a frame the export shows held: ok");
+}
+
+// --- no standby ready in time: the frame playing held, the element playing on unseen -----------------------------
+{
+  // A plays [0, 4] at 3.95, the cut's far side 5.52 next; B isn't waiting there (pieces shorter than its seek and the
+  // picture's margins): the picture's due (the frame past the end, 120, is up a vsync or two from now), nothing to go
+  // to. A's frame (118, one the export shows) is held over it; without, 120 showed, then — A seeked there — 165.
+  const { p, a, b, canvas } = player();
+  const cut = editSequence(getKeepRanges([{ start: 4, end: 5.52 }], 10), placeInsertions([], [], 10), rateMap([]));
+  const frames = exportFrames(cut, { frameRate: { num: 30, den: 1 }, duration: 10 });
+  const step = { seq: cut, heldAt: holdTimes(cut, null), rate: 1, win: null, grid: { num: 30, den: 1 }, frame: 1 / 30, frames, rest, now: 9000 };
+  a.currentTime = 3.95;
+  a.paused = false;
+  b.currentTime = 1;
+  const drawnBefore = drawn(canvas);
+  earlyPicture(p, step, { index: 0, offset: 3.95 }, a as unknown as HTMLMediaElement);
+  assert(drawn(canvas) === drawnBefore + 1 && now(p).bridge.held?.frame === 118, `A's frame held (${p.bridge.held?.frame})`);
+  assert(p.bridge.on && p.picture === 0 && p.bridgeUntil === Infinity && on(a) && !on(b), "over A, which plays on under it; no frame to come down at yet");
+  // Past the limit already: nothing to hold (it'd be a frame the export doesn't show).
+  const q = player();
+  q.a.currentTime = 4.01;
+  q.a.paused = false;
+  earlyPicture(q.p, step, { index: 0, offset: 4 }, q.a as unknown as HTMLMediaElement);
+  assert(!now(q.p).bridge.on, "past the limit: not held");
+  console.log("no standby in time, the frame playing held: ok");
+}
+
+// --- a frame held over a pause's entry, the element seeked back onto the frame held -----------------------------
+{
+  // A played past its end (4.02) under a frame held on the bridge (no standby was ready); the pause after it holds
+  // 4.0's frame. Held there, A is seeked back: the held frame stays up while it seeks — taken down, A's frame past the
+  // end showed till it got there — and comes down once it's on it.
+  const { p, a, canvas } = player();
+  a.currentTime = 4.02;
+  a.paused = false;
+  p.bridge.held = { src: "blob:media", frame: 119, num: 30, den: 1 };
+  showBridge(p, 0, performance.now(), Infinity);
+  holdOn(p, 119.5 / 30);
+  assert(a.paused && Math.abs(a.currentTime - frameSeekTime(119.5 / 30)) < 1e-9, "(paused, seeked onto the held frame)");
+  assert(p.bridge.on && opacity(canvas) === "1", "the held frame up while it seeks");
+  a.seeking = true;
+  showActive(p, performance.now());
+  assert(now(p).bridge.on, "still seeking: up");
+  a.seeking = false;
+  showActive(p, performance.now());
+  assert(!now(p).bridge.on && on(a), "on the frame: its own picture");
+  console.log("a held frame over a seek onto a pause's frame: ok");
 }
 
 // --- a hidden page: the element on screen in its last frame keeps its frame till it's needed --------------
@@ -413,7 +545,7 @@ const drawn = (c: Canvas): number => c.drawn;
   // That step (B plays [0, 4] at 3.9, the cut to 5.5 next, A waiting there): A's picture stays up — the page's last
   // frame has it already — not the frame B plays for a moment, then A's again at the jump.
   const cut = editSequence(getKeepRanges([{ start: 4, end: 5.5 }], 10), placeInsertions([], [], 10), rateMap([]));
-  const step = { seq: cut, heldAt: holdTimes(cut, null), rate: 1, win: null, grid: { num: 30, den: 1 }, frame: 1 / 30, frames: null, now: 9000 };
+  const step = { seq: cut, heldAt: holdTimes(cut, null), rate: 1, win: null, grid: { num: 30, den: 1 }, frame: 1 / 30, frames: null, rest, now: 9000 };
   earlyPicture(p, step, { index: 0, offset: 3.9 }, b as unknown as HTMLMediaElement, 0, 0);
   assert(now(p).picture === 0 && on(a) && !on(b), "A's picture stays up");
   console.log("hidden page, the element on its last frame: ok");
@@ -430,10 +562,10 @@ const drawn = (c: Canvas): number => c.drawn;
   b.paused = false;
   park(p, 5.52, Infinity, 1000 / 60);
   p.bridge.held = { src: "blob:media", frame: 166, num: 30, den: 1 };
-  const step = { seq: cut, heldAt: holdTimes(cut, null), rate: 1, win: null, grid: { num: 30, den: 1 }, frame: 1 / 30, frames, now: 9000 };
+  const step = { seq: cut, heldAt: holdTimes(cut, null), rate: 1, win: null, grid: { num: 30, den: 1 }, frame: 1 / 30, frames, rest, now: 9000 };
   earlyPicture(p, step, { index: 0, offset: 3.9 }, b as unknown as HTMLMediaElement, 0, 0);
   // Its own picture (165, a frame the export doesn't show) stays off: the still of 166 over both, as at a cut.
-  assert(now(p).bridge.on && opacity(canvas) === "1" && !on(a) && !on(b), "the export's frame, not A's own");
+  assert(now(p).bridge.on && opacity(canvas) === "1" && on(a) && !on(b), "the export's frame over A, not A's own");
   console.log("shown again, the bridge's still: ok");
 }
 

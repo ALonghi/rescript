@@ -191,8 +191,8 @@ extract something first instead of nudging it over:
 - `lib/serializeTranscript.ts` (629): cue building went to
   `lib/captionCues.ts`; the binary document writers (DOCX, PDF) are the
   next natural move.
-- `lib/previewPlayer.ts` (563): the preview's player, out of
-  `hooks/useSequencePlayer.ts` (122), which keeps only the loop and the
+- `lib/previewPlayer.ts` (633): the preview's player, out of
+  `hooks/useSequencePlayer.ts` (125), which keeps only the loop and the
   React glue. The decisions are in `lib/sequencePlayback.ts`, the picture
   handover's in `lib/pictureHandover.ts` and the early start's in
   `lib/preroll.ts`. The two elements' bookkeeping is in
@@ -201,14 +201,16 @@ extract something first instead of nudging it over:
   bridge's still over both (the export's first frame at a cut, and a switch
   the compositor makes should the page be held up) in
   `lib/pictureBridge.ts`, a speed change's handover in `lib/respeed.ts`, the
-  early start's timer in `lib/prerollTimer.ts` and the retake audition in
-  `lib/retakeAudition.ts`. The element events (attach, play, pause, new
+  early start's timer in `lib/prerollTimer.ts`, the retake audition in
+  `lib/retakeAudition.ts`, what a stopped preview shows (the export's frame
+  at the playhead) in `lib/stoppedFrame.ts` and its still over a start in
+  `lib/stoppedStill.ts`. The element events (attach, play, pause, new
   media) are the next move.
-- `lib/previewElements.ts` (630): the two elements' bookkeeping. What a
+- `lib/previewElements.ts` (675): the two elements' bookkeeping. What a
   hidden page's last frame shows on return (`pageHidden`, `pageShown`, the
   re-park just in time and the hidden tab's steps for it) and the early
   start (`startEarly`, `cancelEarly`, turning the element it leaves down)
   are the next moves.
-- `lib/pictureHandover.ts` (606): the picture handover's decisions. The
+- `lib/pictureHandover.ts` (612): the picture handover's decisions. The
   bridge's (`bridgeFrame`, `bridgeOver`, `frameNumber`) and the
   compositor's deadline (`pictureDeadline`) are the next move.

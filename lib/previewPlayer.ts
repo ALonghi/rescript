@@ -59,6 +59,8 @@ import {
   readyAt,
   resetDrawn,
   resetAnchor,
+  seenOffGrid,
+  showActive,
   showBridge,
   showPicture,
   shown,
@@ -74,6 +76,7 @@ import { auditionDue, auditionTick } from "./retakeAudition";
 import { respeedTick } from "./respeed";
 import type { EditSequence, HoldPiece, MediaPiece } from "./sequence";
 import {
+  atEditEnd,
   frameSeekTime,
   hiddenWake,
   spotEdited,
@@ -98,8 +101,10 @@ import {
   type SequenceSpot,
   type WindowEnd,
 } from "./sequencePlayback";
-import { earlyPicture, frameTimes, prefetch, revealBridge, type FrameTimes } from "./standbyPicture";
+import { earlyPicture, exportFirst, frameTimes, prefetch, revealBridge, type FrameTimes } from "./standbyPicture";
 import { attachBridgeCanvas, releaseBridge, shownByItself } from "./pictureBridge";
+import { stoppedPicture } from "./stoppedFrame";
+import { attachStillCanvas, dropStill, keepStill, stillDue, stillWhileStopped, stoppedStill, type StoppedStill } from "./stoppedStill";
 import { useEditorStore, type RetakePreview } from "./store";
 
 type Mode =
@@ -119,6 +124,10 @@ export interface PlayerState extends PreviewElements, FrameTimes, PrerollTimer {
   seq: EditSequence | null;
   /** The playhead this player last wrote or followed; anything else moved it. Null: none yet (a new element). */
   written: Playhead | null;
+  /** Stopped, the media time the player last left the element showing the edit on (null since it played). */
+  rested: number | null;
+  /** The stopped picture's still, over a start that would first show another frame (lib/stoppedStill.ts). */
+  still: StoppedStill;
   /** The retake audition seen playing (vs. still starting). */
   retake: RetakePreview | null;
   /** When (ms) the playhead was last written from playback: an element playing on has played since. */
@@ -133,6 +142,8 @@ export function newPlayer(): PlayerState {
     mode: { kind: "idle" },
     seq: null,
     written: null,
+    rested: null,
+    still: stoppedStill(),
     retake: null,
     lastTick: null,
   };
@@ -142,7 +153,8 @@ export function newPlayer(): PlayerState {
  * One tick's view of the edit: its sequence, where its pauses hold, the
  * preview's speed, the stretch being played, the picture's frame rate (null
  * for sound alone) and a frame's length, the frames the export shows its
- * pieces from and to (null for sound alone), and the time (performance.now()).
+ * pieces from and to (null for sound alone), where a stopped element waits
+ * at a spot (`rest`: lib/stoppedFrame.ts), and the time (performance.now()).
  */
 export interface Tick {
   seq: EditSequence;
@@ -152,6 +164,7 @@ export interface Tick {
   grid: FrameRate | null;
   frame: number;
   frames: ExportFrames | null;
+  rest: (spot: SequenceSpot) => number;
   now: number;
 }
 
@@ -238,11 +251,18 @@ function enter(p: PlayerState, c: Tick, spot: SequenceSpot, since: number | null
   const t = piece.start + spot.offset * piece.rate;
   const rate = c.rate * piece.rate;
   const slot = readyAt(p, t);
-  if (slot !== null) takeOver(p, slot, rate);
-  else {
+  // A frame held over the element playing (no standby ready in time: lib/standbyPicture.ts `holdLate`), or a still not
+  // come down yet: kept over what plays here until it presents the export's first frame here (Infinity: none known).
+  const held = p.bridge.on && p.picture === p.active;
+  const first = held ? (exportFirst(c, spot) ?? Infinity) : Infinity;
+  if (slot !== null) {
+    if (held) showBridge(p, slot, c.now, first);
+    takeOver(p, slot, rate);
+  } else {
     cancelEarly(p);
     // Nothing started early here: what this stalls is made up at the jumps and pauses after it (lib/preroll.ts).
-    showPicture(p, p.active);
+    if (held) showBridge(p, p.active, c.now, first);
+    else showPicture(p, p.active);
     const seek = seekToEnter(el.currentTime, t, since, rate);
     if (seek) el.currentTime = frameSeekTime(t);
     // Its speed: set where it's paused or seeked (its picture held anyway), else handed over (lib/respeed.ts).
@@ -253,7 +273,11 @@ function enter(p: PlayerState, c: Tick, spot: SequenceSpot, since: number | null
   write(p, playheadAt(c.seq, spot));
 }
 
-/** Stop: both elements paused where they are, their sound back on, playback off, the element showing the edit on screen. */
+/**
+ * Stop: both elements paused where they are, their sound back on, playback
+ * off, the element showing the edit on screen (once it's on its frame, a
+ * frame held over it: lib/previewElements.ts `showActive`).
+ */
 function stop(p: PlayerState): void {
   dropEarly(p);
   for (const el of p.els) {
@@ -261,7 +285,7 @@ function stop(p: PlayerState): void {
     pauseOwn(p, el);
     unquiet(el);
   }
-  showPicture(p, p.active);
+  showActive(p, performance.now());
   p.mode = { kind: "idle" };
   useEditorStore.setState({ playing: false, playWindow: null });
 }
@@ -316,8 +340,8 @@ function advance(p: PlayerState, c: Tick, index: number, spill = 0): void {
 
 /**
  * A played stretch is over: round again (the standby, waiting on its start,
- * takes over), or stop with the playhead back where it goes (on the
- * standby's frame there).
+ * takes over), or stop with the playhead back where it goes — on the frame a
+ * stopped preview shows there (lib/stoppedFrame.ts), the standby's.
  */
 function endWindow(p: PlayerState, c: Tick, end: WindowEnd): void {
   if (end.kind === "loop") {
@@ -330,10 +354,14 @@ function endWindow(p: PlayerState, c: Tick, end: WindowEnd): void {
     stop(p);
     return;
   }
-  const home = playheadAt(c.seq, end.back);
-  holdOn(p, shownTime(c.seq, home, c.heldAt));
+  holdOn(p, c.rest(end.back));
   stop(p);
-  write(p, home);
+  write(p, playheadAt(c.seq, end.back));
+}
+
+/** Whether a playhead's frame is the element's own time to say: on the recording's own track, not at the edit's end. */
+function ownTrack(seq: EditSequence, head: Playhead): boolean {
+  return !head.insertPlayhead && !atEditEnd(seq, head);
 }
 
 /** One step of the player at `now` (performance.now()). */
@@ -365,6 +393,8 @@ export function tick(p: PlayerState, now: number): void {
       showPicture(p, p.active);
     }
     p.mode = { kind: "idle" };
+    p.rested = null;
+    dropStill(p.still);
     unplan(p);
     // At the preview's speed; changed while it plays, handed over before its next skip, cut or end.
     const want = s.playbackRate || 1;
@@ -379,14 +409,20 @@ export function tick(p: PlayerState, now: number): void {
   const seq = selectSequence(s);
   const edit = selectEditClock(s);
   const grid = selectPictureRate(s);
+  const heldAt = selectHoldTimes(s);
+  const frames = grid ? selectExportFrames(s) : null;
+  // Where a stopped element waits: the export's frame (lib/stoppedFrame.ts), anywhere for media seen off the grid.
+  const offGrid = grid !== null && seenOffGrid(p, el, grid);
+  const stopped = (spot: SequenceSpot) => stoppedPicture(seq, spot, heldAt, frames, offGrid);
   const c: Tick = {
     seq,
-    heldAt: selectHoldTimes(s),
+    heldAt,
     rate: s.playbackRate || 1,
     win: s.playWindow,
     grid,
     frame: grid ? grid.den / grid.num : 1 / 30,
-    frames: grid ? selectExportFrames(s) : null,
+    frames,
+    rest: (spot) => stopped(spot).rest,
     now,
   };
   const head: Playhead = { currentTime: s.currentTime, insertPlayhead: s.insertPlayhead };
@@ -397,17 +433,29 @@ export function tick(p: PlayerState, now: number): void {
     if (p.mode.kind !== "idle") pauseOwn(p, el);
     p.mode = { kind: "idle" };
     p.seq = seq;
-    showPicture(p, p.active);
-    const want = shownTime(seq, head, c.heldAt);
-    const sync = stoppedSync(head, p.written, el, want);
-    if (sync === "mirror") write(p, { currentTime: el.currentTime, insertPlayhead: null });
-    else {
-      if (sync === "follow") el.currentTime = frameSeekTime(want);
-      p.written = head;
+    showActive(p, now);
+    // The element waits on the export's frame at the playhead (lib/stoppedFrame.ts), the playhead keeping its own time.
+    const restOf = (at: Playhead) => {
+      const spot = locate(seq, at, edit);
+      return { spot, pic: spot ? stopped(spot) : { rest: shownTime(seq, at, heldAt), from: at.currentTime, frame: null, until: null, own: false } };
+    };
+    let at = head;
+    let { spot, pic } = restOf(at);
+    const sync = stoppedSync(at, p.written, el, pic.rest, ownTrack(seq, at), p.rested);
+    if (sync === "mirror") {
+      // The element moved by itself (playback stopped there): the playhead goes there, the element to its frame.
+      at = { currentTime: el.currentTime, insertPlayhead: null };
+      write(p, at);
+      ({ spot, pic } = restOf(at));
     }
-    prefetch(p, c, locate(seq, head, edit));
+    if (sync === "follow" || (sync === "mirror" && Math.abs(pic.rest - el.currentTime) > 1e-4)) el.currentTime = frameSeekTime(pic.rest);
+    p.written = at;
+    p.rested = el.currentTime;
+    stillWhileStopped(p.still, el, spot ? spotEdited(seq, spot) : null, pic);
+    prefetch(p, c, spot);
     return;
   }
+  p.rested = null;
 
   // Playing: (re)start from the store's playhead whenever it moved or the edit changed.
   if (p.mode.kind === "idle" || moved || p.seq !== seq) {
@@ -420,6 +468,8 @@ export function tick(p: PlayerState, now: number): void {
     resetAnchor(p);
     p.seq = seq;
     const spot = locate(seq, head, edit);
+    // The stopped picture's still stays over a start from where it was stopped (lib/stoppedStill.ts), else comes down.
+    if (!(why === "start" && spot && keepStill(p.still, spotEdited(seq, spot), now))) dropStill(p.still);
     if (!spot) {
       stop(p);
       return;
@@ -454,9 +504,17 @@ export function tick(p: PlayerState, now: number): void {
     const at = c.heldAt(mode.index);
     const early = p.early?.slot === p.active;
     if (!early && !playing.seeking && Math.abs(playing.currentTime - at) > AT_FRAME_S) playing.currentTime = frameSeekTime(at);
+    // A frame held over it while it was seeked onto the one held here (lib/previewElements.ts `holdOn`): down once there.
+    if (p.bridge.on && p.picture === p.active) showActive(p, now);
     offset = offsetIn(mode, playing, now);
     over = offset >= mode.piece.length;
     spill = holdOffset(mode.clock, now) - mode.piece.length;
+  }
+
+  // The stopped picture held over the start: down once the edit's clock leaves its frame (lib/stoppedStill.ts).
+  if (p.still.on) {
+    const first = c.grid && mode.kind === "media" ? (c.frames?.first(mode.index) ?? null) : null;
+    if (stillDue(p.still, playing, p.presented[p.active], first, c.grid, mode.piece.at + offset, now, p.seekedAt[p.active])) dropStill(p.still);
   }
 
   // A played stretch ends here: round again, or stop (and go back), before
@@ -474,10 +532,12 @@ export function tick(p: PlayerState, now: number): void {
   else if (over) advance(p, c, mode.index, spill);
   else {
     if (!respeeding) {
-      if (mode.kind === "media") revealBridge(p, c, playing);
       earlyPicture(p, c, { index: mode.index, offset }, playing, mode.kind === "hold" ? Math.max(0, mode.clock.startedAt - now) : 0, back);
       anchorClock(p, now, mode.piece.at + offset, playingRate(mode.kind, playing.playbackRate, mode.kind === "media" ? mode.piece.rate : 1, c.rate));
     }
+    // The bridge comes down once the element behind it presents its frame, a speed change under way or not — once
+    // the picture's due to leave it is decided: due with nothing ready, it's kept as the late hold (`holdLate`).
+    if (mode.kind === "media") revealBridge(p, c, playing);
     if (!readoutWaits) write(p, playheadAt(seq, { index: mode.index, offset }));
   }
 
@@ -486,9 +546,11 @@ export function tick(p: PlayerState, now: number): void {
   // Unless the readout waited: then the playhead is as last written.
   p.lastTick = !after.playing ? null : p.written !== written ? now : lastTick;
   if (!after.playing || respeeding) return;
-  prefetch(p, c, locate(seq, after, edit), true);
-  const spot = playingSpot(p, now);
-  if (spot && p.seq === seq) planEarly(p, c, spot);
+  // From where playback is, not the store's readout: that waits before an end in a hidden tab, and timed from it the
+  // element still on screen in the page's last frame was never due to be seeked for the jumps after.
+  const spot = p.seq === seq ? playingSpot(p, now) : null;
+  prefetch(p, c, spot ?? locate(seq, after, edit), true);
+  if (spot) planEarly(p, c, spot);
 }
 
 /**
@@ -505,7 +567,9 @@ export function attachElement(p: PlayerState, slot: Slot, el: HTMLMediaElement |
     if (p.parked?.slot === slot) p.parked = null;
     if (slot === p.active) {
       p.written = null;
+      p.rested = null;
       p.mode = { kind: "idle" };
+      dropStill(p.still);
     }
     p.picture = p.active;
     p.drawn[slot] = false;
@@ -527,6 +591,11 @@ export function attachElement(p: PlayerState, slot: Slot, el: HTMLMediaElement |
 export function attachBridge(p: PlayerState, canvas: HTMLCanvasElement | null): void {
   if (!canvas) releaseBridge(p.bridge);
   attachBridgeCanvas(p.bridge, canvas);
+}
+
+/** The stopped picture's canvas (lib/stoppedStill.ts): the page's (null: gone). */
+export function attachStill(p: PlayerState, canvas: HTMLCanvasElement | null): void {
+  attachStillCanvas(p.still, canvas);
 }
 
 /** `el` started playing (its `play` event, at `at` ms): played by the store, playback starts. */
@@ -560,4 +629,5 @@ export function elementPaused(p: PlayerState, el: HTMLMediaElement): void {
 export function elementEmptied(p: PlayerState, el: HTMLMediaElement): void {
   const slot = p.els.indexOf(el);
   if (slot === 0 || slot === 1) resetDrawn(p, slot);
+  if (slot === p.active) dropStill(p.still);
 }

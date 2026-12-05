@@ -6,6 +6,7 @@ import { countOnScreen, pageHidden, pageShown, type Slot } from "@/lib/previewEl
 import {
   attachBridge,
   attachElement,
+  attachStill,
   elementEmptied,
   elementPaused,
   elementPlayed,
@@ -40,8 +41,9 @@ export type TickFollower = (now: number, at: PlayerSpot | null) => void;
  * - the elements' refs and media events, stable across renders, handed to
  *   the player.
  * `attach(slot)` gives each element's ref, `bridge` the canvas's that bridges
- * a cut's first frame (lib/pictureBridge.ts); `events` its play / pause / new
- * media handlers; `onTick` runs something after every tick, on the same
+ * a cut's first frame (lib/pictureBridge.ts), `still` the one the stopped
+ * picture is held on over a start (lib/stoppedStill.ts); `events` its play /
+ * pause / new media handlers; `onTick` runs something after every tick, on the same
  * clock — the preview's audio, which has to follow pauses in a hidden tab too.
  */
 export function useSequencePlayer() {
@@ -104,6 +106,7 @@ export function useSequencePlayer() {
   return useMemo(() => {
     const attach = (slot: Slot) => (el: HTMLMediaElement | null) => attachElement(ref.current, slot, el);
     const bridge = (canvas: HTMLCanvasElement | null) => attachBridge(ref.current, canvas);
+    const still = (canvas: HTMLCanvasElement | null) => attachStill(ref.current, canvas);
     const events = {
       onPlay: (e: SyntheticEvent<HTMLMediaElement>) => elementPlayed(ref.current, e.currentTarget, e.timeStamp),
       onPause: (e: SyntheticEvent<HTMLMediaElement>) => elementPaused(ref.current, e.currentTarget),
@@ -117,6 +120,6 @@ export function useSequencePlayer() {
         all.delete(follow);
       };
     };
-    return { attach, bridge, events, onTick };
+    return { attach, bridge, still, events, onTick };
   }, []);
 }

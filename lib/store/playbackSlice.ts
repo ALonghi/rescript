@@ -18,7 +18,7 @@ import {
   snapPlaybackRate,
   stepPlaybackRate as stepPlaybackRateValue,
 } from "../playbackRate";
-import { aroundWindow, frameSeekTime, locate, playheadAt, spotAtEdited, spotEdited, type PlayWindow } from "../sequencePlayback";
+import { aroundWindow, frameSeekTime, locate, playheadAt, spotAtEdited, spotEdited, type PlayWindow, type SequenceSpot } from "../sequencePlayback";
 
 /** One press of the `<` / `>` speed shortcuts. */
 export type PlaybackRateNudge = {
@@ -38,9 +38,11 @@ export interface InsertPlayhead {
 
 export interface PlaybackSlice {
   /**
-   * The media element's time (original seconds): the frame on screen. Inside
-   * a pause, its point; the element shows the frame the export holds there
-   * (lib/pauseFrames.ts `selectShownTime`).
+   * The playhead's time on the recording (original seconds): where its sound
+   * is, and where playback goes on from. Inside a pause, its point. The
+   * element shows the frame the export shows there (lib/stoppedFrame.ts;
+   * through a pause, the one it holds: lib/pauseFrames.ts), which can be
+   * another than the one holding this time.
    */
   currentTime: number;
   /** Playing, the media or a pause (while a pause plays, the element itself is paused). */
@@ -60,8 +62,13 @@ export interface PlaybackSlice {
   playWindow: PlayWindow | null;
 
   setCurrentTime: (t: number) => void;
-  /** Move the playhead to a time of the recording (out of any pause or copy). */
-  seekTo: (t: number) => void;
+  /**
+   * Move the playhead to a time of the recording (out of any pause or copy).
+   * Stopped, the player has the element wait on the export's frame there
+   * (lib/stoppedFrame.ts); playing — or `play`: about to, the caller playing
+   * the element itself — the element goes where playback goes on from.
+   */
+  seekTo: (t: number, opts?: { play?: boolean }) => void;
   /** Put the playhead `offset` seconds into pause or copy `id`. */
   seekToInsertion: (id: number, offset: number) => void;
   /** Move the playhead to edited second `e`: wherever the edit plays then. */
@@ -96,18 +103,32 @@ export const PLAYBACK_RESET: Pick<PlaybackSlice, "currentTime" | "playing" | "in
 
 export const createPlaybackSlice: StateCreator<EditorState, [], [], PlaybackSlice> = (set, get) => {
   /**
-   * Put the playhead where edited second `e` plays, the element on its frame.
-   * Into a pause while playing, the element is left playing: the player
-   * pauses it to hold the pause, as a pause of its own. One from here would
-   * read as the viewer stopping playback.
+   * Have `media` play from `spot` of `seq`: on the time playback goes on from
+   * there (lib/sequencePlayback.ts `shownTime`), and, paused, at its piece's
+   * speed times the preview's — nothing has shown at another speed yet (a
+   * playing element's speed is handed over, never set: lib/respeed.ts).
    */
-  const placeAtEdited = (e: number) => {
+  const cue = (s: EditorState, media: HTMLMediaElement, seq: ReturnType<typeof selectSequence>, spot: SequenceSpot) => {
+    const shown = selectShownTime(s, playheadAt(seq, spot));
+    if (Math.abs(media.currentTime - shown) > 1e-3) media.currentTime = frameSeekTime(shown);
+    const piece = seq.pieces[spot.index];
+    if (media.paused && piece.kind === "media") media.playbackRate = (s.playbackRate || 1) * piece.rate;
+  };
+  /**
+   * Put the playhead where edited second `e` plays: playing (or `play`, about
+   * to), the element on where playback goes on from there; stopped, the
+   * player has it wait on the export's frame (lib/stoppedFrame.ts). Into a
+   * pause while playing, the element is left playing: the player pauses it to
+   * hold the pause, as a pause of its own. One from here would read as the
+   * viewer stopping playback.
+   */
+  const placeAtEdited = (e: number, play = false) => {
     const s = get();
     const seq = selectSequence(s);
     const spot = spotAtEdited(seq, e);
     if (!spot) return;
     const head = playheadAt(seq, spot);
-    if (s.videoEl) s.videoEl.currentTime = frameSeekTime(selectShownTime(s, head));
+    if (s.videoEl && (s.playing || play)) cue(s, s.videoEl, seq, spot);
     set({ currentTime: head.currentTime, insertPlayhead: head.insertPlayhead, retakePreview: null });
   };
   return {
@@ -117,11 +138,14 @@ export const createPlaybackSlice: StateCreator<EditorState, [], [], PlaybackSlic
     playbackRateNudge: { seq: 0, direction: 1, blocked: false },
 
     setCurrentTime: (currentTime) => set({ currentTime }),
-    seekTo: (time) => {
+    seekTo: (time, opts) => {
       const s = get();
       const media = s.videoEl;
-      // On the frame holding it (at the edit's end, its last: lib/sequencePlayback.ts `shownTime`).
-      if (media) media.currentTime = frameSeekTime(selectShownTime(s, { currentTime: time, insertPlayhead: null }));
+      if (media && (s.playing || opts?.play)) {
+        const seq = selectSequence(s);
+        const spot = locate(seq, { currentTime: time, insertPlayhead: null }, selectEditClock(s));
+        if (spot) cue(s, media, seq, spot);
+      }
       // Jumping elsewhere ends an audition (it would otherwise stop mid-sentence) and a played stretch.
       set({ currentTime: time, retakePreview: null, insertPlayhead: null, playWindow: null });
     },
@@ -135,7 +159,8 @@ export const createPlaybackSlice: StateCreator<EditorState, [], [], PlaybackSlic
       const time = placed.fill.kind === "range" ? placed.fill.start + at * placed.fill.rate : placed.point;
       const head = { currentTime: time, insertPlayhead: { id, offset: at } };
       set({ ...head, retakePreview: null, playWindow: null });
-      if (s.videoEl) s.videoEl.currentTime = frameSeekTime(selectShownTime(s, head));
+      // Stopped, the player has the element wait on the export's frame there (lib/stoppedFrame.ts).
+      if (s.videoEl && s.playing) s.videoEl.currentTime = frameSeekTime(selectShownTime(s, head));
     },
     seekToEdited: (e) => {
       placeAtEdited(e);
@@ -188,18 +213,19 @@ export const createPlaybackSlice: StateCreator<EditorState, [], [], PlaybackSlic
       if (!spot || spotEdited(seq, spot) >= seq.length - 0.05) spot = spotAtEdited(seq, 0);
       if (!spot) return;
       // On the frame that plays (out of a cut it was parked in; in a pause,
-      // the one it holds), then played here, inside the key press or click (a
-      // browser may refuse a play() that isn't); a pause only runs its clock.
+      // the one it holds; stopped on the export's frame there, the playhead's
+      // own: lib/stoppedFrame.ts), at its speed, then played here, inside the
+      // key press or click (a browser may refuse a play() that isn't); a
+      // pause only runs its clock.
       const head = playheadAt(seq, spot);
-      const shown = selectShownTime(s, head);
-      if (Math.abs(media.currentTime - shown) > 1e-3) media.currentTime = frameSeekTime(shown);
+      cue(s, media, seq, spot);
       set({ ...head, playing: true });
       if (seq.pieces[spot.index].kind === "media") void media.play().catch(() => set({ playing: false }));
     },
     playWindowed: (window) => {
       const media = get().videoEl;
       if (!media || !(window.to > window.from)) return;
-      placeAtEdited(window.from);
+      placeAtEdited(window.from, true);
       set({ playWindow: window, playing: true });
       // Played here, inside the key press or click (as togglePlayback does); a pause only runs its clock.
       const seq = selectSequence(get());

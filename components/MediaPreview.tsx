@@ -35,8 +35,9 @@ export default function MediaPreview() {
   /** The video's frame size, once known: the caption overlay's coordinate space. */
   const [frame, setFrame] = useState<FrameSize | null>(null);
 
-  const { attach, bridge } = player;
+  const { attach, bridge, still } = player;
   const attachBridge = useCallback((canvas: HTMLCanvasElement | null) => bridge(canvas), [bridge]);
+  const attachStill = useCallback((canvas: HTMLCanvasElement | null) => still(canvas), [still]);
   const attachFirst = useCallback(
     (el: HTMLMediaElement | null) => {
       first.current = el;
@@ -115,6 +116,12 @@ export default function MediaPreview() {
           {/* The bridge: a still of a cut's first frame over both, where the standby's own isn't the export's. */}
           <canvas
             ref={attachBridge}
+            aria-hidden
+            className="pointer-events-none absolute inset-0 block h-full w-full rounded-sm"
+          />
+          {/* The stopped picture, held over a start that would first show another frame (lib/stoppedStill.ts). */}
+          <canvas
+            ref={attachStill}
             aria-hidden
             className="pointer-events-none absolute inset-0 block h-full w-full rounded-sm"
           />

@@ -25,7 +25,7 @@ import {
   vsyncInterval,
   type PictureTarget,
 } from "./pictureHandover";
-import { bridgeHeld, bridgeReady, drawStill, holdShown, scheduleShow, wantBridge } from "./pictureBridge";
+import { bridgeHeld, bridgeReady, drawStill, holdShown, overBridge, scheduleShow, wantBridge } from "./pictureBridge";
 import { hiddenReparkMs, reparkMs } from "./preroll";
 import type { Tick } from "./previewPlayer";
 import {
@@ -79,12 +79,12 @@ export function frameGap(f: FrameTimes): void {
  */
 export function prefetch(
   p: PreviewElements & FrameTimes,
-  c: Pick<Tick, "seq" | "heldAt" | "win" | "grid" | "rate" | "frames">,
+  c: Pick<Tick, "seq" | "heldAt" | "win" | "grid" | "rate" | "frames" | "rest">,
   spot: SequenceSpot | null,
   playing = false
 ): void {
   if (!spot) return;
-  const target = pictureTarget(c.seq, spot, c.heldAt, c.win, c.grid !== null);
+  const target = pictureTarget(c.seq, spot, c.heldAt, c.win, c.grid !== null, c.rest);
   if (!target) return;
   // Playing, it's due this soon (wall ms): too soon, the standby is seeked without waiting off screen (`mayRepark`);
   // in a hidden tab, the one still on screen in the page's last frame is seeked as late as it can be.
@@ -126,12 +126,14 @@ function offGridNow(p: PreviewElements, c: Pick<Tick, "grid">): boolean {
  * The standby's picture goes on screen for `target`: in it, where the
  * standby's own frame isn't one the export shows, the bridge's still of the
  * export's first frame there; else the standby's own. With that still not
- * ready (the canvas busy with a cut a frame or two before: a loop's end just
- * past a cut), the picture on screen holds over both instead — the still up
- * already, or the frame playing, while that's still one the export shows
- * (before the frame limit: switched late, the frame playing is past it, and
- * held, it showed for as long as the wait) — until the standby presents the
- * export's frame: a frame the export shows held a moment, not one it doesn't.
+ * ready, the picture on screen holds over both instead until the standby
+ * presents the export's frame — a frame the export shows held a moment, not
+ * one it doesn't: the still up already (the canvas busy with a cut a frame or
+ * two before: a loop's end just past a cut, pieces of a few frames), which
+ * this one's still goes over as soon as the still element has it
+ * (lib/pictureBridge.ts `overBridge`); or the frame playing, while that's
+ * still one the export shows (before the frame limit: switched late, the
+ * frame playing is past it, and held, it showed for as long as the wait).
  */
 function showStandby(p: PreviewElements, c: Tick, target: PictureTarget, slot: Slot): void {
   const frame = c.grid ? bridgeFrame(c.seq, target, c.frames, c.grid, c.win, offGridNow(p, c)) : null;
@@ -141,11 +143,17 @@ function showStandby(p: PreviewElements, c: Tick, target: PictureTarget, slot: S
       showBridge(p, slot, c.now, frame);
       return;
     }
+    // The bridge up already (the handover before's still): this one's goes on it as soon as the still element has it.
+    if (p.bridge.on) {
+      overBridge(p.bridge, src, frame, c.grid.num, c.grid.den);
+      showBridge(p, slot, c.now, frame);
+      return;
+    }
     const playing = p.els[p.active];
     const holdable =
       playing instanceof HTMLVideoElement &&
-      playing.currentTime < frameLimit(c.seq, target, c.heldAt, c.grid, seenOffGrid(p, playing, c.grid), c.frames);
-    if (p.bridge.on || (holdable && holdShown(p.bridge, playing, src, c.grid.num, c.grid.den))) {
+      !pastLimit(p, playing, frameLimit(c.seq, target, c.heldAt, c.grid, seenOffGrid(p, playing, c.grid), c.frames));
+    if (holdable && holdShown(p.bridge, playing, src, c.grid.num, c.grid.den)) {
       showBridge(p, slot, c.now, frame);
       return;
     }
@@ -157,19 +165,34 @@ function showStandby(p: PreviewElements, c: Tick, target: PictureTarget, slot: S
  * Behind the bridge, the element that took over (`el`, playing) goes on
  * screen once it presents the frame it's waited for (the bridge's own, or
  * the export's first that a held frame stands in for: `bridgeUntil`), or its
- * clock is on it (lib/pictureHandover.ts `bridgeOver`) — or
- * {@link BRIDGE_MAX_MS} after the bridge went up, whatever it shows.
+ * clock is on it where it reports no frames — nor does any in a hidden tab
+ * (lib/pictureHandover.ts `bridgeOver`) — or {@link BRIDGE_MAX_MS} after the
+ * bridge went up, whatever it shows. (Shown again, the page draws its canvas
+ * as it is then, not as it was when it went hidden: a bridge left up there
+ * showed its cut's still on return.)
  */
 export function revealBridge(p: PreviewElements, c: Pick<Tick, "grid" | "now">, el: HTMLMediaElement): void {
   if (!p.bridge.on || p.picture !== p.active) return;
+  if (c.now - p.bridgedAt > BRIDGE_MAX_MS) {
+    showPicture(p, p.active);
+    return;
+  }
+  // Seeked under it (a late handover: lib/previewPlayer.ts `enter`), nothing from before its seek is done counts — its
+  // frame past the end, a later one than the loop's start it's going back to, took the bridge down (29.97 fps, a page
+  // held up 50–100 ms).
+  if (el.seeking) return;
   const until = p.bridgeUntil ?? bridgeHeld(p.bridge)?.frame ?? null;
-  const reports = p.presented[p.active].filter((r) => r.at >= p.bridgedAt);
+  const since = Math.max(p.bridgedAt, p.seekedAt[p.active] ?? -Infinity);
+  const reports = p.presented[p.active].filter((r) => r.at >= since);
   const last = reports[reports.length - 1];
   const over =
     until === null ||
     !c.grid ||
-    c.now - p.bridgedAt > BRIDGE_MAX_MS ||
-    bridgeOver(until, last ? frameNumber(last.mediaTime, c.grid) : null, reportsFrames(el) ? null : frameNumber(el.currentTime, c.grid));
+    bridgeOver(
+      until,
+      last ? frameNumber(last.mediaTime, c.grid) : null,
+      reportsFrames(el) && document.visibilityState === "visible" ? null : frameNumber(el.currentTime, c.grid)
+    );
   if (over) showPicture(p, p.active);
 }
 
@@ -194,16 +217,16 @@ export function earlyPicture(
   back: Slot | null = null
 ): void {
   if (p.picture !== p.active || !c.grid) return;
-  const target = pictureTarget(c.seq, spot, c.heldAt, c.win, true);
-  const slot = target ? readyAt(p, target.start) : null;
-  if (!target || slot === null) return;
-  if (back === slot) {
+  const target = pictureTarget(c.seq, spot, c.heldAt, c.win, true, c.rest);
+  if (!target) return;
+  const slot = readyAt(p, target.start);
+  if (slot !== null && back === slot) {
     showStandby(p, c, target, slot);
     return;
   }
   const vsync = vsyncInterval(p.intervals);
   if (c.seq.pieces[spot.index].kind === "hold") {
-    if (pauseOnwardDue(c.seq, spot, target, c.rate, vsync, waitMs)) showStandby(p, c, target, slot);
+    if (slot !== null && pauseOnwardDue(c.seq, spot, target, c.rate, vsync, waitMs)) showStandby(p, c, target, slot);
     return;
   }
   const reports = p.presented[p.active];
@@ -212,7 +235,7 @@ export function earlyPicture(
   const before = c.seq.pieces[target.index - 1];
   const limit = frameLimit(c.seq, target, c.heldAt, c.grid, seenOffGrid(p, el, c.grid), c.frames);
   if (goesOn(c.seq, target) && before?.kind === "media" && limit === Infinity) {
-    if (onwardDue(before.end, el.currentTime, rate, vsync)) showStandby(p, c, target, slot);
+    if (slot !== null && onwardDue(before.end, el.currentTime, rate, vsync)) showStandby(p, c, target, slot);
     return;
   }
   const view = {
@@ -226,10 +249,64 @@ export function earlyPicture(
     rough: presentationRough({ intervals: p.intervals, reports, now: c.now, vsync, frame: c.frame, rate }),
   };
   if (pictureDue(view)) {
-    showStandby(p, c, target, slot);
+    if (slot !== null) showStandby(p, c, target, slot);
+    else holdLate(p, c, el, limit);
     return;
   }
   // Not yet: the still goes on screen of itself by the deadline, should the page be held up till then.
-  const deadline = pictureDeadline(view);
-  if (deadline !== null && stillFor(p, c, target, slot)) scheduleShow(p.bridge, deadline, slot);
+  const deadline = slot !== null ? pictureDeadline(view) : null;
+  if (slot !== null && deadline !== null && stillFor(p, c, target, slot)) scheduleShow(p.bridge, deadline, slot);
+}
+
+/**
+ * Whether the element playing (`el`, the active one) may be on the limit's
+ * frame or past it (lib/pictureHandover.ts `frameLimit`), so drawing it
+ * could catch the frame past the end: its clock there, or a frame at or
+ * past it reported presented since its last seek — as it starts, its clock
+ * runs a frame or so behind what it presents.
+ */
+function pastLimit(p: PreviewElements, el: HTMLMediaElement, limit: number): boolean {
+  if (el.currentTime >= limit) return true;
+  const since = p.seekedAt[p.active] ?? -Infinity;
+  return p.presented[p.active].some((r) => r.at >= since && r.mediaTime >= limit - 1e-6);
+}
+
+/**
+ * The picture's due to leave the element playing (`el`, short of `limit`:
+ * lib/pictureHandover.ts `frameLimit`), and the standby isn't waiting on what
+ * comes next yet — pieces shorter than its seek and the picture's margins
+ * (100 ms at 29.97 fps, seeks of 70 ms): the frame playing, still one the
+ * export shows, held over it on the bridge as it plays on unseen to the end.
+ * It stays up over whatever takes over late (lib/previewPlayer.ts `enter`)
+ * until that presents the export's first frame there. Without it, the frame
+ * past the end showed, then — the element seeked there — its frame of the
+ * cut. Not in a hidden tab: nothing's on screen.
+ *
+ * The bridge up already over it (a cut's still a frame or two before: a
+ * loop's end just past a cut) holds a frame the export shows: kept as it
+ * is, over whatever takes over. Taken down as the element presented its
+ * frame and the element drawn onto it then, the frame drawn was the one
+ * past the end (its clock still in the frame before as it starts: 2 of 130
+ * wraps, 30 fps).
+ */
+function holdLate(p: PreviewElements, c: Tick, el: HTMLMediaElement, limit: number): void {
+  const src = el.currentSrc;
+  if (!c.grid || !(el instanceof HTMLVideoElement) || !src) return;
+  if (document.visibilityState !== "visible") return;
+  if (p.bridge.on) {
+    p.bridgeUntil = Infinity;
+    return;
+  }
+  if (pastLimit(p, el, limit)) return;
+  if (holdShown(p.bridge, el, src, c.grid.num, c.grid.den)) showBridge(p, p.active, c.now, Infinity);
+}
+
+/**
+ * The export's first frame from `spot` on in its piece: a piece's first, or
+ * the one the grid starts a played stretch on there (lib/pauseFrames.ts
+ * `ExportFrames`); null without the export's frames.
+ */
+export function exportFirst(c: Pick<Tick, "seq" | "frames">, spot: SequenceSpot): number | null {
+  if (!c.frames) return null;
+  return spot.offset < 1e-6 ? c.frames.first(spot.index) : c.frames.around(spotEdited(c.seq, spot), "after");
 }

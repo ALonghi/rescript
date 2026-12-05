@@ -115,14 +115,17 @@ function nextPictureStop(seq: EditSequence, index: number, heldAt: HeldAt): { in
  * alone) a pause's frame or the edit's last after media, where the element
  * would play on before it stopped — unless the stretch `win` being played
  * ends first (or there): then its start, going round again, or where it
- * goes back to. Null when it just plays on to the end.
+ * goes back to, stopped — on the frame a stopped preview shows there
+ * (`rest`: lib/stoppedFrame.ts; where playback would go on from, without).
+ * Null when it just plays on to the end.
  */
 export function pictureTarget(
   seq: EditSequence,
   spot: SequenceSpot,
   heldAt: HeldAt,
   win: PlayWindow | null,
-  picture = true
+  picture = true,
+  rest: ((spot: SequenceSpot) => number) | null = null
 ): PictureTarget | null {
   const jump = picture ? nextPictureStop(seq, spot.index, heldAt) : nextJump(seq, spot.index, heldAt);
   const jumpAt = jump ? (seq.pieces[jump.index]?.at ?? seq.length) : Infinity;
@@ -133,7 +136,10 @@ export function pictureTarget(
       const next = end && (end.kind === "loop" ? end.from : end.back);
       // A stretch ending up to a millisecond past the jump ends at it (as `windowEnd` takes it): the piece playing
       // up to it is the one before the jump.
-      if (next) return { at: Math.min(to, jumpAt), start: shownTime(seq, playheadAt(seq, next), heldAt), index: next.index, window: true };
+      if (end && next) {
+        const start = end.kind === "stop" && rest ? rest(next) : shownTime(seq, playheadAt(seq, next), heldAt);
+        return { at: Math.min(to, jumpAt), start, index: next.index, window: true };
+      }
     }
   }
   return jump ? { at: jumpAt, start: jump.start, index: jump.index, window: false } : null;

@@ -154,6 +154,13 @@ const video = (seq: EditSequence, duration: number, rate: FrameRate = FPS30) => 
   near(frameLimit(cutSeq, cut, cutAt, FPS30), 76 / 30, "(without the export's frames: from the first frame past the end)");
   // A played stretch ending mid-piece, at 1.71 s: the export's frame before it (50), nothing from 51 on.
   const stretch = pictureTarget(cutSeq, { index: 0, offset: 1 }, cutAt, rangeWindow(1, 1.71))!;
+  // A stretch going back (Play Around) stops on the frame a stopped preview shows there (lib/stoppedFrame.ts), which
+  // the standby waits on; one going round plays on from its start's own time.
+  const rest = () => 1.2345;
+  const goesBack = pictureTarget(cutSeq, { index: 0, offset: 1 }, cutAt, { from: 1, to: 1.71, loop: false, back: 1.2 }, true, rest)!;
+  eq([goesBack.window, goesBack.start], [true, 1.2345], "going back: on the stopped picture's frame");
+  const goesRound = pictureTarget(cutSeq, { index: 0, offset: 1 }, cutAt, rangeWindow(1, 1.71), true, rest)!;
+  eq([goesRound.window, goesRound.start], [true, 1], "going round: from its start's own time");
   eq([stretch.window, cutFrames.around(1.71, "before"), cutFrames.around(1.71, "after")], [true, 50, 51], "(a stretch to 1.71)");
   near(frameLimit(cutSeq, stretch, cutAt, FPS30, false, cutFrames), 51 / 30, "a stretch's end: nothing past the export's frame before it");
   // Speed: 1× to 3.01, 2× to 6, then 1×. Into the 2× range the export goes on from 89 to 90: what the element plays
